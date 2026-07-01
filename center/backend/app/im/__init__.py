@@ -1,0 +1,2 @@
+"""IM notification adapters."""
+

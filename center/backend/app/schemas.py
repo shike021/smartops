@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class LicenseActivateRequest(BaseModel):
+    signed_license_token: str
+
+
+class LicenseStatusResponse(BaseModel):
+    status: str
+    reason: str
+    max_assets: int | None = None
+    enabled_features: list[str] = Field(default_factory=list)
+    allowed_modes: list[str] = Field(default_factory=list)
+
+
+class AssetCreate(BaseModel):
+    hostname: str
+    ip: str
+    asset_type: Literal["host_linux", "nginx"]
+    os_type: str = "linux"
+    vendor: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class CredentialCreate(BaseModel):
+    name: str
+    username: str
+    auth_type: Literal["password", "private_key"]
+    secret_ref: str
+
+
+class CollectionJobCreate(BaseModel):
+    name: str
+    asset_ids: list[str]
+    template_id: str
+    schedule: str = "manual"
+
+
+class ApprovalRequestCreate(BaseModel):
+    playbook_id: str
+    risk_level: Literal["R1"]
+    channel_id: str
+    approval_group: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class PublicApprovalDecision(BaseModel):
+    action: Literal["approve", "reject"]
+
+
+class AIAnalyzeRequest(BaseModel):
+    data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "controlled_raw"
+

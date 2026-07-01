@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smartops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartops}
+      POSTGRES_DB: ${POSTGRES_DB:-smartops}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+
+  center-backend:
+    build:
+      context: ../..
+      dockerfile: center/backend/Dockerfile
+    environment:
+      SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
+      SMARTOPS_AI_ENDPOINT: ${SMARTOPS_AI_ENDPOINT}
+      SMARTOPS_AI_API_KEY: ${SMARTOPS_AI_API_KEY}
+      SMARTOPS_LICENSE_KEY: ${SMARTOPS_LICENSE_KEY}
+      DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - postgres
+      - redis
+      - cloud-backend
+      - guard
+    ports:
+      - "${CENTER_BACKEND_PORT:-8000}:8000"
+
+  cloud-backend:
+    build:
+      context: ../..
+      dockerfile: cloud/backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+    depends_on:
+      - postgres
+    ports:
+      - "${CLOUD_BACKEND_PORT:-8001}:8001"
+
+  guard:
+    build:
+      context: ../..
+      dockerfile: guard/Dockerfile
+    ports:
+      - "${GUARD_PORT:-8010}:8010"
+
+  center-frontend:
+    build:
+      context: ../..
+      dockerfile: center/frontend/Dockerfile
+    depends_on:
+      - center-backend
+    ports:
+      - "${CENTER_FRONTEND_PORT:-3000}:80"
+
+  cloud-frontend:
+    build:
+      context: ../..
+      dockerfile: cloud/frontend/Dockerfile
+    depends_on:
+      - cloud-backend
+    ports:
+      - "${CLOUD_FRONTEND_PORT:-3001}:80"
+
+volumes:
+  postgres-data:
+

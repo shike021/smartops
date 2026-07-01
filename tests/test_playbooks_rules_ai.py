@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+import yaml
+
+from aiops_common.ai_context import AIDataPolicy, build_incident_context
+from aiops_common.playbooks import PlaybookError, load_playbook
+from aiops_common.rules import LogEvent, RuleEngine, default_rules
+
+
+def test_playbook_loader_accepts_signed_r1_nginx_reload() -> None:
+    raw = yaml.safe_load(
+        """
+        id: nginx_reload
+        name: Reload Nginx
+        asset_types: [host_linux, nginx]
+        risk_level: R1
+        requires_approval: true
+        params:
+          service_name:
+            type: enum
+            allowed: [nginx]
+            default: nginx
+        precheck:
+          - id: check_config
+            command: nginx -t
+            timeout: 10
+        execute:
+          - id: reload_nginx
+            command: systemctl reload {{service_name}}
+            timeout: 15
+        postcheck:
+          - id: check_service_status
+            command: systemctl is-active {{service_name}}
+            expected_stdout: active
+            timeout: 5
+        signature: signed-by-release-key
+        """
+    )
+
+    playbook = load_playbook(raw, verify_signature=lambda payload, signature: signature == "signed-by-release-key")
+
+    assert playbook.id == "nginx_reload"
+    assert playbook.risk_level == "R1"
+    assert playbook.render_commands({"service_name": "nginx"}) == [
+        "nginx -t",
+        "systemctl reload nginx",
+        "systemctl is-active nginx",
+    ]
+
+
+def test_playbook_loader_rejects_unsigned_or_r2_playbooks() -> None:
+    base = {
+        "id": "restart_nginx",
+        "name": "Restart Nginx",
+        "asset_types": ["nginx"],
+        "risk_level": "R2",
+        "requires_approval": True,
+        "params": {},
+        "execute": [{"id": "restart", "command": "systemctl restart nginx", "timeout": 20}],
+        "signature": "bad",
+    }
+
+    with pytest.raises(PlaybookError, match="R1"):
+        load_playbook(base, verify_signature=lambda payload, signature: True)
+
+    unsigned = dict(base, risk_level="R1", signature="")
+    with pytest.raises(PlaybookError, match="signature"):
+        load_playbook(unsigned, verify_signature=lambda payload, signature: False)
+
+
+def test_rule_engine_detects_nginx_and_linux_incidents() -> None:
+    ts = datetime(2026, 7, 2, tzinfo=timezone.utc)
+    events = [
+        LogEvent(asset_id="nginx-01", source_type="nginx_access_5xx", timestamp=ts, severity="error", message="GET /api 502"),
+        LogEvent(asset_id="nginx-01", source_type="nginx_error_log", timestamp=ts, severity="error", message="upstream timed out"),
+        LogEvent(asset_id="linux-01", source_type="auth_log", timestamp=ts, severity="warning", message="Failed password for root"),
+        LogEvent(asset_id="linux-02", source_type="host_status", timestamp=ts, severity="warning", message="/dev/sda1 92%"),
+    ]
+
+    incidents = RuleEngine(default_rules()).evaluate(events)
+
+    assert {incident.rule_id for incident in incidents} == {
+        "nginx_5xx_detected",
+        "nginx_upstream_timeout",
+        "ssh_failed_password",
+        "disk_usage_high",
+    }
+    assert all(incident.status == "open" for incident in incidents)
+
+
+def test_controlled_raw_ai_context_limits_raw_logs_and_records_audit_metadata() -> None:
+    ts = datetime(2026, 7, 2, tzinfo=timezone.utc)
+    events = [
+        LogEvent(asset_id="nginx-01", source_type="nginx_error_log", timestamp=ts, severity="error", message=f"error {i}")
+        for i in range(10)
+    ]
+
+    context, audit = build_incident_context(
+        incident_id="inc_001",
+        title="Nginx 5xx spike",
+        asset_ids=["nginx-01"],
+        events=events,
+        policy=AIDataPolicy.CONTROLLED_RAW,
+        max_raw_events=3,
+    )
+
+    assert context["incident_id"] == "inc_001"
+    assert context["data_policy"] == "controlled_raw"
+    assert len(context["raw_log_snippets"]) == 3
+    assert audit.incident_id == "inc_001"
+    assert audit.data_policy == "controlled_raw"
+    assert audit.contains_raw_logs is True
+    assert audit.event_count == 10
+    assert audit.sent_raw_event_count == 3
+

@@ -1,0 +1,22 @@
+package_id: linux-basic-rules
+version: 0.1.0
+asset_types:
+  - host_linux
+rules:
+  - id: ssh_failed_password
+    title: SSH failed password detected
+    severity: medium
+    source_type: auth_log
+    match: "Failed password"
+  - id: disk_usage_high
+    title: Disk usage above threshold
+    severity: medium
+    source_type: host_status
+    threshold: 90
+  - id: service_inactive
+    title: Service inactive detected
+    severity: medium
+    source_type: host_status
+    match: "inactive"
+signature: dev-release-signature
+

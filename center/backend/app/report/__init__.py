@@ -1,0 +1,2 @@
+"""Weekly report generation."""
+

@@ -1,0 +1,17 @@
+package_id: nginx-basic-rules
+version: 0.1.0
+asset_types:
+  - nginx
+rules:
+  - id: nginx_5xx_detected
+    title: Nginx 5xx response detected
+    severity: high
+    source_type: nginx_access_5xx
+    match: "\\b5\\d\\d\\b"
+  - id: nginx_upstream_timeout
+    title: Nginx upstream timeout detected
+    severity: high
+    source_type: nginx_error_log
+    match: "upstream timed out"
+signature: dev-release-signature
+

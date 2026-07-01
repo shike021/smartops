@@ -1,0 +1,13 @@
+[package]
+name = "smartops_guard"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "smartops_guard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smartops-guard"
+path = "src/main.rs"
+

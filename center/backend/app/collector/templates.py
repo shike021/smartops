@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+
+LINUX_BASIC_COLLECT = {
+    "id": "linux_basic_collect",
+    "target_asset_types": ["host_linux"],
+    "commands": [
+        {
+            "id": "collect_syslog",
+            "command": "tail -n 1000 /var/log/syslog 2>/dev/null || tail -n 1000 /var/log/messages 2>/dev/null",
+            "source_type": "system_log",
+            "timeout": 15,
+        },
+        {
+            "id": "collect_auth_log",
+            "command": "tail -n 1000 /var/log/auth.log 2>/dev/null || tail -n 1000 /var/log/secure 2>/dev/null",
+            "source_type": "auth_log",
+            "timeout": 15,
+        },
+        {
+            "id": "collect_resource_snapshot",
+            "command": "uptime; df -h; free -m; ss -s",
+            "source_type": "host_status",
+            "timeout": 10,
+        },
+    ],
+}
+
+NGINX_BASIC_COLLECT = {
+    "id": "nginx_basic_collect",
+    "target_asset_types": ["nginx"],
+    "commands": [
+        {"id": "collect_nginx_error", "command": "tail -n 1000 /var/log/nginx/error.log 2>/dev/null", "source_type": "nginx_error_log", "timeout": 15},
+        {
+            "id": "collect_nginx_access_5xx",
+            "command": "tail -n 5000 /var/log/nginx/access.log 2>/dev/null | awk '$9 >= 500 {print}' | tail -n 500",
+            "source_type": "nginx_access_5xx",
+            "timeout": 20,
+        },
+        {"id": "check_nginx_status", "command": "systemctl is-active nginx 2>/dev/null; nginx -t 2>&1", "source_type": "nginx_status", "timeout": 20},
+    ],
+}
+
+
+def default_collection_templates() -> list[dict[str, object]]:
+    return [LINUX_BASIC_COLLECT, NGINX_BASIC_COLLECT]
+

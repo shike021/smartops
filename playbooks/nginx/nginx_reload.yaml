@@ -1,0 +1,36 @@
+id: nginx_reload
+name: Reload Nginx
+asset_types:
+  - host_linux
+  - nginx
+risk_level: R1
+requires_approval: true
+params:
+  service_name:
+    type: enum
+    allowed:
+      - nginx
+    default: nginx
+precheck:
+  - id: check_nginx_exists
+    command: command -v nginx
+    timeout: 5
+  - id: check_config
+    command: nginx -t
+    timeout: 10
+execute:
+  - id: reload_nginx
+    command: systemctl reload {{service_name}}
+    timeout: 15
+postcheck:
+  - id: check_service_status
+    command: systemctl is-active {{service_name}}
+    expected_stdout: active
+    timeout: 5
+rollback:
+  - id: restart_nginx
+    command: systemctl restart {{service_name}}
+    timeout: 20
+    manual_approval_required: true
+signature: dev-release-signature
+
