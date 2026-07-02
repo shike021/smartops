@@ -24,6 +24,7 @@ from center.backend.app.models import (
     CollectionRun,
     Credential,
     Incident,
+    IMChannel,
     LicenseStatus,
     LogEvent,
     SystemAuditLog,
@@ -251,6 +252,156 @@ def test_credential_api_writes_encrypted_secret_to_database_without_leaking_it()
 
         listed = client.get("/api/credentials").json()["items"]
         assert listed == [{"credential_id": credential_id, "name": "prod ssh", "username": "ops", "auth_type": "private_key"}]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_im_channel_api_persists_webhook_without_leaking_url() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/api/im/channels",
+            json={
+                "channel_type": "feishu",
+                "webhook_url": "https://im.example.test/feishu/token",
+                "enabled": True,
+            },
+        )
+
+        assert response.status_code == 201
+        body = response.json()
+        assert body["channel_id"].startswith("im_")
+        assert body["channel_type"] == "feishu"
+        assert body["enabled"] is True
+        assert "webhook_url" not in body
+
+        with session_factory() as session:
+            channel = session.get(IMChannel, body["channel_id"])
+            assert channel is not None
+            assert channel.webhook_url_encrypted != "https://im.example.test/feishu/token"
+            assert "https://im.example.test" not in channel.webhook_url_encrypted
+
+        listed = client.get("/api/im/channels").json()["items"]
+        assert listed == [body]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_approval_request_sends_im_notification_with_public_token_link(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    notifications: list[dict[str, Any]] = []
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    def fake_deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
+        notifications.append({"channel_id": channel_id, "message": message})
+
+    monkeypatch.setenv("SMARTOPS_PUBLIC_BASE_URL", "https://center.example.test")
+    monkeypatch.setattr(center_main, "deliver_im_notification", fake_deliver_im_notification, raising=False)
+    app.dependency_overrides[get_session] = override_session
+    state.approval_store = InMemoryApprovalTokenStore()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        channel_response = client.post(
+            "/api/im/channels",
+            json={
+                "channel_type": "dingtalk",
+                "webhook_url": "https://im.example.test/dingtalk/token",
+            },
+        )
+        assert channel_response.status_code == 201
+        channel_id = channel_response.json()["channel_id"]
+
+        approval_response = client.post(
+            "/api/incidents/inc_notify/approval-requests",
+            json={
+                "playbook_id": "nginx_reload",
+                "risk_level": "R1",
+                "channel_id": channel_id,
+                "approval_group": "ops-oncall",
+            },
+        )
+
+        assert approval_response.status_code == 201
+        token = approval_response.json()["public_approval_token"]
+        assert notifications == [
+            {
+                "channel_id": channel_id,
+                "message": {
+                    "title": "Approval required for nginx_reload",
+                    "risk_level": "R1",
+                    "approval_url": f"https://center.example.test/api/public/approvals/{token}",
+                },
+            }
+        ]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_public_approval_get_previews_token_without_consuming_it() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
+    state.approval_store = InMemoryApprovalTokenStore()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        approval_response = client.post(
+            "/api/incidents/inc_public_preview/approval-requests",
+            json={
+                "playbook_id": "nginx_config_test",
+                "risk_level": "R1",
+                "channel_id": "console",
+                "approval_group": "ops-oncall",
+            },
+        )
+        assert approval_response.status_code == 201
+        approval_id = approval_response.json()["approval_request_id"]
+        token = approval_response.json()["public_approval_token"]
+
+        preview = client.get(f"/api/public/approvals/{token}")
+
+        assert preview.status_code == 200
+        assert preview.json() == {
+            "approval_request_id": approval_id,
+            "playbook_id": "nginx_config_test",
+            "risk_level": "R1",
+            "status": "pending",
+            "approval_group": "ops-oncall",
+            "action": "approve",
+        }
+
+        decided = client.post(f"/api/public/approvals/{token}", json={"action": "approve"})
+        assert decided.status_code == 200
+
+        reused_preview = client.get(f"/api/public/approvals/{token}")
+        assert reused_preview.status_code == 400
+        assert "used" in reused_preview.json()["detail"]
     finally:
         app.dependency_overrides.clear()
 

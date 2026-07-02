@@ -14,12 +14,15 @@ from center.backend.app.action.playbook_executor import PlaybookCommandExecutor,
 from center.backend.app.analyzer.provider import AIAnalysisProvider, AIProviderConfig, AIProviderError, OpenAICompatibleProvider
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import get_session
+from center.backend.app.im.webhook import IMWebhookError, build_approval_message, send_webhook
+from center.backend.app.models import SystemAuditLog
 from center.backend.app.schemas import (
     AIAnalyzeRequest,
     ApprovalRequestCreate,
     AssetCreate,
     CollectionJobCreate,
     CredentialCreate,
+    IMChannelCreate,
     LicenseActivateRequest,
     LicenseStatusResponse,
     PublicApprovalDecision,
@@ -37,6 +40,7 @@ from center.backend.app.services.incidents import (
     approval_to_dict,
     incident_to_dict,
 )
+from center.backend.app.services.im_channels import IMChannelRepository, im_channel_to_dict, open_webhook_url
 from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
@@ -67,6 +71,28 @@ def get_ai_provider() -> AIAnalysisProvider | None:
             model=os.getenv("SMARTOPS_AI_MODEL", "default"),
         )
     )
+
+
+def deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
+    channel = IMChannelRepository(session).get(channel_id)
+    if channel is None or not channel.enabled:
+        return
+    try:
+        send_webhook(channel.channel_type, open_webhook_url(channel.webhook_url_encrypted), message)
+        session.add(
+            SystemAuditLog(
+                event_type="im_notification_sent",
+                payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type, "title": message["title"]},
+            )
+        )
+    except (IMWebhookError, ValueError) as exc:
+        session.add(
+            SystemAuditLog(
+                event_type="im_notification_failed",
+                payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type, "error": str(exc)},
+            )
+        )
+    session.commit()
 
 
 @app.get("/health")
@@ -142,6 +168,16 @@ def list_credentials(session: Session = Depends(get_session)) -> dict[str, list[
 @app.post("/api/credentials", status_code=status.HTTP_201_CREATED)
 def create_credential(payload: CredentialCreate, session: Session = Depends(get_session)) -> dict[str, Any]:
     return credential_to_dict(CredentialRepository(session).create(payload))
+
+
+@app.get("/api/im/channels")
+def list_im_channels(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    return {"items": [im_channel_to_dict(item) for item in IMChannelRepository(session).list()]}
+
+
+@app.post("/api/im/channels", status_code=status.HTTP_201_CREATED)
+def create_im_channel(payload: IMChannelCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    return im_channel_to_dict(IMChannelRepository(session).create(payload))
 
 
 @app.get("/api/collection/jobs")
@@ -225,6 +261,15 @@ def create_approval_request(
         approval_group=payload.approval_group,
     )
     approval = repository.create(approval_id, incident_id, payload)
+    deliver_im_notification(
+        session,
+        payload.channel_id,
+        build_approval_message(
+            title=f"Approval required for {payload.playbook_id}",
+            approval_url=_public_approval_url(token),
+            risk_level=payload.risk_level,
+        ),
+    )
     return approval_to_dict(approval, public_approval_token=token)
 
 
@@ -295,6 +340,26 @@ def public_approval(
     return {"approval_request_id": decision.approval_request_id, "status": approval.status}
 
 
+@app.get("/api/public/approvals/{token}")
+def get_public_approval(token: str, session: Session = Depends(get_session)) -> dict[str, str]:
+    try:
+        preview = state.approval_tokens().inspect(token)
+    except ApprovalTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    approval = ApprovalRepository(session).get(preview.approval_request_id)
+    if approval is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    return {
+        "approval_request_id": approval.approval_request_id,
+        "playbook_id": approval.playbook_id,
+        "risk_level": approval.risk_level,
+        "status": approval.status,
+        "approval_group": approval.approval_group,
+        "action": preview.action,
+    }
+
+
 @app.get("/api/action-runs")
 def list_action_runs(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
     return {"items": [action_run_to_dict(item) for item in ApprovalRepository(session).list_action_runs()]}
@@ -327,3 +392,8 @@ def _require_capability(capability: str) -> None:
     license_state = state.license_state()
     if not license_state.can(capability):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"license does not allow {capability}: {license_state.reason}")
+
+
+def _public_approval_url(token: str) -> str:
+    base_url = os.getenv("SMARTOPS_PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
+    return f"{base_url}/api/public/approvals/{token}"

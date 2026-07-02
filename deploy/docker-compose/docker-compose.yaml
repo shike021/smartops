@@ -24,6 +24,7 @@ services:
       SMARTOPS_AI_ENDPOINT: ${SMARTOPS_AI_ENDPOINT}
       SMARTOPS_AI_API_KEY: ${SMARTOPS_AI_API_KEY}
       SMARTOPS_AI_MODEL: ${SMARTOPS_AI_MODEL:-default}
+      SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL:-http://localhost:8000}
       SMARTOPS_LICENSE_KEY: ${SMARTOPS_LICENSE_KEY}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: redis://redis:6379/0

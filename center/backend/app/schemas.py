@@ -33,6 +33,12 @@ class CredentialCreate(BaseModel):
     secret_ref: str
 
 
+class IMChannelCreate(BaseModel):
+    channel_type: Literal["feishu", "dingtalk", "wecom"]
+    webhook_url: str
+    enabled: bool = True
+
+
 class CollectionJobCreate(BaseModel):
     name: str
     asset_ids: list[str]
@@ -54,4 +60,3 @@ class PublicApprovalDecision(BaseModel):
 
 class AIAnalyzeRequest(BaseModel):
     data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "controlled_raw"
-

@@ -43,6 +43,16 @@ class ApprovalDecision:
     user_agent: str
 
 
+@dataclass(frozen=True)
+class ApprovalTokenPreview:
+    approval_request_id: str
+    action: str
+    risk_level: str
+    channel_id: str
+    approval_group: str
+    expires_at: datetime
+
+
 class ApprovalTokenService:
     def __init__(self, secret: str, store: ApprovalTokenStore, ttl: timedelta) -> None:
         self.secret = secret
@@ -100,6 +110,26 @@ class ApprovalTokenService:
             user_agent=user_agent,
         )
 
+    def inspect(self, token: str, now: datetime | None = None) -> ApprovalTokenPreview:
+        payload = self._verify(token)
+        current = now or datetime.now(timezone.utc)
+        expires_at = _parse_datetime(payload["expires_at"])
+        if current > expires_at:
+            raise ApprovalTokenError("approval token expired")
+
+        token_hash = sha256_hex(token)
+        if self.store.is_used(token_hash):
+            raise ApprovalTokenError("approval token already used")
+
+        return ApprovalTokenPreview(
+            approval_request_id=payload["approval_request_id"],
+            action=payload["action"],
+            risk_level=payload["risk_level"],
+            channel_id=payload["channel_id"],
+            approval_group=payload["approval_group"],
+            expires_at=expires_at,
+        )
+
     def _verify(self, token: str) -> dict[str, str]:
         try:
             payload_segment, signature = token.split(".")
@@ -125,4 +155,3 @@ def _parse_datetime(value: str) -> datetime:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
-
