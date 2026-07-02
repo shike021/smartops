@@ -35,3 +35,11 @@ uvicorn cloud.backend.app.main:app --reload --port 8001
 cp deploy/docker-compose/.env.example deploy/docker-compose/.env
 scripts/install.sh
 ```
+
+## Build Online Release Package
+
+```bash
+deploy/release/build_online_release.sh dist
+```
+
+The generated `smartops-commercial-v1-online-*.tar.gz` contains the Docker Compose bundle, env template, install/uninstall/migration scripts, default rules, default Playbooks, release public key, and deployment docs. See `docs/deployment_guide.md` and `docs/upgrade_guide.md` for customer-site installation and upgrade flow.

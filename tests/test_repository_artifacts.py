@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import tarfile
 from pathlib import Path
 
 import yaml
@@ -30,8 +32,88 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "postgres" in compose
     assert "redis" in compose
     assert "SMARTOPS_CLOUD_URL" in env_template
+    assert "SMARTOPS_MACHINE_FINGERPRINT_HASH" in env_template
+    assert "SMARTOPS_CENTER_VERSION" in env_template
     assert "license key" in install_script.lower()
+    assert "/api/license/activate-key" in install_script
+    assert "SMARTOPS_LICENSE_KEY" in install_script
+    assert "SMARTOPS_CLOUD_URL" in install_script
     assert "docker compose down" in uninstall_script
+
+
+def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
+    manifest_path = ROOT / "deploy/release/manifest.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+
+    assert manifest["package_type"] == "online_docker_compose"
+    assert manifest["target_version"] == "commercial-v1"
+    assert manifest["requires_online_access"] is True
+
+    required_paths = {
+        "deploy/docker-compose/docker-compose.yaml",
+        "deploy/docker-compose/.env.example",
+        "scripts/install.sh",
+        "scripts/uninstall.sh",
+        "scripts/migrate.sh",
+        "rules/linux/basic.yaml",
+        "rules/nginx/basic.yaml",
+        "playbooks/nginx/nginx_config_test.yaml",
+        "playbooks/nginx/nginx_reload.yaml",
+        "deploy/release/README.md",
+        "deploy/release/manifest.yaml",
+        "deploy/release/license_public_key.pem",
+        "docs/deployment_guide.md",
+        "docs/upgrade_guide.md",
+        "docs/commercial_v1_spec.md",
+    }
+    assert set(manifest["include"]) >= required_paths
+    for relative_path in required_paths:
+        assert (ROOT / relative_path).exists(), relative_path
+
+
+def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> None:
+    output_dir = tmp_path / "release"
+    result = subprocess.run(
+        ["sh", str(ROOT / "deploy/release/build_online_release.sh"), str(output_dir)],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    tarballs = list(output_dir.glob("smartops-commercial-v1-online-*.tar.gz"))
+    assert len(tarballs) == 1, result.stdout
+    with tarfile.open(tarballs[0], "r:gz") as package:
+        names = set(package.getnames())
+
+    expected_members = {
+        "smartops-commercial-v1/deploy/docker-compose/docker-compose.yaml",
+        "smartops-commercial-v1/deploy/docker-compose/.env.example",
+        "smartops-commercial-v1/scripts/install.sh",
+        "smartops-commercial-v1/scripts/uninstall.sh",
+        "smartops-commercial-v1/scripts/migrate.sh",
+        "smartops-commercial-v1/rules/linux/basic.yaml",
+        "smartops-commercial-v1/rules/nginx/basic.yaml",
+        "smartops-commercial-v1/playbooks/nginx/nginx_config_test.yaml",
+        "smartops-commercial-v1/playbooks/nginx/nginx_reload.yaml",
+        "smartops-commercial-v1/deploy/release/README.md",
+        "smartops-commercial-v1/deploy/release/manifest.yaml",
+        "smartops-commercial-v1/deploy/release/license_public_key.pem",
+        "smartops-commercial-v1/docs/deployment_guide.md",
+        "smartops-commercial-v1/docs/upgrade_guide.md",
+    }
+    assert expected_members.issubset(names)
+
+
+def test_release_documentation_points_to_package_and_deployment_flow() -> None:
+    readme = (ROOT / "README.md").read_text()
+    release_readme = (ROOT / "deploy/release/README.md").read_text()
+
+    assert "deploy/release/build_online_release.sh" in readme
+    assert "docs/deployment_guide.md" in readme
+    assert "smartops-commercial-v1-online" in release_readme
+    assert "scripts/install.sh" in release_readme
+    assert "scripts/migrate.sh" in release_readme
 
 
 def test_compose_runs_center_collection_worker() -> None:

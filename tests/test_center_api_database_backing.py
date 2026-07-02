@@ -130,6 +130,52 @@ def test_license_activation_and_heartbeat_write_status_to_database() -> None:
         app.dependency_overrides.clear()
 
 
+def test_license_key_activation_calls_cloud_and_persists_signed_token() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    activator = _RecordingCloudLicenseActivator(signed_license_token=_active_token())
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    if hasattr(center_main, "get_cloud_license_activator"):
+        app.dependency_overrides[center_main.get_cloud_license_activator] = lambda: activator
+    state.license_claims = None
+    state.last_heartbeat_at = None
+
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/api/license/activate-key",
+            json={
+                "license_key": "sk_lic_test",
+                "machine_fingerprint_hash": "machine_hash",
+                "center_version": "0.1.0",
+                "asset_count": 3,
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "active"
+        assert activator.calls == [
+            {
+                "license_key": "sk_lic_test",
+                "machine_fingerprint_hash": "machine_hash",
+                "center_version": "0.1.0",
+                "asset_count": 3,
+            }
+        ]
+        with session_factory() as session:
+            record = session.get(LicenseStatus, "inst_test")
+            assert record is not None
+            assert record.status == "active"
+            assert record.token_payload["license_id"] == "lic_test"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_collection_job_creation_validates_asset_ids_from_database() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -918,6 +964,23 @@ class _RecordingAIProvider:
 
     def audit_metadata(self) -> dict[str, Any]:
         return {"provider": "fake_ai", "model": "fixture"}
+
+
+class _RecordingCloudLicenseActivator:
+    def __init__(self, signed_license_token: str) -> None:
+        self.signed_license_token = signed_license_token
+        self.calls: list[dict[str, Any]] = []
+
+    def activate(self, payload: Any) -> str:
+        self.calls.append(
+            {
+                "license_key": payload.license_key,
+                "machine_fingerprint_hash": payload.machine_fingerprint_hash,
+                "center_version": payload.center_version,
+                "asset_count": payload.asset_count,
+            }
+        )
+        return self.signed_license_token
 
 
 class _RecordingSSHRunner:

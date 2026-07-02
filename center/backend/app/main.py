@@ -25,6 +25,7 @@ from center.backend.app.schemas import (
     CredentialCreate,
     IMChannelCreate,
     LicenseActivateRequest,
+    LicenseKeyActivateRequest,
     LicenseStatusResponse,
     PublicApprovalDecision,
 )
@@ -42,7 +43,7 @@ from center.backend.app.services.incidents import (
     incident_to_dict,
 )
 from center.backend.app.services.im_channels import IMChannelRepository, im_channel_to_dict, open_webhook_url
-from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.services.licenses import CloudLicenseActivationError, CloudLicenseActivator, HTTPCloudLicenseActivator, LicenseStatusRepository
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner
@@ -85,6 +86,10 @@ def get_ai_provider() -> AIAnalysisProvider | None:
     )
 
 
+def get_cloud_license_activator() -> CloudLicenseActivator:
+    return HTTPCloudLicenseActivator(os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"))
+
+
 def deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
     channel = IMChannelRepository(session).get(channel_id)
     if channel is None or not channel.enabled:
@@ -114,8 +119,29 @@ def health() -> dict[str, str]:
 
 @app.post("/api/license/activate", response_model=LicenseStatusResponse)
 def activate_license(payload: LicenseActivateRequest, session: Session = Depends(get_session)) -> LicenseStatusResponse:
+    _activate_signed_license_token(payload.signed_license_token, session)
+    return _license_status_response()
+
+
+@app.post("/api/license/activate-key", response_model=LicenseStatusResponse)
+def activate_license_key(
+    payload: LicenseKeyActivateRequest,
+    session: Session = Depends(get_session),
+    cloud_activator: CloudLicenseActivator = Depends(get_cloud_license_activator),
+) -> LicenseStatusResponse:
     try:
-        claims = verify_license_token(payload.signed_license_token, secret=CLOUD_SIGNING_SECRET)
+        signed_license_token = cloud_activator.activate(payload)
+    except CloudLicenseActivationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    _activate_signed_license_token(signed_license_token, session)
+    state.record_audit("license_key_activated", {"asset_count": payload.asset_count, "center_version": payload.center_version})
+    return _license_status_response()
+
+
+def _activate_signed_license_token(signed_license_token: str, session: Session) -> None:
+    try:
+        claims = verify_license_token(signed_license_token, secret=CLOUD_SIGNING_SECRET)
     except LicenseTokenError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -123,7 +149,6 @@ def activate_license(payload: LicenseActivateRequest, session: Session = Depends
     state.last_heartbeat_at = datetime.now(timezone.utc)
     LicenseStatusRepository(session).upsert(claims, "active", state.last_heartbeat_at)
     state.record_audit("license_activated", {"license_id": claims.license_id, "installation_id": claims.installation_id})
-    return _license_status_response()
 
 
 @app.post("/api/license/heartbeat", response_model=LicenseStatusResponse)

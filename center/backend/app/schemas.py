@@ -9,6 +9,13 @@ class LicenseActivateRequest(BaseModel):
     signed_license_token: str
 
 
+class LicenseKeyActivateRequest(BaseModel):
+    license_key: str
+    machine_fingerprint_hash: str
+    center_version: str = "0.1.0"
+    asset_count: int = 0
+
+
 class LicenseStatusResponse(BaseModel):
     status: str
     reason: str

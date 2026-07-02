@@ -44,7 +44,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: redis://redis:6379/0
-      SMARTOPS_RAW_LOG_ROOT: /var/lib/smartops/raw-logs
+      SMARTOPS_RAW_LOG_ROOT: ${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
     depends_on:
       - postgres
       - redis
