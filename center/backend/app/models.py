@@ -36,6 +36,7 @@ class Asset(Base):
     ip: Mapped[str] = mapped_column(String(64), nullable=False)
     asset_type: Mapped[str] = mapped_column(String(64), nullable=False)
     os_type: Mapped[str] = mapped_column(String(64), default="linux")
+    credential_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("credentials.credential_id"))
     tags: Mapped[list] = mapped_column(JSON, default=list)
     health_status: Mapped[str] = mapped_column(String(32), default="unknown")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -118,6 +119,7 @@ class ApprovalRequest(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     channel_id: Mapped[str] = mapped_column(String(128), nullable=False)
     approval_group: Mapped[str] = mapped_column(String(128), nullable=False)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class ActionRun(Base):

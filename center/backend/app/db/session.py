@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -36,6 +36,24 @@ def create_sqlite_memory_session_factory() -> tuple[Engine, sessionmaker[Session
 
 def initialize_database(engine: Engine) -> None:
     Base.metadata.create_all(bind=engine)
+    _apply_lightweight_migrations(engine)
+
+
+def _apply_lightweight_migrations(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "assets" not in inspector.get_table_names():
+        return
+    asset_columns = {column["name"] for column in inspector.get_columns("assets")}
+    if "credential_id" not in asset_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE assets ADD COLUMN credential_id VARCHAR(64)"))
+
+    if "approval_requests" not in inspector.get_table_names():
+        return
+    approval_columns = {column["name"] for column in inspector.get_columns("approval_requests")}
+    if "params" not in approval_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE approval_requests ADD COLUMN params JSON DEFAULT '{}'"))
 
 
 engine = create_engine_for_url()

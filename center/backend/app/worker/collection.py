@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from center.backend.app.collector.runner import CollectionResult, CommandOutput, FileRawLogStore, SSHCommandExecutor
 from center.backend.app.db.session import SessionLocal, engine, initialize_database
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_collection_job
+from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner
 
 try:
     import dramatiq
@@ -22,8 +23,10 @@ def get_raw_log_store() -> FileRawLogStore:
     return FileRawLogStore(root=root)
 
 
-def get_collection_executor() -> SSHCommandExecutor:
-    return unavailable_ssh_executor
+def get_collection_executor(session: Session | None = None, runner: SSHRemoteRunner | None = None) -> SSHCommandExecutor:
+    if session is None:
+        return unavailable_ssh_executor
+    return DatabaseSSHCommandExecutor(session, runner or AsyncSSHRemoteRunner())
 
 
 def unavailable_ssh_executor(asset_id: str, command: str, timeout: int) -> CommandOutput:
@@ -55,7 +58,7 @@ def execute_collection_job_message(job_id: str) -> dict[str, Any]:
             session=session,
             job_id=job_id,
             raw_log_store=get_raw_log_store(),
-            executor=get_collection_executor(),
+            executor=get_collection_executor(session),
         )
 
 

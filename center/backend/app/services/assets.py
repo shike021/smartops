@@ -29,6 +29,7 @@ class AssetRepository:
             ip=payload.ip,
             asset_type=payload.asset_type,
             os_type=payload.os_type,
+            credential_id=payload.credential_id,
             tags=payload.tags,
             health_status="unknown",
         )
@@ -48,6 +49,7 @@ def asset_to_dict(asset: Asset) -> dict[str, object]:
         "ip": asset.ip,
         "asset_type": asset.asset_type,
         "os_type": asset.os_type,
+        "credential_id": asset.credential_id,
         "tags": asset.tags or [],
         "health_status": asset.health_status,
         "created_at": _iso(asset.created_at),
@@ -56,4 +58,3 @@ def asset_to_dict(asset: Asset) -> dict[str, object]:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
-

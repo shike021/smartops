@@ -23,6 +23,7 @@ class AssetCreate(BaseModel):
     asset_type: Literal["host_linux", "nginx"]
     os_type: str = "linux"
     vendor: str | None = None
+    credential_id: str | None = None
     tags: list[str] = Field(default_factory=list)
 
 

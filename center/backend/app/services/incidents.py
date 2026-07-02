@@ -133,6 +133,7 @@ class ApprovalRepository:
             status="pending",
             channel_id=payload.channel_id,
             approval_group=payload.approval_group,
+            params=payload.params,
         )
         self.session.add(approval)
         record_audit(self.session, "approval_requested", {"approval_request_id": approval_request_id, "incident_id": incident_id})
@@ -207,7 +208,7 @@ class ApprovalRepository:
             return None
         steps = list(summary.get("steps") or [])
         action_run.status = str(summary.get("status") or "failed")
-        action_run.stdout = "\n".join(str(step.get("stdout") or "") for step in steps if isinstance(step, dict))
+        action_run.stdout = "\n".join(_format_step_output(step, "stdout") for step in steps if isinstance(step, dict))
         action_run.stderr = "\n".join(str(step.get("stderr") or "") for step in steps if isinstance(step, dict))
         action_run.exit_code = 0 if action_run.status == "success" else 1
         record_audit(
@@ -244,6 +245,7 @@ def approval_to_dict(approval: ApprovalRequest, public_approval_token: str | Non
         "status": approval.status,
         "channel_id": approval.channel_id,
         "approval_group": approval.approval_group,
+        "params": approval.params or {},
     }
     if public_approval_token is not None:
         result["public_approval_token"] = public_approval_token
@@ -263,6 +265,16 @@ def action_run_to_dict(action_run: ActionRun) -> dict[str, Any]:
 
 def record_audit(session: Session, event_type: str, payload: dict[str, Any]) -> None:
     session.add(SystemAuditLog(event_type=event_type, payload=payload))
+
+
+def _format_step_output(step: dict[str, Any], field: str) -> str:
+    command = str(step.get("command") or "")
+    output = str(step.get(field) or "")
+    if not command:
+        return output
+    if not output:
+        return f"$ {command}"
+    return f"$ {command}\n{output}"
 
 
 def _evidence_items(evidence: Any) -> Any:

@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from aiops_common.approvals import ApprovalTokenError
 from aiops_common.license import LicenseTokenError, verify_license_token
 
-from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
+from center.backend.app.action.playbook_executor import CommandResult, PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
 from center.backend.app.analyzer.provider import AIAnalysisProvider, AIProviderConfig, AIProviderError, OpenAICompatibleProvider
+from center.backend.app.collector.runner import SSHCommandExecutor
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import get_session
 from center.backend.app.im.webhook import IMWebhookError, build_approval_message, send_webhook
@@ -44,9 +45,9 @@ from center.backend.app.services.im_channels import IMChannelRepository, im_chan
 from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
+from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner
 from center.backend.app.worker.collection import (
     CollectionExecutionError,
-    get_collection_executor,
     get_raw_log_store,
     run_collection_job_worker,
 )
@@ -55,8 +56,19 @@ from center.backend.app.worker.collection import (
 app = FastAPI(title="SmartOps Center", version="0.1.0")
 
 
-def get_playbook_command_executor() -> PlaybookCommandExecutor:
-    return unavailable_playbook_executor
+def get_playbook_command_executor() -> PlaybookCommandExecutor | None:
+    return None
+
+
+def get_ssh_runner() -> SSHRemoteRunner:
+    return AsyncSSHRemoteRunner()
+
+
+def get_collection_executor(
+    session: Session = Depends(get_session),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
+) -> SSHCommandExecutor:
+    return DatabaseSSHCommandExecutor(session, ssh_runner)
 
 
 def get_ai_provider() -> AIAnalysisProvider | None:
@@ -154,10 +166,29 @@ def get_asset(asset_id: str, session: Session = Depends(get_session)) -> dict[st
 
 
 @app.post("/api/assets/{asset_id}/test-ssh")
-def test_ssh(asset_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+def test_ssh(
+    asset_id: str,
+    session: Session = Depends(get_session),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
+) -> dict[str, Any]:
     if AssetRepository(session).get(asset_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
-    return {"asset_id": asset_id, "ssh_status": "not_configured", "message": "SSH execution adapter is ready for integration"}
+    output = DatabaseSSHCommandExecutor(session, ssh_runner)(asset_id, "echo smartops-ssh-ok", 5)
+    ssh_status = "success" if output.exit_code == 0 else "failed"
+    session.add(
+        SystemAuditLog(
+            event_type="asset_ssh_tested",
+            payload={"asset_id": asset_id, "ssh_status": ssh_status, "exit_code": output.exit_code},
+        )
+    )
+    session.commit()
+    return {
+        "asset_id": asset_id,
+        "ssh_status": ssh_status,
+        "stdout": output.stdout,
+        "stderr": output.stderr,
+        "exit_code": output.exit_code,
+    }
 
 
 @app.get("/api/credentials")
@@ -282,14 +313,16 @@ def list_approvals(session: Session = Depends(get_session)) -> dict[str, list[di
 def approve_in_console(
     approval_request_id: str,
     session: Session = Depends(get_session),
-    playbook_executor: PlaybookCommandExecutor = Depends(get_playbook_command_executor),
+    playbook_executor: PlaybookCommandExecutor | None = Depends(get_playbook_command_executor),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> dict[str, str]:
     repository = ApprovalRepository(session)
     approval = repository.set_status(approval_request_id, "approved")
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
     action_run = repository.create_action_run(approval_request_id)
-    summary = execute_playbook(approval.playbook_id, params={}, executor=playbook_executor)
+    executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
+    summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
     repository.complete_action_run(action_run.action_run_id, summary)
     return {"approval_request_id": approval_request_id, "status": "approved"}
 
@@ -309,7 +342,8 @@ def public_approval(
     request: Request,
     user_agent: str | None = Header(default=None),
     session: Session = Depends(get_session),
-    playbook_executor: PlaybookCommandExecutor = Depends(get_playbook_command_executor),
+    playbook_executor: PlaybookCommandExecutor | None = Depends(get_playbook_command_executor),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> dict[str, str]:
     try:
         decision = state.approval_tokens().consume(
@@ -335,7 +369,8 @@ def public_approval(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
     approval, action_run = decided
     if payload.action == "approve":
-        summary = execute_playbook(approval.playbook_id, params={}, executor=playbook_executor)
+        executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
+        summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
         ApprovalRepository(session).complete_action_run(action_run.action_run_id, summary)
     return {"approval_request_id": decision.approval_request_id, "status": approval.status}
 
@@ -397,3 +432,25 @@ def _require_capability(capability: str) -> None:
 def _public_approval_url(token: str) -> str:
     base_url = os.getenv("SMARTOPS_PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
     return f"{base_url}/api/public/approvals/{token}"
+
+
+def _asset_backed_playbook_executor(session: Session, params: dict[str, Any], ssh_runner: SSHRemoteRunner) -> PlaybookCommandExecutor:
+    asset_id = str(params.get("asset_id") or params.get("target_asset_id") or "")
+    if not asset_id:
+        return unavailable_playbook_executor
+    ssh_executor = DatabaseSSHCommandExecutor(session, ssh_runner)
+
+    def run(command: str, timeout: int):
+        output = ssh_executor(asset_id, command, timeout)
+        return CommandResult(
+            command=command,
+            stdout=output.stdout,
+            stderr=output.stderr,
+            exit_code=output.exit_code,
+        )
+
+    return run
+
+
+def _playbook_params(params: dict[str, Any]) -> dict[str, str]:
+    return {str(key): str(value) for key, value in params.items() if key not in {"asset_id", "target_asset_id"}}

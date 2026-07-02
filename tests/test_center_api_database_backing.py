@@ -12,6 +12,7 @@ from aiops_common.approvals import InMemoryApprovalTokenStore
 from aiops_common.license import LicenseClaims, sign_license_token
 from center.backend.app import main as center_main
 from center.backend.app.action.playbook_executor import CommandResult
+from center.backend.app.collector.templates import NGINX_BASIC_COLLECT
 from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
@@ -215,6 +216,131 @@ def test_collection_job_run_api_executes_worker_path_and_persists_results(tmp_pa
         app.dependency_overrides.clear()
 
 
+def test_collection_run_uses_asset_credential_backed_ssh_executor(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    ssh_runner = _RecordingSSHRunner()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
+    if hasattr(center_main, "get_ssh_runner"):
+        app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        credential_response = client.post(
+            "/api/credentials",
+            json={
+                "name": "prod password",
+                "username": "ops",
+                "auth_type": "password",
+                "secret_ref": "ssh-password-1",
+            },
+        )
+        assert credential_response.status_code == 201
+        credential_id = credential_response.json()["credential_id"]
+
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "ssh-web-01",
+                "ip": "10.0.0.90",
+                "asset_type": "nginx",
+                "os_type": "linux",
+                "credential_id": credential_id,
+            },
+        )
+        assert asset_response.status_code == 201
+        assert asset_response.json()["credential_id"] == credential_id
+        asset_id = asset_response.json()["asset_id"]
+
+        job_response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "ssh backed nginx collect",
+                "asset_ids": [asset_id],
+                "template_id": "nginx_basic_collect",
+            },
+        )
+        assert job_response.status_code == 201
+
+        run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
+
+        assert run_response.status_code == 202
+        assert run_response.json()["status"] == "success"
+        assert {call["command"] for call in ssh_runner.calls} == {str(command["command"]) for command in NGINX_BASIC_COLLECT["commands"]}
+        assert {call["host"] for call in ssh_runner.calls} == {"10.0.0.90"}
+        assert {call["username"] for call in ssh_runner.calls} == {"ops"}
+        assert {call["secret"] for call in ssh_runner.calls} == {"ssh-password-1"}
+        assert {call["auth_type"] for call in ssh_runner.calls} == {"password"}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_asset_test_ssh_uses_asset_credential_backed_runner() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    ssh_runner = _RecordingSSHRunner()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        credential_response = client.post(
+            "/api/credentials",
+            json={
+                "name": "test ssh password",
+                "username": "ops",
+                "auth_type": "password",
+                "secret_ref": "test-ssh-password",
+            },
+        )
+        assert credential_response.status_code == 201
+
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "test-ssh-web",
+                "ip": "10.0.0.92",
+                "asset_type": "host_linux",
+                "os_type": "linux",
+                "credential_id": credential_response.json()["credential_id"],
+            },
+        )
+        assert asset_response.status_code == 201
+        asset_id = asset_response.json()["asset_id"]
+
+        response = client.post(f"/api/assets/{asset_id}/test-ssh")
+
+        assert response.status_code == 200
+        assert response.json()["ssh_status"] == "success"
+        assert response.json()["exit_code"] == 0
+        assert ssh_runner.calls[-1] == {
+            "asset_id": asset_id,
+            "host": "10.0.0.92",
+            "username": "ops",
+            "auth_type": "password",
+            "secret": "test-ssh-password",
+            "command": "echo smartops-ssh-ok",
+            "timeout": 5,
+        }
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_credential_api_writes_encrypted_secret_to_database_without_leaking_it() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -402,6 +528,84 @@ def test_public_approval_get_previews_token_without_consuming_it() -> None:
         reused_preview = client.get(f"/api/public/approvals/{token}")
         assert reused_preview.status_code == 400
         assert "used" in reused_preview.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_public_approval_executes_playbook_through_asset_ssh_runner() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    ssh_runner = _RecordingSSHRunner()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
+    state.approval_store = InMemoryApprovalTokenStore()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        credential_response = client.post(
+            "/api/credentials",
+            json={
+                "name": "playbook ssh",
+                "username": "ops",
+                "auth_type": "password",
+                "secret_ref": "playbook-password-1",
+            },
+        )
+        assert credential_response.status_code == 201
+        credential_id = credential_response.json()["credential_id"]
+
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "playbook-web-01",
+                "ip": "10.0.0.91",
+                "asset_type": "nginx",
+                "os_type": "linux",
+                "credential_id": credential_id,
+            },
+        )
+        assert asset_response.status_code == 201
+        asset_id = asset_response.json()["asset_id"]
+
+        approval_response = client.post(
+            "/api/incidents/inc_playbook_ssh/approval-requests",
+            json={
+                "playbook_id": "nginx_reload",
+                "risk_level": "R1",
+                "channel_id": "console",
+                "approval_group": "ops-oncall",
+                "params": {"asset_id": asset_id, "service_name": "nginx"},
+            },
+        )
+        assert approval_response.status_code == 201
+        approval_id = approval_response.json()["approval_request_id"]
+        token = approval_response.json()["public_approval_token"]
+
+        decided = client.post(f"/api/public/approvals/{token}", json={"action": "approve"})
+
+        assert decided.status_code == 200
+        with session_factory() as session:
+            action_run = session.scalar(select(ActionRun).where(ActionRun.approval_request_id == approval_id))
+            assert action_run is not None
+            assert action_run.status == "success"
+            assert action_run.exit_code == 0
+            assert "systemctl reload nginx" in action_run.stdout
+        assert {call["host"] for call in ssh_runner.calls} == {"10.0.0.91"}
+        assert {call["username"] for call in ssh_runner.calls} == {"ops"}
+        assert {call["secret"] for call in ssh_runner.calls} == {"playbook-password-1"}
+        assert [call["command"] for call in ssh_runner.calls] == [
+            "command -v nginx",
+            "nginx -t",
+            "systemctl reload nginx",
+            "systemctl is-active nginx",
+        ]
     finally:
         app.dependency_overrides.clear()
 
@@ -714,3 +918,26 @@ class _RecordingAIProvider:
 
     def audit_metadata(self) -> dict[str, Any]:
         return {"provider": "fake_ai", "model": "fixture"}
+
+
+class _RecordingSSHRunner:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def run(self, config: Any, command: str, timeout: int) -> CommandOutput:
+        self.calls.append(
+            {
+                "asset_id": config.asset_id,
+                "host": config.host,
+                "username": config.username,
+                "auth_type": config.auth_type,
+                "secret": config.secret,
+                "command": command,
+                "timeout": timeout,
+            }
+        )
+        if "error.log" in command:
+            return CommandOutput(stdout="2026/07/02 upstream timed out while connecting to upstream\n", stderr="", exit_code=0)
+        if "access.log" in command:
+            return CommandOutput(stdout='10.0.0.1 - - "GET /api" 502\n', stderr="", exit_code=0)
+        return CommandOutput(stdout="active\nnginx: configuration file test is successful\n", stderr="", exit_code=0)
