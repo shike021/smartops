@@ -613,44 +613,56 @@ Incident 生成后可以发送 IM 通知
 
 ---
 
-## 阶段 10：Agentic Command Execution v0
+## 阶段 10：Post-v1 Agentic Mode 架构重构
 
-目标：在 Playbook Mode 基础上，实现受控的 AI 命令候选执行能力。
+目标：商业 v1 验收通过后，立即启动 Agentic Mode 架构重构。该阶段不是把自由 shell Agent 直接交付给客户，而是将 v1 已验证的 Collector、Rule Engine、AI Analyzer、Approval、Playbook Executor、Notification 和 Guard check 抽象为 Ops Agent Runtime 可调用的 Tools，并建立 Agent session / step / tool call / policy decision / human approval 的统一轨迹模型。
+
+第一版仍保持安全边界：不开放自由 shell Agent，不让 AI 直接拥有裸执行权。
 
 ### 任务
 
 ```text
-10.1 设计 command_policies 表
-10.2 设计 ops_agent_sessions 表
-10.3 设计 ops_agent_steps 表
-10.4 实现命令风险分级规则 v0
-10.5 实现禁止命令库 v0
-10.6 实现 ssh_readonly_exec 工具
-10.7 实现 ssh_change_exec 工具骨架
-10.8 实现 R0 只读命令自动执行
-10.9 实现 R1/R2 命令审批流程
-10.10 实现 Agent Session 页面
-10.11 实现 Agent Step 审计
-10.12 实现 Prompt Injection 防护提示词
-10.13 实现输出截断与敏感信息过滤
+10.1 新增 Agent / Tool / Service / Worker / Guard 架构边界文档
+10.2 设计 Ops Agent Runtime 模块边界
+10.3 设计 ops_agent_sessions 表
+10.4 设计 ops_agent_steps 表
+10.5 设计 agent_tool_calls 表
+10.6 设计 agent_policy_decisions 表
+10.7 将 Collector 抽象为 Agent Tool
+10.8 将 Rule Engine 抽象为 Agent Tool
+10.9 将 AI Analyzer 抽象为 Agent Tool
+10.10 将 Approval 抽象为 Agent Tool
+10.11 将 Playbook Executor 抽象为 Agent Tool
+10.12 将 Notification 抽象为 Agent Tool
+10.13 将 Guard check 抽象为 Agent Tool
+10.14 实现 Agentic R0：观察与诊断 Agent
+10.15 实现 Agentic R1：Playbook-only Agent
+10.16 为 Agentic R2+ 预留命令风险分级、审批、沙箱和 Guard 强校验接口
+10.17 实现 Agent Session / Step 审计页面
+10.18 实现 Prompt Injection 防护提示词和日志证据隔离
+10.19 实现输出截断与敏感信息过滤
 ```
 
-### MVP 允许的只读命令
+### Agentic Mode 分级
 
 ```text
-uptime
-df -h
-free -m
-ss -s
-systemctl status <service>
-systemctl is-active <service>
-journalctl -u <service> --since <time> --no-pager
-nginx -t
-tail -n <N> <allowed_log_path>
-grep <pattern> <allowed_log_path>
+Agentic R0：观察与诊断 Agent
+- 只读工具调用
+- 自动采集补充证据
+- 自动生成诊断路径
+- 不执行变更
+
+Agentic R1：Playbook-only Agent
+- Agent 可以推荐和编排 R1 Playbook
+- 执行仍必须审批
+- 只允许签名 Playbook
+
+Agentic R2+：受控命令 Agent
+- 后续版本进入
+- 必须有命令风险分级、审批、沙箱、Guard 强校验和完整审计
 ```
 
-### 默认禁止命令
+### R2+ 默认禁止命令
 
 ```text
 rm -rf /
@@ -671,12 +683,13 @@ shutdown
 ### 验收标准
 
 ```text
-AI 可以建议只读诊断命令
-系统可以对命令进行风险分类
-R0 命令可自动执行并记录
-R1/R2 命令生成审批请求
-R4 命令被拒绝
-每一步都有 Agent Step 审计
+v1 代码仍不开放自由 shell Agent
+Ops Agent Runtime 边界清晰
+Collector / Rule / Analyzer / Approval / Playbook / Notification / Guard check 可作为 Agent Tools
+Agentic R0 可以自动补充证据并生成诊断路径
+Agentic R1 可以推荐和编排 R1 Playbook，但执行必须审批
+Agentic R2+ 只保留接口和策略设计，不在 v1 后第一轮重构中默认开放
+每一步都有 Agent Session / Step / Tool Call 审计
 ```
 
 ---
@@ -910,7 +923,7 @@ Incident 状态更新
 15. 审批执行
 16. IM 通知
 17. 周报
-18. Agentic Command Execution
+18. Post-v1 Agentic Mode 架构重构
 19. Rust License Guard
 20. 打包部署
 ```
@@ -1039,16 +1052,33 @@ Docker Compose 部署
 演示环境
 ```
 
-### M6：Agentic Command Execution v0
+### M6：商业 v1 确定性闭环交付
 
 交付物：
 
 ```text
-Agent Session
-只读命令自动执行
-命令风险分级
-变更命令审批
-完整审计
+采集
+规则 Incident
+AI 分析
+审批
+R1 Playbook 执行
+审计
+周报
+授权与 Guard
+Docker Compose 交付
+```
+
+### M7：Post-v1 Agentic Refactor
+
+交付物：
+
+```text
+Ops Agent Runtime
+Agent Tool Registry
+Agent Session / Step / Tool Call 审计
+Agentic R0 观察与诊断 Agent
+Agentic R1 Playbook-only Agent
+Agentic R2+ 策略接口预留
 ```
 
 ---
@@ -1091,12 +1121,12 @@ Agent Session
 1. 更多网络设备 SSH 模板
 2. Syslog 接入
 3. SNMP 接入
-4. 轻量 Agent
+4. Post-v1 Agentic Mode 架构重构
 5. K8s 巡检
 6. 数据库巡检
 7. 更多 Playbook
 8. 多模型 AI Provider
-9. 更强的 Agentic Command Execution
+9. 更强的 Agentic R2+ 受控命令能力
 10. 规则包市场
 11. Playbook 包管理
 12. 离线授权

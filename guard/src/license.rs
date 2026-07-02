@@ -14,7 +14,12 @@ impl LicenseDecision {
         match self.status.as_str() {
             "active" => matches!(
                 capability,
-                "read" | "collection" | "weekly_report" | "asset_write" | "ai_analysis" | "playbook_execution"
+                "read"
+                    | "collection"
+                    | "weekly_report"
+                    | "asset_write"
+                    | "ai_analysis"
+                    | "playbook_execution"
             ),
             "grace" => matches!(capability, "read" | "collection" | "weekly_report"),
             "read_only" | "unlicensed" => capability == "read",
@@ -22,4 +27,3 @@ impl LicenseDecision {
         }
     }
 }
-

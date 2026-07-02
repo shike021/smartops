@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from aiops_common.ai_context import AIDataPolicy, build_incident_context
 from aiops_common.rules import Incident as RuleIncident
-from aiops_common.rules import LogEvent, RuleEngine, default_rules
+from aiops_common.rules import LogEvent as RuleLogEvent
+from aiops_common.rules import RuleEngine, default_rules
 
-from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident, SystemAuditLog
+from center.backend.app.analyzer.provider import AIAnalysisProvider
+from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident, LogEvent, SystemAuditLog
 from center.backend.app.schemas import ApprovalRequestCreate
 
 
-def build_incidents_from_log_events(events: list[LogEvent]) -> list[RuleIncident]:
+def build_incidents_from_log_events(events: list[RuleLogEvent]) -> list[RuleIncident]:
     return RuleEngine(default_rules()).evaluate(events)
 
 
@@ -42,33 +46,64 @@ class IncidentRepository:
         self.session.add(incident)
         return incident
 
-    def create_mock_analysis(self, incident_id: str, data_policy: str) -> dict[str, Any]:
-        self.get_or_create_manual(incident_id)
+    def create_analysis(self, incident_id: str, data_policy: str, provider: AIAnalysisProvider) -> dict[str, Any]:
+        incident = self.get_or_create_manual(incident_id)
+        events = self._events_for_incident(incident)
+        context, outbound_audit = build_incident_context(
+            incident_id=incident.incident_id,
+            title=incident.title,
+            asset_ids=incident.asset_ids or [],
+            events=events,
+            policy=AIDataPolicy(data_policy),
+        )
+        provider_response = provider.analyze(context)
         analysis = {
             "incident_id": incident_id,
-            "summary": "AI provider adapter is configured; mock analysis recorded for contract skeleton.",
-            "severity": "medium",
-            "confidence": 0.5,
-            "possible_causes": ["insufficient integrated telemetry in skeleton"],
-            "evidence": [],
-            "suggested_actions": ["review incident evidence"],
-            "recommended_playbooks": [],
-            "need_human_approval": False,
+            **provider_response,
             "data_policy": data_policy,
             "created_at": datetime.utcnow().isoformat(),
         }
+        request_audit = {**asdict(outbound_audit), **provider.audit_metadata()}
         self.session.add(
             AIAnalysisRecord(
                 analysis_id=self._next_analysis_id(),
                 incident_id=incident_id,
                 data_policy=data_policy,
-                request_audit={"data_policy": data_policy},
+                request_audit=request_audit,
                 response_payload=analysis,
             )
         )
-        record_audit(self.session, "ai_analysis_created", {"incident_id": incident_id, "data_policy": data_policy})
+        record_audit(
+            self.session,
+            "ai_analysis_created",
+            {
+                "incident_id": incident_id,
+                "data_policy": data_policy,
+                "sent_raw_event_count": outbound_audit.sent_raw_event_count,
+                "provider": request_audit.get("provider"),
+            },
+        )
         self.session.commit()
         return analysis
+
+    def _events_for_incident(self, incident: Incident) -> list[RuleLogEvent]:
+        evidence = incident.evidence if isinstance(incident.evidence, dict) else {}
+        event_ids = evidence.get("event_ids") or []
+        if not event_ids:
+            return []
+
+        records = self.session.scalars(select(LogEvent).where(LogEvent.event_id.in_(event_ids)).order_by(LogEvent.timestamp)).all()
+        return [
+            RuleLogEvent(
+                event_id=record.event_id,
+                asset_id=record.asset_id,
+                source_type=record.source_type,
+                timestamp=record.timestamp,
+                severity=record.severity,
+                message=record.message,
+            )
+            for record in records
+        ]
 
     def _next_analysis_id(self) -> str:
         count = int(self.session.scalar(select(func.count()).select_from(AIAnalysisRecord)) or 0)
@@ -146,6 +181,43 @@ class ApprovalRepository:
 
     def list_action_runs(self) -> list[ActionRun]:
         return list(self.session.scalars(select(ActionRun).order_by(ActionRun.action_run_id)))
+
+    def create_action_run(self, approval_request_id: str, status: str = "queued") -> ActionRun:
+        action_run = ActionRun(
+            action_run_id=self._next_action_id(),
+            approval_request_id=approval_request_id,
+            status=status,
+            stdout=None,
+            stderr=None,
+            exit_code=None,
+        )
+        self.session.add(action_run)
+        record_audit(
+            self.session,
+            "action_run_created",
+            {"action_run_id": action_run.action_run_id, "approval_request_id": approval_request_id, "status": status},
+        )
+        self.session.commit()
+        self.session.refresh(action_run)
+        return action_run
+
+    def complete_action_run(self, action_run_id: str, summary: dict[str, Any]) -> ActionRun | None:
+        action_run = self.session.get(ActionRun, action_run_id)
+        if action_run is None:
+            return None
+        steps = list(summary.get("steps") or [])
+        action_run.status = str(summary.get("status") or "failed")
+        action_run.stdout = "\n".join(str(step.get("stdout") or "") for step in steps if isinstance(step, dict))
+        action_run.stderr = "\n".join(str(step.get("stderr") or "") for step in steps if isinstance(step, dict))
+        action_run.exit_code = 0 if action_run.status == "success" else 1
+        record_audit(
+            self.session,
+            "action_run_completed",
+            {"action_run_id": action_run_id, "status": action_run.status, "step_count": len(steps)},
+        )
+        self.session.commit()
+        self.session.refresh(action_run)
+        return action_run
 
     def _next_action_id(self) -> str:
         count = int(self.session.scalar(select(func.count()).select_from(ActionRun)) or 0)

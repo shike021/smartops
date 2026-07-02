@@ -9,4 +9,3 @@ fn main() {
         decision.allows("playbook_execution")
     );
 }
-

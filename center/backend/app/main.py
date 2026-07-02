@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -9,6 +10,8 @@ from sqlalchemy.orm import Session
 from aiops_common.approvals import ApprovalTokenError
 from aiops_common.license import LicenseTokenError, verify_license_token
 
+from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
+from center.backend.app.analyzer.provider import AIAnalysisProvider, AIProviderConfig, AIProviderError, OpenAICompatibleProvider
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import get_session
 from center.backend.app.schemas import (
@@ -24,9 +27,7 @@ from center.backend.app.schemas import (
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
 from center.backend.app.services.collection_jobs import (
     CollectionJobRepository,
-    CollectionRunRepository,
     collection_job_to_dict,
-    collection_run_to_dict,
 )
 from center.backend.app.services.credentials import CredentialRepository, credential_to_dict
 from center.backend.app.services.incidents import (
@@ -37,10 +38,35 @@ from center.backend.app.services.incidents import (
     incident_to_dict,
 )
 from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
+from center.backend.app.worker.collection import (
+    CollectionExecutionError,
+    get_collection_executor,
+    get_raw_log_store,
+    run_collection_job_worker,
+)
 
 
 app = FastAPI(title="SmartOps Center", version="0.1.0")
+
+
+def get_playbook_command_executor() -> PlaybookCommandExecutor:
+    return unavailable_playbook_executor
+
+
+def get_ai_provider() -> AIAnalysisProvider | None:
+    endpoint = os.getenv("SMARTOPS_AI_ENDPOINT")
+    api_key = os.getenv("SMARTOPS_AI_API_KEY")
+    if not endpoint or not api_key:
+        return None
+    return OpenAICompatibleProvider(
+        AIProviderConfig(
+            endpoint=endpoint,
+            api_key=api_key,
+            model=os.getenv("SMARTOPS_AI_MODEL", "default"),
+        )
+    )
 
 
 @app.get("/health")
@@ -139,12 +165,18 @@ def create_collection_job(payload: CollectionJobCreate, session: Session = Depen
 
 
 @app.post("/api/collection/jobs/{job_id}/run", status_code=status.HTTP_202_ACCEPTED)
-def run_collection_job(job_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+def run_collection_job(
+    job_id: str,
+    session: Session = Depends(get_session),
+    raw_log_store=Depends(get_raw_log_store),
+    executor=Depends(get_collection_executor),
+) -> dict[str, Any]:
     _require_capability("collection")
-    job = CollectionJobRepository(session).get(job_id)
-    if job is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="collection job not found")
-    return collection_run_to_dict(CollectionRunRepository(session).create_queued(job.job_id))
+    try:
+        return run_collection_job_worker(session, job_id=job_id, raw_log_store=raw_log_store, executor=executor)
+    except CollectionExecutionError as exc:
+        status_code = status.HTTP_404_NOT_FOUND if "collection job not found" in str(exc) else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 
 @app.get("/api/incidents")
@@ -161,9 +193,19 @@ def get_incident(incident_id: str, session: Session = Depends(get_session)) -> d
 
 
 @app.post("/api/incidents/{incident_id}/analyze")
-def analyze_incident(incident_id: str, payload: AIAnalyzeRequest, session: Session = Depends(get_session)) -> dict[str, Any]:
+def analyze_incident(
+    incident_id: str,
+    payload: AIAnalyzeRequest,
+    session: Session = Depends(get_session),
+    ai_provider: AIAnalysisProvider | None = Depends(get_ai_provider),
+) -> dict[str, Any]:
     _require_capability("ai_analysis")
-    return IncidentRepository(session).create_mock_analysis(incident_id, payload.data_policy)
+    if ai_provider is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI provider is not configured")
+    try:
+        return IncidentRepository(session).create_analysis(incident_id, payload.data_policy, ai_provider)
+    except AIProviderError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 @app.post("/api/incidents/{incident_id}/approval-requests", status_code=status.HTTP_201_CREATED)
@@ -192,10 +234,18 @@ def list_approvals(session: Session = Depends(get_session)) -> dict[str, list[di
 
 
 @app.post("/api/approvals/{approval_request_id}/approve")
-def approve_in_console(approval_request_id: str, session: Session = Depends(get_session)) -> dict[str, str]:
-    approval = ApprovalRepository(session).set_status(approval_request_id, "approved")
+def approve_in_console(
+    approval_request_id: str,
+    session: Session = Depends(get_session),
+    playbook_executor: PlaybookCommandExecutor = Depends(get_playbook_command_executor),
+) -> dict[str, str]:
+    repository = ApprovalRepository(session)
+    approval = repository.set_status(approval_request_id, "approved")
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    action_run = repository.create_action_run(approval_request_id)
+    summary = execute_playbook(approval.playbook_id, params={}, executor=playbook_executor)
+    repository.complete_action_run(action_run.action_run_id, summary)
     return {"approval_request_id": approval_request_id, "status": "approved"}
 
 
@@ -214,6 +264,7 @@ def public_approval(
     request: Request,
     user_agent: str | None = Header(default=None),
     session: Session = Depends(get_session),
+    playbook_executor: PlaybookCommandExecutor = Depends(get_playbook_command_executor),
 ) -> dict[str, str]:
     try:
         decision = state.approval_tokens().consume(
@@ -237,7 +288,10 @@ def public_approval(
     )
     if decided is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
-    approval, _action_run = decided
+    approval, action_run = decided
+    if payload.action == "approve":
+        summary = execute_playbook(approval.playbook_id, params={}, executor=playbook_executor)
+        ApprovalRepository(session).complete_action_run(action_run.action_run_id, summary)
     return {"approval_request_id": decision.approval_request_id, "status": approval.status}
 
 
@@ -247,8 +301,14 @@ def list_action_runs(session: Session = Depends(get_session)) -> dict[str, list[
 
 
 @app.get("/api/reports/weekly")
-def list_weekly_reports() -> dict[str, list[dict[str, Any]]]:
-    return {"items": list(state.weekly_reports.values())}
+def list_weekly_reports(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
+    return {"items": [weekly_report_to_dict(item) for item in WeeklyReportRepository(session).list()]}
+
+
+@app.post("/api/reports/weekly/run", status_code=status.HTTP_201_CREATED)
+def run_weekly_report(session: Session = Depends(get_session)) -> dict[str, Any]:
+    _require_capability("weekly_report")
+    return weekly_report_to_dict(WeeklyReportRepository(session).generate())
 
 
 def _license_status_response() -> LicenseStatusResponse:

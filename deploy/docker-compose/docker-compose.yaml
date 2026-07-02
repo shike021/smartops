@@ -23,6 +23,7 @@ services:
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
       SMARTOPS_AI_ENDPOINT: ${SMARTOPS_AI_ENDPOINT}
       SMARTOPS_AI_API_KEY: ${SMARTOPS_AI_API_KEY}
+      SMARTOPS_AI_MODEL: ${SMARTOPS_AI_MODEL:-default}
       SMARTOPS_LICENSE_KEY: ${SMARTOPS_LICENSE_KEY}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: redis://redis:6379/0
@@ -33,6 +34,22 @@ services:
       - guard
     ports:
       - "${CENTER_BACKEND_PORT:-8000}:8000"
+
+  center-worker:
+    build:
+      context: ../..
+      dockerfile: center/backend/Dockerfile
+    command: ["dramatiq", "center.backend.app.worker.collection"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+      REDIS_URL: redis://redis:6379/0
+      SMARTOPS_RAW_LOG_ROOT: /var/lib/smartops/raw-logs
+    depends_on:
+      - postgres
+      - redis
+      - guard
+    volumes:
+      - center-raw-logs:/var/lib/smartops/raw-logs
 
   cloud-backend:
     build:
@@ -72,4 +89,4 @@ services:
 
 volumes:
   postgres-data:
-
+  center-raw-logs:

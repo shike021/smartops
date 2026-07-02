@@ -34,6 +34,43 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "docker compose down" in uninstall_script
 
 
+def test_compose_runs_center_collection_worker() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+
+    worker = compose["services"]["center-worker"]
+    assert worker["build"]["dockerfile"] == "center/backend/Dockerfile"
+    assert "redis" in worker["depends_on"]
+    assert worker["command"] == ["dramatiq", "center.backend.app.worker.collection"]
+
+
+def test_center_backend_image_installs_worker_dependencies() -> None:
+    dockerfile = (ROOT / "center/backend/Dockerfile").read_text()
+
+    assert "dramatiq[redis]" in dockerfile
+    assert "asyncssh" in dockerfile
+    assert "psycopg" in dockerfile
+
+
+def test_agentic_roadmap_documents_define_v1_and_post_v1_boundaries() -> None:
+    commercial_spec = (ROOT / "docs/commercial_v1_spec.md").read_text()
+    execution_plan = (ROOT / "aiops_execution_plan_v1.0.md").read_text()
+    agent_architecture = (ROOT / "docs/agent_architecture.md").read_text()
+
+    assert "agent-shaped deterministic control loop" in commercial_spec
+    assert "Post-v1 Immediate Agentic Refactor" in commercial_spec
+    assert "does not deliver open-ended Agentic Command Execution" in commercial_spec
+
+    assert "M7：Post-v1 Agentic Refactor" in execution_plan
+    assert "Agentic R0" in execution_plan
+    assert "Agentic R1" in execution_plan
+    assert "Agentic R2+" in execution_plan
+
+    for boundary in ("Agent", "Tool", "Service", "Worker", "Guard"):
+        assert f"## {boundary}" in agent_architecture
+    assert "Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe" in agent_architecture
+    assert "v1 does not expose open-ended shell autonomy" in agent_architecture
+
+
 def test_frontend_manifests_use_react_vite_and_antd() -> None:
     center_package = yaml.safe_load((ROOT / "center/frontend/package.json").read_text())
     cloud_package = yaml.safe_load((ROOT / "cloud/frontend/package.json").read_text())

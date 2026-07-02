@@ -29,6 +29,9 @@ fn package_signature_verification_rejects_tampering() {
     let signature = sign_payload(payload, secret);
 
     assert!(verify_signature(payload, &signature, secret));
-    assert!(!verify_signature(r#"{"package":"playbooks","version":"0.1.1"}"#, &signature, secret));
+    assert!(!verify_signature(
+        r#"{"package":"playbooks","version":"0.1.1"}"#,
+        &signature,
+        secret
+    ));
 }
-

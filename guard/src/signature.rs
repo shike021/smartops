@@ -8,7 +8,10 @@ pub fn sign_payload(payload: &str, secret: &str) -> String {
 }
 
 pub fn verify_signature(payload: &str, signature: &str, secret: &str) -> bool {
-    constant_time_eq(signature.as_bytes(), sign_payload(payload, secret).as_bytes())
+    constant_time_eq(
+        signature.as_bytes(),
+        sign_payload(payload, secret).as_bytes(),
+    )
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -21,4 +24,3 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     }
     diff == 0
 }
-
