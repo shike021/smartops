@@ -83,6 +83,7 @@ def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
         "deploy/release/manifest.yaml",
         "deploy/release/license_public_key.pem",
         "docs/deployment_guide.md",
+        "docs/demo_delivery_guide.md",
         "docs/upgrade_guide.md",
         "docs/commercial_v1_spec.md",
         "docs/ai_credential_security.md",
@@ -126,10 +127,34 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
         "smartops-commercial-v1/deploy/release/manifest.yaml",
         "smartops-commercial-v1/deploy/release/license_public_key.pem",
         "smartops-commercial-v1/docs/deployment_guide.md",
+        "smartops-commercial-v1/docs/demo_delivery_guide.md",
         "smartops-commercial-v1/docs/upgrade_guide.md",
         "smartops-commercial-v1/docs/ai_credential_security.md",
     }
     assert expected_members.issubset(names)
+
+
+def test_demo_delivery_guide_documents_image_tar_deployment_flow() -> None:
+    guide = (ROOT / "docs/demo_delivery_guide.md").read_text()
+
+    for required in (
+        "SmartOps 第一版 Demo 交付部署说明",
+        "smartops-commercial-v1-online-*.tar.gz",
+        "smartops-docker-images-*.tar.gz",
+        "docker load -i",
+        "docker compose",
+        "SMARTOPS_CLOUD_URL",
+        "SMARTOPS_LICENSE_KEY",
+        "SMARTOPS_PUBLIC_BASE_URL",
+        "http://服务器IP:3000",
+        "http://服务器IP:3001",
+        "IM 交互接入",
+        "查看异常",
+        "分析 inc_xxx",
+        "执行 nginx_config_test inc_xxx",
+        "批准 apr_xxx",
+    ):
+        assert required in guide
 
 
 def test_online_release_packaging_script_accepts_relative_output_dir() -> None:

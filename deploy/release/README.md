@@ -19,6 +19,7 @@ The package contains:
 - Default R1 Nginx and Caddy Playbooks
 - `deploy/release/license_public_key.pem`
 - `docs/deployment_guide.md`
+- `docs/demo_delivery_guide.md`
 - `docs/upgrade_guide.md`
 
 Customer-site flow:
@@ -28,4 +29,4 @@ Customer-site flow:
 3. Fill license, AI, cloud, IM, and public URL settings.
 4. Run `scripts/install.sh`.
 5. Run `scripts/migrate.sh`.
-6. Follow `docs/deployment_guide.md` for the end-to-end smoke test.
+6. Follow `docs/demo_delivery_guide.md` for first-demo delivery, or `docs/deployment_guide.md` for the full end-to-end smoke test.
