@@ -7,11 +7,13 @@ The current implementation provides:
 - Center and cloud FastAPI applications with the planned commercial v1 API contracts.
 - Shared license, approval-token, Playbook, rule, and AI-context domain logic.
 - Rust Guard sidecar skeleton for capability gating and package signature verification.
-- Default Linux/Nginx rules and R1 Nginx Playbooks.
-- React/Vite/Ant Design admin shells for the center and cloud consoles.
+- Default Linux/Nginx/Caddy rules and R1 Nginx/Caddy Playbooks.
+- React/Vite/Ant Design Chinese admin consoles for the local center and cloud authorization backend.
+- Data-backed dashboards for the local operations loop and cloud license/installation overview.
+- Action-run verification summaries for approved R1 Playbooks.
 - Online Docker Compose release scaffold and install/uninstall scripts.
 
-The first supported asset scope is Linux + Nginx, targeting up to 500 assets in a single Docker Compose deployment.
+The first supported asset scope is Linux + Nginx + Caddy, targeting up to 500 assets in a single Docker Compose deployment.
 
 ## Verify
 

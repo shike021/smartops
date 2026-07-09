@@ -4,14 +4,13 @@ asset_types:
   - nginx
 rules:
   - id: nginx_5xx_detected
-    title: Nginx 5xx response detected
+    title: Nginx 5xx 响应异常
     severity: high
     source_type: nginx_access_5xx
     match: "\\b5\\d\\d\\b"
   - id: nginx_upstream_timeout
-    title: Nginx upstream timeout detected
+    title: Nginx 上游超时
     severity: high
     source_type: nginx_error_log
     match: "upstream timed out"
 signature: dev-release-signature
-

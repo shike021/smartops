@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from sqlalchemy.orm import Session
 
-from aiops_common.license import LicenseClaims, sign_license_token
+from aiops_common.license import LicenseClaims, LicenseTokenError, sign_license_token, verify_license_token
 
 from cloud.backend.app.db.session import get_session
-from cloud.backend.app.schemas import InstallationActivate, InstallationHeartbeat, LicenseCreate
+from cloud.backend.app.models import CloudAuditLog, License
+from cloud.backend.app.schemas import CloudAIAnalyzeRequest, InstallationActivate, InstallationHeartbeat, LicenseCreate
+from cloud.backend.app.services.ai_gateway import (
+    CloudAIProvider,
+    CloudAIProviderError,
+    CloudAITransport,
+    OpenAICompatibleCloudAIConfig,
+    OpenAICompatibleCloudAIProvider,
+    default_cloud_ai_transport,
+)
+from cloud.backend.app.services.dashboard import build_cloud_dashboard
 from cloud.backend.app.services.licenses import InstallationRepository, LicenseRepository, installation_to_dict, license_to_dict
 from cloud.backend.app.state import CLOUD_SIGNING_SECRET
 
@@ -76,19 +88,127 @@ def list_installations(session: Session = Depends(get_session)) -> dict[str, lis
     return {"items": [installation_to_dict(item) for item in InstallationRepository(session).list()]}
 
 
+def get_cloud_ai_transport() -> CloudAITransport:
+    return default_cloud_ai_transport
+
+
+def get_cloud_ai_provider(transport: CloudAITransport = Depends(get_cloud_ai_transport)) -> CloudAIProvider | None:
+    endpoint = os.getenv("SMARTOPS_CLOUD_AI_ENDPOINT")
+    api_key = os.getenv("SMARTOPS_CLOUD_AI_API_KEY")
+    if not endpoint or not api_key:
+        return None
+    return OpenAICompatibleCloudAIProvider(
+        OpenAICompatibleCloudAIConfig(
+            endpoint=endpoint,
+            api_key=api_key,
+            model=os.getenv("SMARTOPS_CLOUD_AI_MODEL", "default"),
+        ),
+        transport=transport,
+    )
+
+
+@app.post("/api/cloud/ai/analyze")
+def analyze_with_managed_ai(
+    payload: CloudAIAnalyzeRequest,
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_session),
+    ai_provider: CloudAIProvider | None = Depends(get_cloud_ai_provider),
+) -> dict[str, object]:
+    claims = _claims_from_authorization(authorization)
+    installation = InstallationRepository(session).get(claims.installation_id)
+    license_record = session.get(License, claims.license_id)
+    if installation is None or license_record is None or installation.license_id != claims.license_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for managed AI")
+    if license_record.status != "active" or "ai_analysis" not in list(license_record.enabled_features or []):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="license does not allow managed AI")
+
+    context = payload.context if isinstance(payload.context, dict) else {}
+    incident_id = str(context.get("incident_id") or "unknown")
+    raw_log_snippets = context.get("raw_log_snippets")
+    sent_raw_event_count = len(raw_log_snippets) if isinstance(raw_log_snippets, list) else 0
+    try:
+        response = (
+            ai_provider.analyze(context)
+            if ai_provider is not None
+            else _managed_ai_response(context, incident_id, sent_raw_event_count)
+        )
+    except CloudAIProviderError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    provider_audit = ai_provider.audit_metadata() if ai_provider is not None else {"provider": "smartops_builtin", "model_alias": "内置兜底模型"}
+    session.add(
+        CloudAuditLog(
+            event_type="managed_ai_analysis_requested",
+            payload={
+                "installation_id": claims.installation_id,
+                "license_id": claims.license_id,
+                "customer_id": claims.customer_id,
+                "partner_id": claims.partner_id,
+                "incident_id": incident_id,
+                "data_policy": context.get("data_policy"),
+                "sent_raw_event_count": sent_raw_event_count,
+                **provider_audit,
+            },
+        )
+    )
+    session.commit()
+    return response
+
+
 @app.get("/api/cloud/dashboard")
-def dashboard(session: Session = Depends(get_session)) -> dict[str, int]:
-    license_repository = LicenseRepository(session)
-    installation_repository = InstallationRepository(session)
-    return {
-        "license_count": license_repository.count(),
-        "installation_count": installation_repository.count(),
-        "active_installation_count": installation_repository.active_count(),
-        "heartbeat_count": installation_repository.heartbeat_count(),
-    }
+def dashboard(session: Session = Depends(get_session)) -> dict[str, object]:
+    return build_cloud_dashboard(session)
 
 
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _claims_from_authorization(authorization: str | None) -> LicenseClaims:
+    prefix = "Bearer "
+    if not authorization or not authorization.startswith(prefix):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="managed AI authorization missing")
+    token = authorization.removeprefix(prefix).strip()
+    try:
+        return verify_license_token(token, secret=CLOUD_SIGNING_SECRET)
+    except LicenseTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="managed AI authorization invalid") from exc
+
+
+def _managed_ai_response(context: dict[str, Any], incident_id: str, sent_raw_event_count: int) -> dict[str, object]:
+    title = str(context.get("title") or "运维事件")
+    source_types = _context_list(context, "source_types")
+    return {
+        "summary": f"SmartOps 托管 AI 已接收事件 {incident_id}，建议围绕“{title}”按 R1 流程排查并保留人工审批。",
+        "severity": "high" if sent_raw_event_count else "medium",
+        "confidence": 0.72 if sent_raw_event_count else 0.55,
+        "possible_causes": [
+            {"name": "服务或上游依赖异常", "description": "结合采集证据检查 Nginx/Caddy upstream、端口连通和最近配置变更。"}
+        ],
+        "evidence": [
+            {
+                "name": "事件上下文",
+                "message": f"已按数据策略接收 {sent_raw_event_count} 条原始日志片段。",
+            }
+        ],
+        "suggested_actions": [
+            {"title": "先执行只读检查", "description": "查看服务状态、配置检测结果和端口连通性。"},
+            {"title": "需要变更时走审批", "description": "R1 Playbook 执行前必须保留人工审批和审计记录。"},
+        ],
+        "recommended_playbooks": [
+            {"playbook_id": "nginx_config_test", "reason": "先验证配置语法和服务状态。"}
+        ],
+        "need_human_approval": True,
+        "metadata": {
+            "provider": "smartops_managed_gateway",
+            "source_types": source_types,
+        },
+    }
+
+
+def _context_list(context: dict[str, Any], key: str) -> list[str]:
+    event_summary = context.get("event_summary")
+    if isinstance(event_summary, dict) and isinstance(event_summary.get(key), list):
+        return [str(item) for item in event_summary[key]]
+    return []

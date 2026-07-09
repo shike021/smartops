@@ -15,8 +15,8 @@ The package contains:
 - `scripts/install.sh`
 - `scripts/uninstall.sh`
 - `scripts/migrate.sh`
-- Default Linux/Nginx rules
-- Default R1 Nginx Playbooks
+- Default Linux/Nginx/Caddy rules
+- Default R1 Nginx and Caddy Playbooks
 - `deploy/release/license_public_key.pem`
 - `docs/deployment_guide.md`
 - `docs/upgrade_guide.md`

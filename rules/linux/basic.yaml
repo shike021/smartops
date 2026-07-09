@@ -4,19 +4,18 @@ asset_types:
   - host_linux
 rules:
   - id: ssh_failed_password
-    title: SSH failed password detected
+    title: SSH 密码登录失败
     severity: medium
     source_type: auth_log
     match: "Failed password"
   - id: disk_usage_high
-    title: Disk usage above threshold
+    title: 磁盘使用率超过阈值
     severity: medium
     source_type: host_status
     threshold: 90
   - id: service_inactive
-    title: Service inactive detected
+    title: 服务未运行
     severity: medium
     source_type: host_status
     match: "inactive"
 signature: dev-release-signature
-

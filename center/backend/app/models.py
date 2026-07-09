@@ -131,6 +131,7 @@ class ActionRun(Base):
     stdout: Mapped[str | None] = mapped_column(Text)
     stderr: Mapped[str | None] = mapped_column(Text)
     exit_code: Mapped[int | None] = mapped_column(Integer)
+    verification_result: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class WeeklyReport(Base):
@@ -148,6 +149,7 @@ class IMChannel(Base):
     channel_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     channel_type: Mapped[str] = mapped_column(String(32), nullable=False)
     webhook_url_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    signing_secret_encrypted: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -159,6 +161,7 @@ class LicenseStatus(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime)
     token_payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    encrypted_license_token: Mapped[str | None] = mapped_column(Text)
 
 
 class SystemAuditLog(Base):

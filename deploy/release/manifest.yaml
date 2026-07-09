@@ -9,13 +9,19 @@ include:
   - scripts/install.sh
   - scripts/uninstall.sh
   - scripts/migrate.sh
+  - center/frontend/nginx.conf
+  - cloud/frontend/nginx.conf
   - rules/linux/basic.yaml
   - rules/nginx/basic.yaml
+  - rules/caddy/basic.yaml
   - playbooks/nginx/nginx_config_test.yaml
   - playbooks/nginx/nginx_reload.yaml
+  - playbooks/caddy/caddy_config_test.yaml
+  - playbooks/caddy/caddy_reload.yaml
   - deploy/release/README.md
   - deploy/release/manifest.yaml
   - deploy/release/license_public_key.pem
   - docs/deployment_guide.md
   - docs/upgrade_guide.md
   - docs/commercial_v1_spec.md
+  - docs/ai_credential_security.md

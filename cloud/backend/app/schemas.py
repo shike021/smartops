@@ -24,3 +24,6 @@ class InstallationHeartbeat(BaseModel):
     center_version: str
     enabled_features: list[str]
 
+
+class CloudAIAnalyzeRequest(BaseModel):
+    context: dict

@@ -53,6 +53,57 @@ def test_playbook_loader_accepts_signed_r1_nginx_reload() -> None:
     ]
 
 
+def test_playbook_loader_accepts_signed_r1_caddy_reload_with_fixed_params() -> None:
+    raw = yaml.safe_load(
+        """
+        id: caddy_reload
+        name: Reload Caddy
+        asset_types: [host_linux, caddy]
+        risk_level: R1
+        requires_approval: true
+        params:
+          service_name:
+            type: enum
+            allowed: [caddy]
+            default: caddy
+          config_path:
+            type: enum
+            allowed: [/etc/caddy/Caddyfile]
+            default: /etc/caddy/Caddyfile
+        precheck:
+          - id: check_caddy_exists
+            command: command -v caddy
+            timeout: 5
+          - id: check_config
+            command: caddy validate --config {{config_path}}
+            timeout: 10
+        execute:
+          - id: reload_caddy
+            command: systemctl reload {{service_name}}
+            timeout: 15
+        postcheck:
+          - id: check_service_status
+            command: systemctl is-active {{service_name}}
+            expected_stdout: active
+            timeout: 5
+        signature: signed-by-release-key
+        """
+    )
+
+    playbook = load_playbook(raw, verify_signature=lambda payload, signature: signature == "signed-by-release-key")
+
+    assert playbook.id == "caddy_reload"
+    assert playbook.risk_level == "R1"
+    assert playbook.render_commands({}) == [
+        "command -v caddy",
+        "caddy validate --config /etc/caddy/Caddyfile",
+        "systemctl reload caddy",
+        "systemctl is-active caddy",
+    ]
+    with pytest.raises(PlaybookError, match="invalid value"):
+        playbook.render_commands({"config_path": "/tmp/Caddyfile"})
+
+
 def test_playbook_loader_rejects_unsigned_or_r2_playbooks() -> None:
     base = {
         "id": "restart_nginx",
@@ -90,7 +141,36 @@ def test_rule_engine_detects_nginx_and_linux_incidents() -> None:
         "ssh_failed_password",
         "disk_usage_high",
     }
+    assert {incident.title for incident in incidents} >= {
+        "Nginx 5xx 响应异常",
+        "Nginx 上游超时",
+        "SSH 密码登录失败",
+        "磁盘使用率超过阈值",
+    }
     assert all(incident.status == "open" for incident in incidents)
+
+
+def test_rule_engine_detects_caddy_incidents_without_nginx_cross_match() -> None:
+    ts = datetime(2026, 7, 2, tzinfo=timezone.utc)
+    events = [
+        LogEvent(asset_id="caddy-01", source_type="caddy_access_5xx", timestamp=ts, severity="error", message='{"request":{"uri":"/api"},"status":502}'),
+        LogEvent(asset_id="caddy-01", source_type="caddy_error_log", timestamp=ts, severity="error", message="reverse_proxy: dial tcp 10.0.0.8:8080: connect: connection refused"),
+        LogEvent(asset_id="caddy-01", source_type="caddy_journal", timestamp=ts, severity="error", message="tls: failed to obtain certificate: acme error"),
+    ]
+
+    incidents = RuleEngine(default_rules()).evaluate(events)
+
+    assert {incident.rule_id for incident in incidents} == {
+        "caddy_5xx_detected",
+        "caddy_upstream_error",
+        "caddy_tls_certificate_error",
+    }
+    assert {incident.title for incident in incidents} >= {
+        "Caddy 5xx 响应异常",
+        "Caddy 上游服务异常",
+        "Caddy TLS 证书异常",
+    }
+    assert all(incident.asset_ids == ["caddy-01"] for incident in incidents)
 
 
 def test_controlled_raw_ai_context_limits_raw_logs_and_records_audit_metadata() -> None:

@@ -12,7 +12,7 @@ from center.backend.app.models import CollectionRun as CollectionRunModel
 from center.backend.app.models import Incident as IncidentModel
 from center.backend.app.models import LogEvent as LogEventModel
 from center.backend.app.collector.runner import CommandOutput, FileRawLogStore, StaticTemplateCollector
-from center.backend.app.collector.templates import NGINX_BASIC_COLLECT
+from center.backend.app.collector.templates import NGINX_BASIC_COLLECT, default_collection_templates
 from center.backend.app.services.collection_execution import execute_collection_job
 from center.backend.app.services.collection_results import persist_collection_result
 from center.backend.app.services.incidents import build_incidents_from_log_events
@@ -68,6 +68,50 @@ def test_template_collector_executes_commands_and_builds_nginx_incident(tmp_path
 
     incidents: list[Incident] = build_incidents_from_log_events(result.events)
     assert {incident.rule_id for incident in incidents} >= {"nginx_5xx_detected", "nginx_upstream_timeout"}
+
+
+def test_template_collector_executes_commands_and_builds_caddy_incidents(tmp_path) -> None:
+    executed: list[str] = []
+    caddy_templates = [template for template in default_collection_templates() if template["id"] == "caddy_basic_collect"]
+    assert len(caddy_templates) == 1
+
+    def fake_executor(asset_id: str, command: str, timeout: int) -> CommandOutput:
+        executed.append(command)
+        if "journalctl" in command:
+            return CommandOutput(stdout="tls: failed to obtain certificate: acme error\n", stderr="", exit_code=0)
+        if "access.log" in command:
+            return CommandOutput(stdout='{"request":{"uri":"/api"},"status":502}\n', stderr="", exit_code=0)
+        if "error.log" in command:
+            return CommandOutput(stdout="reverse_proxy: dial tcp 10.0.0.8:8080: connect: connection refused\n", stderr="", exit_code=0)
+        return CommandOutput(stdout="active\nValid configuration\n", stderr="", exit_code=0)
+
+    store = FileRawLogStore(root=tmp_path)
+    collector = StaticTemplateCollector(raw_log_store=store, executor=fake_executor)
+
+    result = collector.run_template(
+        collection_run_id="run_caddy_001",
+        asset_id="caddy-01",
+        asset_type="caddy",
+        template=caddy_templates[0],
+    )
+
+    assert len(executed) == 4
+    assert result.status == "success"
+    assert {event.source_type for event in result.events} >= {
+        "caddy_journal",
+        "caddy_access_5xx",
+        "caddy_error_log",
+        "caddy_status",
+    }
+    with gzip.open(tmp_path / "run_caddy_001" / "caddy_access_5xx.gz", "rt", encoding="utf-8") as raw_file:
+        assert '"status":502' in raw_file.read()
+
+    incidents: list[Incident] = build_incidents_from_log_events(result.events)
+    assert {incident.rule_id for incident in incidents} >= {
+        "caddy_5xx_detected",
+        "caddy_upstream_error",
+        "caddy_tls_certificate_error",
+    }
 
 
 def test_persist_collection_result_indexes_logs_and_generates_incidents(tmp_path) -> None:

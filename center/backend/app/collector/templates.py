@@ -42,6 +42,37 @@ NGINX_BASIC_COLLECT = {
 }
 
 
-def default_collection_templates() -> list[dict[str, object]]:
-    return [LINUX_BASIC_COLLECT, NGINX_BASIC_COLLECT]
+CADDY_BASIC_COLLECT = {
+    "id": "caddy_basic_collect",
+    "target_asset_types": ["caddy"],
+    "commands": [
+        {
+            "id": "collect_caddy_journal",
+            "command": "journalctl -u caddy -n 1000 --no-pager 2>/dev/null",
+            "source_type": "caddy_journal",
+            "timeout": 20,
+        },
+        {
+            "id": "collect_caddy_access_5xx",
+            "command": "tail -n 5000 /var/log/caddy/access.log 2>/dev/null | grep -E '\"status\"[[:space:]]*:[[:space:]]*5[0-9][0-9]|[[:space:]]5[0-9][0-9][[:space:]]' | tail -n 500",
+            "source_type": "caddy_access_5xx",
+            "timeout": 20,
+        },
+        {
+            "id": "collect_caddy_error",
+            "command": "tail -n 1000 /var/log/caddy/error.log 2>/dev/null",
+            "source_type": "caddy_error_log",
+            "timeout": 15,
+        },
+        {
+            "id": "check_caddy_status",
+            "command": "systemctl is-active caddy 2>/dev/null; caddy validate --config /etc/caddy/Caddyfile 2>&1",
+            "source_type": "caddy_status",
+            "timeout": 20,
+        },
+    ],
+}
 
+
+def default_collection_templates() -> list[dict[str, object]]:
+    return [LINUX_BASIC_COLLECT, NGINX_BASIC_COLLECT, CADDY_BASIC_COLLECT]

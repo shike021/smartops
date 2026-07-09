@@ -48,6 +48,34 @@ def execute_playbook(
     return summarize_action_results(results)
 
 
+def list_playbook_metadata(playbook_root: Path | None = None) -> list[dict[str, object]]:
+    root = playbook_root or Path(__file__).resolve().parents[4] / "playbooks"
+    items: list[dict[str, object]] = []
+    for path in sorted(root.glob("**/*.yaml")):
+        raw = yaml.safe_load(path.read_text()) or {}
+        try:
+            playbook = load_playbook(raw, verify_signature=_verify_dev_signature)
+        except PlaybookError:
+            continue
+        rendered_commands = playbook.render_commands({name: schema.default or "" for name, schema in playbook.params.items()})
+        is_read_only = all(_is_read_only_command(command) for command in rendered_commands)
+        items.append(
+            {
+                "playbook_id": playbook.id,
+                "name": playbook.name,
+                "asset_types": playbook.asset_types,
+                "risk_level": playbook.risk_level,
+                "risk_label": "低风险 R1",
+                "requires_approval": playbook.requires_approval,
+                "is_read_only": is_read_only,
+                "audit_category": "只读验证" if is_read_only else "服务变更",
+                "safety_summary": "需人工审批，执行后记录验证结果" if playbook.requires_approval else "无需审批",
+                "default_params": {name: schema.default for name, schema in playbook.params.items()},
+            }
+        )
+    return items
+
+
 def unavailable_playbook_executor(command: str, timeout: int) -> CommandResult:
     return CommandResult(
         command=command,
@@ -72,3 +100,15 @@ def _load_default_playbook(playbook_id: str, playbook_root: Path | None = None):
 
 def _verify_dev_signature(payload: dict[str, object], signature: str) -> bool:
     return signature == "dev-release-signature"
+
+
+def _is_read_only_command(command: str) -> bool:
+    normalized = command.strip()
+    read_only_prefixes = ("command -v ", "tail ", "journalctl ", "cat ", "grep ")
+    read_only_exact = {"nginx -t"}
+    read_only_contains = (" validate ", " is-active ", " status ")
+    if normalized in read_only_exact:
+        return True
+    if normalized.startswith(read_only_prefixes):
+        return True
+    return any(token in f" {normalized} " for token in read_only_contains)

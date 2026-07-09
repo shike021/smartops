@@ -1,0 +1,21 @@
+package_id: caddy-basic-rules
+version: 0.1.0
+asset_types:
+  - caddy
+rules:
+  - id: caddy_5xx_detected
+    title: Caddy 5xx 响应异常
+    severity: high
+    source_type: caddy_access_5xx
+    match: "\"status\"\\s*:\\s*5\\d\\d|\\b5\\d\\d\\b"
+  - id: caddy_upstream_error
+    title: Caddy 上游服务异常
+    severity: high
+    source_type: caddy_error_log
+    match: "reverse_proxy|dial tcp|connect: connection refused|upstream|\\s50[234]"
+  - id: caddy_tls_certificate_error
+    title: Caddy TLS 证书异常
+    severity: medium
+    source_type: caddy_journal
+    match: "tls|certificate|acme"
+signature: dev-release-signature

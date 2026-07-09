@@ -1,4 +1,6 @@
 use smartops_guard::license::LicenseDecision;
+use std::thread;
+use std::time::Duration;
 
 fn main() {
     let decision = LicenseDecision::from_status("active");
@@ -8,4 +10,12 @@ fn main() {
         decision.allows("ai_analysis"),
         decision.allows("playbook_execution")
     );
+
+    if std::env::var("SMARTOPS_GUARD_ONESHOT").as_deref() == Ok("1") {
+        return;
+    }
+
+    loop {
+        thread::sleep(Duration::from_secs(3600));
+    }
 }

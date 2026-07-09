@@ -27,7 +27,7 @@ class LicenseStatusResponse(BaseModel):
 class AssetCreate(BaseModel):
     hostname: str
     ip: str
-    asset_type: Literal["host_linux", "nginx"]
+    asset_type: Literal["host_linux", "nginx", "caddy"]
     os_type: str = "linux"
     vendor: str | None = None
     credential_id: str | None = None
@@ -44,7 +44,16 @@ class CredentialCreate(BaseModel):
 class IMChannelCreate(BaseModel):
     channel_type: Literal["feishu", "dingtalk", "wecom"]
     webhook_url: str
+    signing_secret: str | None = None
     enabled: bool = True
+
+
+class IMCommandRequest(BaseModel):
+    channel_type: Literal["feishu", "dingtalk", "wecom"]
+    channel_id: str
+    conversation_id: str
+    sender_id: str
+    text: str
 
 
 class CollectionJobCreate(BaseModel):

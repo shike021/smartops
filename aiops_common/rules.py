@@ -64,35 +64,90 @@ def default_rules() -> list[Rule]:
     return [
         Rule(
             id="nginx_5xx_detected",
-            title="Nginx 5xx response detected",
+            title="Nginx 5xx 响应异常",
             severity="high",
-            predicate=lambda event: event.source_type == "nginx_access_5xx" or bool(re.search(r"\b5\d\d\b", event.message)),
+            predicate=_nginx_5xx_detected,
         ),
         Rule(
             id="nginx_upstream_timeout",
-            title="Nginx upstream timeout detected",
+            title="Nginx 上游超时",
             severity="high",
             predicate=lambda event: event.source_type == "nginx_error_log" and "upstream timed out" in event.message.lower(),
         ),
         Rule(
+            id="caddy_5xx_detected",
+            title="Caddy 5xx 响应异常",
+            severity="high",
+            predicate=_caddy_5xx_detected,
+        ),
+        Rule(
+            id="caddy_upstream_error",
+            title="Caddy 上游服务异常",
+            severity="high",
+            predicate=_caddy_upstream_error,
+        ),
+        Rule(
+            id="caddy_tls_certificate_error",
+            title="Caddy TLS 证书异常",
+            severity="medium",
+            predicate=_caddy_tls_certificate_error,
+        ),
+        Rule(
             id="ssh_failed_password",
-            title="SSH failed password detected",
+            title="SSH 密码登录失败",
             severity="medium",
             predicate=lambda event: event.source_type == "auth_log" and "failed password" in event.message.lower(),
         ),
         Rule(
             id="disk_usage_high",
-            title="Disk usage above threshold",
+            title="磁盘使用率超过阈值",
             severity="medium",
             predicate=_disk_usage_high,
         ),
         Rule(
             id="service_inactive",
-            title="Service inactive detected",
+            title="服务未运行",
             severity="medium",
             predicate=lambda event: event.source_type == "host_status" and "inactive" in event.message.lower(),
         ),
     ]
+
+
+def _nginx_5xx_detected(event: LogEvent) -> bool:
+    return event.source_type == "nginx_access_5xx" and bool(re.search(r"\b5\d\d\b", event.message))
+
+
+def _caddy_5xx_detected(event: LogEvent) -> bool:
+    if event.source_type != "caddy_access_5xx":
+        return False
+    return bool(re.search(r'"status"\s*:\s*5\d\d|\b5\d\d\b', event.message))
+
+
+def _caddy_upstream_error(event: LogEvent) -> bool:
+    if event.source_type not in {"caddy_error_log", "caddy_journal"}:
+        return False
+    lower = event.message.lower()
+    return any(
+        token in lower
+        for token in (
+            "reverse_proxy",
+            "dial tcp",
+            "connect: connection refused",
+            "upstream",
+            " 502",
+            " 503",
+            " 504",
+        )
+    )
+
+
+def _caddy_tls_certificate_error(event: LogEvent) -> bool:
+    if event.source_type not in {"caddy_error_log", "caddy_journal"}:
+        return False
+    lower = event.message.lower()
+    return any(token in lower for token in ("tls", "certificate", "acme")) and any(
+        token in lower for token in ("error", "failed", "unable", "denied")
+    )
 
 
 def _disk_usage_high(event: LogEvent) -> bool:
@@ -100,4 +155,3 @@ def _disk_usage_high(event: LogEvent) -> bool:
         return False
     percentages = [int(match) for match in re.findall(r"(\d{2,3})%", event.message)]
     return any(percent >= 90 for percent in percentages)
-

@@ -12,4 +12,5 @@ fi
 
 cd "$COMPOSE_DIR"
 docker compose --env-file "$ENV_FILE" run --rm center-backend python -c "from center.backend.app.db.session import engine, initialize_database; initialize_database(engine)"
+docker compose --env-file "$ENV_FILE" run --rm cloud-backend python -c "from cloud.backend.app.db.session import engine, initialize_database; initialize_database(engine)"
 echo "SmartOps database migration completed."

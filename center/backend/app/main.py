@@ -8,10 +8,23 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import ApprovalTokenError
-from aiops_common.license import LicenseTokenError, verify_license_token
+from aiops_common.license import LicenseClaims, LicenseTokenError, verify_license_token
 
-from center.backend.app.action.playbook_executor import CommandResult, PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
-from center.backend.app.analyzer.provider import AIAnalysisProvider, AIProviderConfig, AIProviderError, OpenAICompatibleProvider
+from center.backend.app.action.playbook_executor import (
+    CommandResult,
+    PlaybookCommandExecutor,
+    execute_playbook,
+    list_playbook_metadata,
+    unavailable_playbook_executor,
+)
+from center.backend.app.analyzer.provider import (
+    AIAnalysisProvider,
+    AIProviderError,
+    AITransport,
+    SmartOpsManagedAIConfig,
+    SmartOpsManagedAIProvider,
+    default_ai_transport,
+)
 from center.backend.app.collector.runner import SSHCommandExecutor
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import get_session
@@ -24,6 +37,7 @@ from center.backend.app.schemas import (
     CollectionJobCreate,
     CredentialCreate,
     IMChannelCreate,
+    IMCommandRequest,
     LicenseActivateRequest,
     LicenseKeyActivateRequest,
     LicenseStatusResponse,
@@ -34,6 +48,7 @@ from center.backend.app.services.collection_jobs import (
     CollectionJobRepository,
     collection_job_to_dict,
 )
+from center.backend.app.services.dashboard import build_center_dashboard
 from center.backend.app.services.credentials import CredentialRepository, credential_to_dict
 from center.backend.app.services.incidents import (
     ApprovalRepository,
@@ -42,7 +57,8 @@ from center.backend.app.services.incidents import (
     approval_to_dict,
     incident_to_dict,
 )
-from center.backend.app.services.im_channels import IMChannelRepository, im_channel_to_dict, open_webhook_url
+from center.backend.app.services.im_channels import IMChannelRepository, im_channel_to_dict, open_signing_secret, open_webhook_url
+from center.backend.app.services.im_commands import handle_im_command
 from center.backend.app.services.licenses import CloudLicenseActivationError, CloudLicenseActivator, HTTPCloudLicenseActivator, LicenseStatusRepository
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
@@ -72,17 +88,26 @@ def get_collection_executor(
     return DatabaseSSHCommandExecutor(session, ssh_runner)
 
 
-def get_ai_provider() -> AIAnalysisProvider | None:
-    endpoint = os.getenv("SMARTOPS_AI_ENDPOINT")
-    api_key = os.getenv("SMARTOPS_AI_API_KEY")
-    if not endpoint or not api_key:
+def get_ai_gateway_transport() -> AITransport:
+    return default_ai_transport
+
+
+def get_ai_provider(
+    session: Session = Depends(get_session),
+    transport: AITransport = Depends(get_ai_gateway_transport),
+) -> AIAnalysisProvider | None:
+    _restore_license_state_from_database(session)
+    if state.license_claims is None or not state.license_state().can("ai_analysis"):
         return None
-    return OpenAICompatibleProvider(
-        AIProviderConfig(
-            endpoint=endpoint,
-            api_key=api_key,
-            model=os.getenv("SMARTOPS_AI_MODEL", "default"),
-        )
+    installation_token = LicenseStatusRepository(session).get_signed_license_token(state.license_claims.installation_id)
+    if not installation_token:
+        return None
+    return SmartOpsManagedAIProvider(
+        SmartOpsManagedAIConfig(
+            cloud_url=os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"),
+            installation_token=installation_token,
+        ),
+        transport=transport,
     )
 
 
@@ -95,7 +120,12 @@ def deliver_im_notification(session: Session, channel_id: str, message: dict[str
     if channel is None or not channel.enabled:
         return
     try:
-        send_webhook(channel.channel_type, open_webhook_url(channel.webhook_url_encrypted), message)
+        send_webhook(
+            channel.channel_type,
+            open_webhook_url(channel.webhook_url_encrypted),
+            message,
+            signing_secret=open_signing_secret(channel.signing_secret_encrypted),
+        )
         session.add(
             SystemAuditLog(
                 event_type="im_notification_sent",
@@ -147,12 +177,13 @@ def _activate_signed_license_token(signed_license_token: str, session: Session) 
 
     state.license_claims = claims
     state.last_heartbeat_at = datetime.now(timezone.utc)
-    LicenseStatusRepository(session).upsert(claims, "active", state.last_heartbeat_at)
+    LicenseStatusRepository(session).upsert(claims, "active", state.last_heartbeat_at, signed_license_token=signed_license_token)
     state.record_audit("license_activated", {"license_id": claims.license_id, "installation_id": claims.installation_id})
 
 
 @app.post("/api/license/heartbeat", response_model=LicenseStatusResponse)
 def heartbeat(session: Session = Depends(get_session)) -> LicenseStatusResponse:
+    _restore_license_state_from_database(session)
     if state.license_claims is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="license missing")
     state.last_heartbeat_at = datetime.now(timezone.utc)
@@ -162,8 +193,30 @@ def heartbeat(session: Session = Depends(get_session)) -> LicenseStatusResponse:
 
 
 @app.get("/api/license/status", response_model=LicenseStatusResponse)
-def license_status() -> LicenseStatusResponse:
+def license_status(session: Session = Depends(get_session)) -> LicenseStatusResponse:
+    _restore_license_state_from_database(session)
     return _license_status_response()
+
+
+@app.get("/api/dashboard")
+def dashboard(session: Session = Depends(get_session)) -> dict[str, Any]:
+    _restore_license_state_from_database(session)
+    return build_center_dashboard(session, state.license_state(), state.license_claims, state.last_heartbeat_at)
+
+
+@app.get("/api/ai/config")
+def ai_config_status(session: Session = Depends(get_session)) -> dict[str, Any]:
+    _restore_license_state_from_database(session)
+    return _ai_config_status(session)
+
+
+@app.post("/api/ai/test")
+def test_ai_config(session: Session = Depends(get_session)) -> dict[str, Any]:
+    config = _ai_config_status(session)
+    return {
+        **config,
+        "test_result": "ready" if config["configured"] else "not_configured",
+    }
 
 
 @app.get("/api/assets")
@@ -173,7 +226,7 @@ def list_assets(session: Session = Depends(get_session)) -> dict[str, list[dict[
 
 @app.post("/api/assets", status_code=status.HTTP_201_CREATED)
 def create_asset(payload: AssetCreate, session: Session = Depends(get_session)) -> dict[str, object]:
-    _require_capability("asset_write")
+    _require_capability("asset_write", session)
     repository = AssetRepository(session)
     if state.license_claims and repository.count() >= state.license_claims.max_assets:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="asset limit exceeded")
@@ -236,6 +289,41 @@ def create_im_channel(payload: IMChannelCreate, session: Session = Depends(get_s
     return im_channel_to_dict(IMChannelRepository(session).create(payload))
 
 
+@app.post("/api/im/channels/{channel_id}/test")
+def test_im_channel(channel_id: str, session: Session = Depends(get_session)) -> dict[str, str]:
+    channel = IMChannelRepository(session).get(channel_id)
+    if channel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IM channel not found")
+    send_webhook(
+        channel.channel_type,
+        open_webhook_url(channel.webhook_url_encrypted),
+        build_approval_message(
+            title="SmartOps 通知接入测试",
+            approval_url="本消息用于验证 IM 通道可用性，无需审批。",
+            risk_level="测试",
+        ),
+        signing_secret=open_signing_secret(channel.signing_secret_encrypted),
+    )
+    session.add(SystemAuditLog(event_type="im_channel_test_sent", payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type}))
+    session.commit()
+    return {"channel_id": channel.channel_id, "status": "sent"}
+
+
+@app.post("/api/im/commands")
+def receive_im_command(
+    payload: IMCommandRequest,
+    session: Session = Depends(get_session),
+    ai_provider: AIAnalysisProvider | None = Depends(get_ai_provider),
+    playbook_executor: PlaybookCommandExecutor | None = Depends(get_playbook_command_executor),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
+) -> dict[str, Any]:
+    _restore_license_state_from_database(session)
+    def resolve_executor(params: dict[str, Any]) -> PlaybookCommandExecutor:
+        return playbook_executor or _asset_backed_playbook_executor(session, params, ssh_runner)
+
+    return handle_im_command(session, payload, ai_provider=ai_provider, playbook_executor_factory=resolve_executor)
+
+
 @app.get("/api/collection/jobs")
 def list_collection_jobs(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     return {"items": [collection_job_to_dict(job) for job in CollectionJobRepository(session).list()]}
@@ -246,9 +334,14 @@ def list_collection_templates() -> dict[str, list[dict[str, object]]]:
     return {"items": default_collection_templates()}
 
 
+@app.get("/api/playbooks")
+def list_playbooks() -> dict[str, list[dict[str, object]]]:
+    return {"items": list_playbook_metadata()}
+
+
 @app.post("/api/collection/jobs", status_code=status.HTTP_201_CREATED)
 def create_collection_job(payload: CollectionJobCreate, session: Session = Depends(get_session)) -> dict[str, object]:
-    _require_capability("collection")
+    _require_capability("collection", session)
     repository = CollectionJobRepository(session)
     missing_assets = repository.missing_asset_ids(payload.asset_ids)
     if missing_assets:
@@ -263,7 +356,7 @@ def run_collection_job(
     raw_log_store=Depends(get_raw_log_store),
     executor=Depends(get_collection_executor),
 ) -> dict[str, Any]:
-    _require_capability("collection")
+    _require_capability("collection", session)
     try:
         return run_collection_job_worker(session, job_id=job_id, raw_log_store=raw_log_store, executor=executor)
     except CollectionExecutionError as exc:
@@ -291,7 +384,7 @@ def analyze_incident(
     session: Session = Depends(get_session),
     ai_provider: AIAnalysisProvider | None = Depends(get_ai_provider),
 ) -> dict[str, Any]:
-    _require_capability("ai_analysis")
+    _require_capability("ai_analysis", session)
     if ai_provider is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI provider is not configured")
     try:
@@ -306,7 +399,7 @@ def create_approval_request(
     payload: ApprovalRequestCreate,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    _require_capability("playbook_execution")
+    _require_capability("playbook_execution", session)
     repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()
     token = state.approval_tokens().issue(
@@ -321,7 +414,7 @@ def create_approval_request(
         session,
         payload.channel_id,
         build_approval_message(
-            title=f"Approval required for {payload.playbook_id}",
+            title=f"需要审批：{payload.playbook_id}",
             approval_url=_public_approval_url(token),
             risk_level=payload.risk_level,
         ),
@@ -432,7 +525,7 @@ def list_weekly_reports(session: Session = Depends(get_session)) -> dict[str, li
 
 @app.post("/api/reports/weekly/run", status_code=status.HTTP_201_CREATED)
 def run_weekly_report(session: Session = Depends(get_session)) -> dict[str, Any]:
-    _require_capability("weekly_report")
+    _require_capability("weekly_report", session)
     return weekly_report_to_dict(WeeklyReportRepository(session).generate())
 
 
@@ -448,10 +541,46 @@ def _license_status_response() -> LicenseStatusResponse:
     )
 
 
-def _require_capability(capability: str) -> None:
+def _restore_license_state_from_database(session: Session) -> None:
+    if state.license_claims is not None:
+        return
+    record = LicenseStatusRepository(session).latest()
+    if record is None:
+        return
+    state.license_claims = LicenseClaims.from_payload(record.token_payload)
+    last_heartbeat_at = record.last_heartbeat_at
+    if last_heartbeat_at is not None and last_heartbeat_at.tzinfo is None:
+        last_heartbeat_at = last_heartbeat_at.replace(tzinfo=timezone.utc)
+    state.last_heartbeat_at = last_heartbeat_at
+
+
+def _require_capability(capability: str, session: Session | None = None) -> None:
+    if session is not None:
+        _restore_license_state_from_database(session)
     license_state = state.license_state()
     if not license_state.can(capability):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"license does not allow {capability}: {license_state.reason}")
+
+
+def _ai_config_status(session: Session) -> dict[str, Any]:
+    installation_token = None
+    if state.license_claims is not None:
+        installation_token = LicenseStatusRepository(session).get_signed_license_token(state.license_claims.installation_id)
+    configured = bool(installation_token and state.license_state().can("ai_analysis"))
+    return {
+        "configured": configured,
+        "status": "ready" if configured else "not_configured",
+        "provider": "smartops_managed",
+        "provider_label": "SmartOps 托管 AI",
+        "credential_policy": "cloud_managed",
+        "customer_visible_secret": False,
+        "model_alias": "托管模型" if configured else "待开通",
+        "message": (
+            "托管 AI 服务已启用：可以在事件页发起 AI 分析。"
+            if configured
+            else "托管 AI 服务未启用：请联系 SmartOps 云授权后台开通。"
+        ),
+    }
 
 
 def _public_approval_url(token: str) -> str:

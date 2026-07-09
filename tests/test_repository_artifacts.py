@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import tarfile
+import shutil
 from pathlib import Path
 
 import yaml
@@ -14,11 +15,22 @@ def test_default_playbooks_and_rules_are_present() -> None:
     nginx_reload = yaml.safe_load((ROOT / "playbooks/nginx/nginx_reload.yaml").read_text())
     nginx_config_test = yaml.safe_load((ROOT / "playbooks/nginx/nginx_config_test.yaml").read_text())
     nginx_rules = yaml.safe_load((ROOT / "rules/nginx/basic.yaml").read_text())
+    caddy_reload = yaml.safe_load((ROOT / "playbooks/caddy/caddy_reload.yaml").read_text())
+    caddy_config_test = yaml.safe_load((ROOT / "playbooks/caddy/caddy_config_test.yaml").read_text())
+    caddy_rules = yaml.safe_load((ROOT / "rules/caddy/basic.yaml").read_text())
 
     assert nginx_reload["risk_level"] == "R1"
     assert nginx_reload["requires_approval"] is True
     assert nginx_config_test["risk_level"] == "R1"
     assert {rule["id"] for rule in nginx_rules["rules"]} >= {"nginx_5xx_detected", "nginx_upstream_timeout"}
+    assert caddy_reload["risk_level"] == "R1"
+    assert caddy_reload["requires_approval"] is True
+    assert caddy_config_test["risk_level"] == "R1"
+    assert {rule["id"] for rule in caddy_rules["rules"]} >= {
+        "caddy_5xx_detected",
+        "caddy_upstream_error",
+        "caddy_tls_certificate_error",
+    }
 
 
 def test_online_compose_and_install_scripts_are_present() -> None:
@@ -26,6 +38,7 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     env_template = (ROOT / "deploy/docker-compose/.env.example").read_text()
     install_script = (ROOT / "scripts/install.sh").read_text()
     uninstall_script = (ROOT / "scripts/uninstall.sh").read_text()
+    migrate_script = (ROOT / "scripts/migrate.sh").read_text()
 
     assert "center-backend" in compose
     assert "cloud-backend" in compose
@@ -38,6 +51,8 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "/api/license/activate-key" in install_script
     assert "SMARTOPS_LICENSE_KEY" in install_script
     assert "SMARTOPS_CLOUD_URL" in install_script
+    assert "center.backend.app.db.session" in migrate_script
+    assert "cloud.backend.app.db.session" in migrate_script
     assert "docker compose down" in uninstall_script
 
 
@@ -55,16 +70,22 @@ def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
         "scripts/install.sh",
         "scripts/uninstall.sh",
         "scripts/migrate.sh",
+        "center/frontend/nginx.conf",
+        "cloud/frontend/nginx.conf",
         "rules/linux/basic.yaml",
         "rules/nginx/basic.yaml",
+        "rules/caddy/basic.yaml",
         "playbooks/nginx/nginx_config_test.yaml",
         "playbooks/nginx/nginx_reload.yaml",
+        "playbooks/caddy/caddy_config_test.yaml",
+        "playbooks/caddy/caddy_reload.yaml",
         "deploy/release/README.md",
         "deploy/release/manifest.yaml",
         "deploy/release/license_public_key.pem",
         "docs/deployment_guide.md",
         "docs/upgrade_guide.md",
         "docs/commercial_v1_spec.md",
+        "docs/ai_credential_security.md",
     }
     assert set(manifest["include"]) >= required_paths
     for relative_path in required_paths:
@@ -92,17 +113,39 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
         "smartops-commercial-v1/scripts/install.sh",
         "smartops-commercial-v1/scripts/uninstall.sh",
         "smartops-commercial-v1/scripts/migrate.sh",
+        "smartops-commercial-v1/center/frontend/nginx.conf",
+        "smartops-commercial-v1/cloud/frontend/nginx.conf",
         "smartops-commercial-v1/rules/linux/basic.yaml",
         "smartops-commercial-v1/rules/nginx/basic.yaml",
+        "smartops-commercial-v1/rules/caddy/basic.yaml",
         "smartops-commercial-v1/playbooks/nginx/nginx_config_test.yaml",
         "smartops-commercial-v1/playbooks/nginx/nginx_reload.yaml",
+        "smartops-commercial-v1/playbooks/caddy/caddy_config_test.yaml",
+        "smartops-commercial-v1/playbooks/caddy/caddy_reload.yaml",
         "smartops-commercial-v1/deploy/release/README.md",
         "smartops-commercial-v1/deploy/release/manifest.yaml",
         "smartops-commercial-v1/deploy/release/license_public_key.pem",
         "smartops-commercial-v1/docs/deployment_guide.md",
         "smartops-commercial-v1/docs/upgrade_guide.md",
+        "smartops-commercial-v1/docs/ai_credential_security.md",
     }
     assert expected_members.issubset(names)
+
+
+def test_online_release_packaging_script_accepts_relative_output_dir() -> None:
+    output_dir = ROOT / "dist-test-relative"
+    shutil.rmtree(output_dir, ignore_errors=True)
+    try:
+        subprocess.run(
+            ["sh", str(ROOT / "deploy/release/build_online_release.sh"), "dist-test-relative"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert list(output_dir.glob("smartops-commercial-v1-online-*.tar.gz"))
+    finally:
+        shutil.rmtree(output_dir, ignore_errors=True)
 
 
 def test_release_documentation_points_to_package_and_deployment_flow() -> None:
@@ -125,12 +168,40 @@ def test_compose_runs_center_collection_worker() -> None:
     assert worker["command"] == ["dramatiq", "center.backend.app.worker.collection"]
 
 
+def test_compose_uses_smartops_prefixed_image_names_for_built_services() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+
+    expected_images = {
+        "center-backend": "smartops-center-backend",
+        "center-worker": "smartops-center-worker",
+        "cloud-backend": "smartops-cloud-backend",
+        "guard": "smartops-guard",
+        "center-frontend": "smartops-center-frontend",
+        "cloud-frontend": "smartops-cloud-frontend",
+    }
+    for service_name, expected_image in expected_images.items():
+        service = compose["services"][service_name]
+        assert "build" in service
+        assert service["image"] == expected_image
+        assert service["image"].startswith("smartops-")
+
+
 def test_center_backend_image_installs_worker_dependencies() -> None:
     dockerfile = (ROOT / "center/backend/Dockerfile").read_text()
 
+    assert "COPY playbooks /app/playbooks" in dockerfile
+    assert "COPY rules /app/rules" in dockerfile
+    assert "pip install --timeout 120 --retries 10 --no-cache-dir" in dockerfile
     assert "dramatiq[redis]" in dockerfile
     assert "asyncssh" in dockerfile
     assert "psycopg" in dockerfile
+
+
+def test_backend_images_use_retry_tolerant_pip_install() -> None:
+    for dockerfile_path in ("center/backend/Dockerfile", "cloud/backend/Dockerfile"):
+        dockerfile = (ROOT / dockerfile_path).read_text()
+        assert "pip install --timeout 120 --retries 10 --no-cache-dir" in dockerfile
+        assert "psycopg" in dockerfile
 
 
 def test_agentic_roadmap_documents_define_v1_and_post_v1_boundaries() -> None:
@@ -164,7 +235,505 @@ def test_frontend_manifests_use_react_vite_and_antd() -> None:
         assert "vite" in package["devDependencies"]
         assert (ROOT / frontend / "pnpm-lock.yaml").exists()
         assert not (ROOT / frontend / "package-lock.json").exists()
-        assert "pnpm install" in (ROOT / frontend / "Dockerfile").read_text()
+        dockerfile = (ROOT / frontend / "Dockerfile").read_text()
+        assert "corepack prepare pnpm@10.13.1 --activate" in dockerfile
+        assert "pnpm install" in dockerfile
+
+
+def test_frontend_images_proxy_api_requests_to_backend_services() -> None:
+    expectations = {
+        "center/frontend": "http://center-backend:8000",
+        "cloud/frontend": "http://cloud-backend:8001",
+    }
+
+    for frontend, backend_url in expectations.items():
+        dockerfile = (ROOT / frontend / "Dockerfile").read_text()
+        nginx_conf = (ROOT / frontend / "nginx.conf").read_text()
+        expected_copy = f"COPY {frontend}/nginx.conf /etc/nginx/conf.d/default.conf"
+
+        assert expected_copy in dockerfile
+        assert "location /api/" in nginx_conf
+        assert f"proxy_pass {backend_url}" in nginx_conf
+        assert "try_files $uri $uri/ /index.html" in nginx_conf
+
+
+def test_management_frontends_default_to_chinese_customer_visible_copy() -> None:
+    center_source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    cloud_source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    combined = "\n".join([center_source, cloud_source])
+
+    for required_copy in (
+        "SmartOps 本地中心",
+        "SmartOps 云授权后台",
+        "总览",
+        "资产与凭据",
+        "事件与分析",
+        "审批与执行",
+        "许可证",
+        "安装实例",
+        "云端审计",
+    ):
+        assert required_copy in combined
+
+    for english_copy in (
+        "Dashboard",
+        "Assets",
+        "Incidents",
+        "Approvals",
+        "License Operations",
+        "Cloud Audit",
+        "Authorization service online",
+    ):
+        assert english_copy not in combined
+
+
+def test_management_frontends_use_chinese_component_locale_and_titles() -> None:
+    expectations = {
+        "center/frontend": "SmartOps 本地中心",
+        "cloud/frontend": "SmartOps 云授权后台",
+    }
+
+    for frontend, title in expectations.items():
+        source = (ROOT / frontend / "src/main.tsx").read_text()
+        html = (ROOT / frontend / "index.html").read_text()
+
+        assert "import zhCN from 'antd/locale/zh_CN';" in source
+        assert "<ConfigProvider" in source
+        assert "locale={zhCN}" in source
+        assert '<html lang="zh-CN">' in html
+        assert f"<title>{title}</title>" in html
+
+
+def test_management_sidebar_navigation_is_stateful_and_clickable() -> None:
+    for frontend, render_function in (
+        ("center/frontend", "renderCenterSection"),
+        ("cloud/frontend", "renderCloudSection"),
+    ):
+        source = (ROOT / frontend / "src/main.tsx").read_text()
+
+        assert "const [activeSection, setActiveSection] = useState" in source
+        assert "selectedKeys={[activeSection]}" in source
+        assert "onClick={({ key }) => setActiveSection(key as" in source
+        assert render_function in source
+
+
+def test_center_management_pages_expose_customer_operational_actions() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for api_path in (
+        "/api/assets",
+        "/api/credentials",
+        "/api/collection/jobs",
+        "/api/collection/templates",
+        "/api/incidents",
+        "/api/approvals",
+        "/api/action-runs",
+        "/api/reports/weekly",
+        "/api/im/channels",
+    ):
+        assert api_path in source
+
+    for action_copy in (
+        "刷新",
+        "新增资产",
+        "新增凭据",
+        "测试 SSH",
+        "新建采集任务",
+        "立即运行",
+        "AI 分析",
+        "发起审批",
+        "批准",
+        "拒绝",
+        "生成周报",
+        "激活许可证",
+        "手动心跳",
+        "复制",
+        "新增通知通道",
+        "发送测试",
+    ):
+        assert action_copy in source
+
+
+def test_center_frontend_supports_feishu_dingtalk_wecom_notification_setup() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for copy in (
+        "通知接入",
+        "IM 交互接入",
+        "交互模式",
+        "飞书",
+        "钉钉",
+        "企业微信",
+        "Webhook 地址",
+        "签名密钥",
+        "发送测试",
+        "查看异常",
+        "分析 inc_xxx",
+        "批准 apr_xxx",
+        "审批通道",
+        "控制台审批",
+    ):
+        assert copy in source
+
+    for symbol in (
+        "type IMChannelRow",
+        "renderIMChannels",
+        "buildChannelOptions",
+        "/api/im/channels",
+        "/api/im/commands",
+        "/test",
+    ):
+        assert symbol in source
+
+
+def test_im_interaction_design_is_documented_for_hermes_like_flow() -> None:
+    guide = (ROOT / "docs/deployment_guide.md").read_text()
+
+    for required in (
+        "IM 交互入口",
+        "飞书/钉钉/企业微信 -> SmartOps 云端中继 -> 本地中心",
+        "查看异常",
+        "分析 inc_xxx",
+        "给出修改建议 inc_xxx",
+        "执行 nginx_config_test inc_xxx",
+        "批准 apr_xxx",
+        "拒绝 apr_xxx",
+        "执行类指令必须走 R1 Playbook + 人工审批",
+        "POST /api/im/commands",
+    ):
+        assert required in guide
+
+
+def test_center_dashboard_recent_loop_table_surfaces_chain_fields() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for field_name in (
+        "ai_summary",
+        "approval_status",
+        "playbook_id",
+        "action_status",
+        "verification_status",
+    ):
+        assert field_name in source
+
+    for column_title in (
+        "AI 摘要",
+        "审批",
+        "Playbook",
+        "执行",
+        "验证",
+    ):
+        assert column_title in source
+
+
+def test_center_frontend_translates_operational_api_errors_to_chinese() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for backend_detail in (
+        "AI provider is not configured",
+        "asset has no SSH credential",
+        "license does not allow",
+        "asset limit exceeded",
+    ):
+        assert backend_detail in source
+
+    for customer_copy in (
+        "托管 AI 服务未启用",
+        "资产未绑定 SSH 凭据",
+        "当前许可证不允许执行该操作",
+        "资产数量已达到许可证额度",
+    ):
+        assert customer_copy in source
+
+
+def test_center_incident_approval_defaults_to_r1_reload_playbooks() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    assert "return 'caddy_reload';" in source
+    assert "return 'nginx_reload';" in source
+    assert "/api/playbooks" in source
+    assert "renderPlaybookSafetyNote" in source
+    for copy in ("风险等级", "需要审批", "审计分类", "只读验证", "服务变更"):
+        assert copy in source
+
+
+def test_center_forms_keep_modal_open_when_submit_action_fails() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    assert "return null;" in source
+    assert source.count("if (!result) return;") >= 5
+
+
+def test_center_overview_exposes_first_use_wizard() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    assert "buildFirstUseSteps" in source
+    assert "renderFirstUseWizard" in source
+    for copy in (
+        "首次使用向导",
+        "完成度",
+        "激活许可证",
+        "新增资产",
+        "新增凭据",
+        "测试 SSH",
+        "新建采集任务",
+        "运行采集",
+        "配置 AI",
+    ):
+        assert copy in source
+
+    for action in (
+        "ctx.setModal('license')",
+        "ctx.setModal('asset')",
+        "ctx.setModal('credential')",
+        "ctx.setActiveSection('collection')",
+        "ctx.setActiveSection('incidents')",
+    ):
+        assert action in source
+
+
+def test_center_ai_config_page_exposes_status_and_test_action() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    guide = (ROOT / "docs/deployment_guide.md").read_text()
+    env_template = (ROOT / "deploy/docker-compose/.env.example").read_text()
+    compose = (ROOT / "deploy/docker-compose/docker-compose.yaml").read_text()
+
+    assert "type AIConfigStatus" in source
+    assert "'ai'" in source
+    assert "/api/ai/config" in source
+    assert "/api/ai/test" in source
+    assert "renderAIConfig" in source
+    for copy in (
+        "AI 配置",
+        "配置状态",
+        "测试连接",
+        "托管 AI",
+        "凭据由 SmartOps 云授权后台托管",
+        "不在浏览器展示",
+        "去事件分析",
+    ):
+        assert copy in source
+
+    forbidden_customer_copy = (
+        "SMARTOPS_AI_ENDPOINT",
+        "SMARTOPS_AI_API_KEY",
+        "你的 API Key",
+        "你的模型网关",
+        "OpenAI-compatible endpoint, API key",
+    )
+    for forbidden in forbidden_customer_copy:
+        assert forbidden not in source
+        assert forbidden not in guide
+        assert forbidden not in env_template
+        assert forbidden not in compose
+
+
+def test_ai_credential_security_design_is_documented() -> None:
+    doc = (ROOT / "docs/ai_credential_security.md").read_text()
+
+    for required in (
+        "云端 AI 网关",
+        "POST /api/cloud/ai/analyze",
+        "managed_ai_analysis_requested",
+        "OpenAI-compatible 转发",
+        "供应商 API Key 只保存在 SmartOps 云授权后台",
+        "中心端不保存供应商 API Key",
+        "安装级令牌",
+        "短期访问令牌",
+        "额度、频率、审计",
+        "客户自带模型",
+    ):
+        assert required in doc
+
+    assert "SMARTOPS_AI_API_KEY" not in doc
+    customer_env = (ROOT / "deploy/docker-compose/.env.example").read_text()
+    customer_compose = (ROOT / "deploy/docker-compose/docker-compose.yaml").read_text()
+    assert "SMARTOPS_CLOUD_AI_API_KEY" not in customer_env
+    assert "SMARTOPS_CLOUD_AI_API_KEY" not in customer_compose
+
+
+def test_center_action_run_detail_is_customer_readable() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    assert "renderActionRunDetail" in source
+    for copy in (
+        "执行详情",
+        "基础信息",
+        "失败原因",
+        "标准输出",
+        "错误输出",
+        "验证检查",
+        "检查项",
+        "检查结果",
+        "查看原始数据",
+    ):
+        assert copy in source
+
+    assert "verification-check-list" in source
+    assert "action-output" in source
+    assert "ctx.setDetail({ title: `执行详情：${row.action_run_id}`, content: renderActionRunDetail(row) })" in source
+
+
+def test_center_ui_visual_baseline_is_product_grade() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    styles = (ROOT / "center/frontend/src/styles.css").read_text()
+
+    for copy in (
+        "运维指挥台",
+        "闭环效率",
+        "安全边界",
+        "今日重点",
+        "本地运维闭环",
+    ):
+        assert copy in source
+
+    for symbol in (
+        "renderCommandHero",
+        "MetricCard",
+        "tone-warning",
+        "tone-danger",
+        "ops-hero",
+        "metric-card",
+        "brand-mark",
+    ):
+        assert symbol in source or symbol in styles
+
+    for token in (
+        "--ops-primary",
+        "--ops-accent",
+        "--ops-success",
+        "--ops-warning",
+        "--ops-danger",
+        "--ops-surface",
+        "--ops-muted",
+    ):
+        assert token in styles
+
+    assert "@media (max-width: 720px)" in styles
+    assert ".shell.ant-layout-has-sider" in styles
+    assert "flex: 0 0 auto !important;" in styles
+    assert ".sider .ant-menu" in styles
+    assert "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));" in styles
+    assert "box-shadow: none" in styles
+
+
+def test_cloud_ui_visual_baseline_is_product_grade() -> None:
+    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    styles = (ROOT / "cloud/frontend/src/styles.css").read_text()
+
+    for copy in (
+        "授权运营台",
+        "客户运营",
+        "安装健康",
+        "额度风险",
+        "发布安全",
+        "云端授权运营",
+    ):
+        assert copy in source
+
+    for symbol in (
+        "renderCloudHero",
+        "CloudMetricCard",
+        "tone-warning",
+        "tone-danger",
+        "cloud-hero",
+        "metric-card",
+        "brand-mark",
+        "overview-table-stack",
+    ):
+        assert symbol in source or symbol in styles
+
+    for token in (
+        "--cloud-primary",
+        "--cloud-accent",
+        "--cloud-success",
+        "--cloud-warning",
+        "--cloud-danger",
+        "--cloud-surface",
+        "--cloud-muted",
+    ):
+        assert token in styles
+
+    assert "@media (max-width: 720px)" in styles
+    assert ".shell.ant-layout-has-sider" in styles
+    assert "flex: 0 0 auto !important;" in styles
+    assert ".sider .ant-menu" in styles
+    assert "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));" in styles
+    assert "box-shadow: none" in styles
+    assert ".workbench > .ant-card" in styles
+    assert ".ant-table-wrapper" in styles
+    assert "overflow-x: auto" in styles
+
+
+def test_cloud_management_pages_expose_customer_operational_actions() -> None:
+    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+
+    assert 'method: "POST"' in source
+    assert "/api/cloud/licenses" in source
+    for action_copy in (
+        "刷新",
+        "创建许可证",
+        "复制",
+        "查看详情",
+        "复制安装命令",
+        "筛选",
+    ):
+        assert action_copy in source
+
+
+def test_cloud_license_form_keeps_modal_open_when_create_fails() -> None:
+    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+
+    assert "return null;" in source
+    assert "return created;" in source
+    assert "if (!result) return;" in source
+
+
+def test_cloud_install_command_uses_real_release_flow_not_placeholder_domain() -> None:
+    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+
+    assert "https://example.smartops.local/install.sh" not in source
+    assert "window.location.origin" in source
+    for required in (
+        "smartops-commercial-v1-online-*.tar.gz",
+        "SMARTOPS_CLOUD_URL",
+        "SMARTOPS_LICENSE_KEY",
+        "scripts/install.sh",
+        "scripts/migrate.sh",
+    ):
+        assert required in source
+
+
+def test_deployment_guide_contains_chinese_first_use_smoke_flow() -> None:
+    guide = (ROOT / "docs/deployment_guide.md").read_text()
+
+    for required in (
+        "## 首次使用烟测流程",
+        "首次使用向导",
+        "AI 配置",
+        "新增凭据",
+        "新增资产",
+        "通知接入",
+        "飞书",
+        "钉钉",
+        "企业微信",
+        "Webhook 地址",
+        "签名密钥",
+        "发送测试",
+        "测试 SSH",
+        "新建采集任务",
+        "运行采集",
+        "AI 分析",
+        "发起审批",
+        "批准执行",
+        "验证结果",
+        "最近闭环记录",
+        "AI 摘要",
+        "Playbook",
+        "中心服务重启时会从本地数据库恢复许可证状态和安装令牌",
+        "SMARTOPS_CLOUD_AI_API_KEY",
+    ):
+        assert required in guide
 
 
 def test_backend_alembic_configs_reference_service_metadata() -> None:

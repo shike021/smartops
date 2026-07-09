@@ -55,6 +55,27 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE approval_requests ADD COLUMN params JSON DEFAULT '{}'"))
 
+    if "action_runs" not in inspector.get_table_names():
+        return
+    action_run_columns = {column["name"] for column in inspector.get_columns("action_runs")}
+    if "verification_result" not in action_run_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE action_runs ADD COLUMN verification_result JSON DEFAULT '{}'"))
+
+    if "license_status" not in inspector.get_table_names():
+        return
+    license_columns = {column["name"] for column in inspector.get_columns("license_status")}
+    if "encrypted_license_token" not in license_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE license_status ADD COLUMN encrypted_license_token TEXT"))
+
+    if "im_channels" not in inspector.get_table_names():
+        return
+    im_channel_columns = {column["name"] for column in inspector.get_columns("im_channels")}
+    if "signing_secret_encrypted" not in im_channel_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE im_channels ADD COLUMN signing_secret_encrypted TEXT"))
+
 
 engine = create_engine_for_url()
 SessionLocal = create_session_factory(engine)

@@ -31,6 +31,13 @@ class AIProviderConfig:
     timeout_seconds: int = 30
 
 
+@dataclass(frozen=True)
+class SmartOpsManagedAIConfig:
+    cloud_url: str
+    installation_token: str
+    timeout_seconds: int = 30
+
+
 class OpenAICompatibleProvider:
     def __init__(self, config: AIProviderConfig, transport: AITransport | None = None) -> None:
         self.config = config
@@ -67,6 +74,28 @@ class OpenAICompatibleProvider:
             "provider": "openai_compatible",
             "endpoint": _redact_endpoint(self.config.endpoint),
             "model": self.config.model,
+        }
+
+
+class SmartOpsManagedAIProvider:
+    def __init__(self, config: SmartOpsManagedAIConfig, transport: AITransport | None = None) -> None:
+        self.config = config
+        self.transport = transport or default_ai_transport
+
+    def analyze(self, context: dict[str, object]) -> dict[str, Any]:
+        url = f"{self.config.cloud_url.rstrip('/')}/api/cloud/ai/analyze"
+        headers = {
+            "Authorization": f"Bearer {self.config.installation_token}",
+            "Content-Type": "application/json",
+        }
+        response_payload = self.transport(url, headers, {"context": context}, self.config.timeout_seconds)
+        return normalize_ai_analysis(response_payload)
+
+    def audit_metadata(self) -> dict[str, Any]:
+        return {
+            "provider": "smartops_managed_gateway",
+            "cloud_url": _redact_endpoint(self.config.cloud_url),
+            "credential_policy": "cloud_managed",
         }
 
 
@@ -122,6 +151,10 @@ def _urllib_transport(url: str, headers: dict[str, str], payload: dict[str, Any]
         raise AIProviderError(f"AI provider request failed: {exc.reason}") from exc
     except json.JSONDecodeError as exc:
         raise AIProviderError("AI provider returned invalid JSON") from exc
+
+
+def default_ai_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+    return _urllib_transport(url, headers, payload, timeout)
 
 
 def _chat_completion_url(endpoint: str) -> str:

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import InMemoryApprovalTokenStore
@@ -16,6 +16,7 @@ from center.backend.app.collector.templates import NGINX_BASIC_COLLECT
 from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
+from center.backend.app.im.webhook import build_webhook_delivery
 from center.backend.app.models import (
     AIAnalysisRecord,
     ActionRun,
@@ -172,6 +173,208 @@ def test_license_key_activation_calls_cloud_and_persists_signed_token() -> None:
             assert record is not None
             assert record.status == "active"
             assert record.token_payload["license_id"] == "lic_test"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_center_restores_license_state_from_local_database_after_restart() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    with session_factory() as session:
+        center_main.LicenseStatusRepository(session).upsert(
+            _active_claims(),
+            "active",
+            datetime.now(timezone.utc),
+            signed_license_token=_active_token(),
+        )
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = None
+    state.last_heartbeat_at = None
+
+    try:
+        client = TestClient(app)
+        status_response = client.get("/api/license/status")
+        ai_response = client.get("/api/ai/config")
+
+        assert status_response.status_code == 200
+        assert status_response.json()["status"] == "active"
+        assert status_response.json()["max_assets"] == 500
+        assert state.license_claims is not None
+        assert state.license_claims.installation_id == "inst_test"
+        assert state.last_heartbeat_at is not None
+        assert ai_response.status_code == 200
+        assert ai_response.json()["configured"] is True
+        assert "sk-" not in str(ai_response.json())
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_ai_config_status_reports_managed_service_without_customer_secret_instructions(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    monkeypatch.delenv("SMARTOPS_AI_ENDPOINT", raising=False)
+    monkeypatch.delenv("SMARTOPS_AI_API_KEY", raising=False)
+    monkeypatch.delenv("SMARTOPS_AI_MODEL", raising=False)
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = None
+    state.last_heartbeat_at = None
+
+    try:
+        client = TestClient(app)
+        response = client.get("/api/ai/config")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["configured"] is False
+        assert body["status"] == "not_configured"
+        assert body["provider"] == "smartops_managed"
+        assert body["credential_policy"] == "cloud_managed"
+        assert body["customer_visible_secret"] is False
+        assert body["message"] == "托管 AI 服务未启用：请联系 SmartOps 云授权后台开通。"
+        assert "SMARTOPS_AI" not in str(body)
+        assert "API_KEY" not in str(body)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_ai_config_status_ignores_local_provider_secret_and_never_returns_it(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    monkeypatch.setenv("SMARTOPS_AI_ENDPOINT", "https://llm.example.test/v1?token=secret")
+    monkeypatch.setenv("SMARTOPS_AI_API_KEY", "sk-test-secret")
+    monkeypatch.setenv("SMARTOPS_AI_MODEL", "ops-model")
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = None
+    state.last_heartbeat_at = None
+
+    try:
+        client = TestClient(app)
+        response = client.get("/api/ai/config")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["configured"] is False
+        assert body["status"] == "not_configured"
+        assert body["provider"] == "smartops_managed"
+        assert body["credential_policy"] == "cloud_managed"
+        assert body["customer_visible_secret"] is False
+        assert body["model_alias"] == "待开通"
+        assert "endpoint" not in body
+        assert "api_key" not in body
+        assert "api_key_configured" not in body
+        assert "missing_env" not in body
+        assert "llm.example.test" not in str(body)
+        assert "SMARTOPS_AI" not in str(body)
+        assert "api_key" not in body
+        assert "sk-test-secret" not in str(body)
+        assert "token=secret" not in str(body)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_playbook_metadata_api_exposes_r1_safety_gate_for_customer_ui() -> None:
+    client = TestClient(app)
+    response = client.get("/api/playbooks")
+
+    assert response.status_code == 200
+    items = response.json()["items"]
+    by_id = {item["playbook_id"]: item for item in items}
+    assert {"nginx_reload", "nginx_config_test", "caddy_reload", "caddy_config_test"}.issubset(by_id)
+
+    reload_playbook = by_id["nginx_reload"]
+    assert reload_playbook["risk_level"] == "R1"
+    assert reload_playbook["risk_label"] == "低风险 R1"
+    assert reload_playbook["requires_approval"] is True
+    assert reload_playbook["is_read_only"] is False
+    assert reload_playbook["audit_category"] == "服务变更"
+    assert reload_playbook["safety_summary"] == "需人工审批，执行后记录验证结果"
+
+    check_playbook = by_id["nginx_config_test"]
+    assert check_playbook["requires_approval"] is True
+    assert check_playbook["is_read_only"] is True
+    assert check_playbook["audit_category"] == "只读验证"
+    assert check_playbook["default_params"]["service_name"] == "nginx"
+
+
+def test_managed_ai_analysis_uses_cloud_gateway_token_without_local_provider_secret(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with engine.begin() as connection:
+        connection.execute(text("PRAGMA foreign_keys=ON"))
+    calls: list[dict[str, Any]] = []
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    def fake_gateway_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+        calls.append({"url": url, "headers": headers, "payload": payload, "timeout": timeout})
+        return {
+            "summary": "云端托管 AI 已完成分析",
+            "severity": "high",
+            "confidence": 0.91,
+            "possible_causes": [{"name": "nginx upstream timeout"}],
+            "evidence": [{"message": "upstream timed out"}],
+            "suggested_actions": [{"title": "检查 upstream"}],
+            "recommended_playbooks": [{"playbook_id": "nginx_config_test"}],
+            "need_human_approval": True,
+        }
+
+    monkeypatch.delenv("SMARTOPS_AI_ENDPOINT", raising=False)
+    monkeypatch.delenv("SMARTOPS_AI_API_KEY", raising=False)
+    monkeypatch.setenv("SMARTOPS_CLOUD_URL", "https://cloud.smartops.test")
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_ai_gateway_transport] = lambda: fake_gateway_transport
+    state.license_claims = None
+    state.last_heartbeat_at = None
+
+    try:
+        client = TestClient(app)
+        token = _active_token()
+        activated = client.post("/api/license/activate", json={"signed_license_token": token})
+        assert activated.status_code == 200
+
+        config = client.get("/api/ai/config")
+        assert config.status_code == 200
+        assert config.json()["configured"] is True
+        assert "sk-" not in str(config.json())
+
+        response = client.post("/api/incidents/inc_gateway/analyze", json={"data_policy": "controlled_raw"})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["summary"] == "云端托管 AI 已完成分析"
+        assert body["recommended_playbooks"] == [{"playbook_id": "nginx_config_test"}]
+
+        assert len(calls) == 1
+        assert calls[0]["url"] == "https://cloud.smartops.test/api/cloud/ai/analyze"
+        assert calls[0]["headers"]["Authorization"] == f"Bearer {token}"
+        assert calls[0]["headers"]["Content-Type"] == "application/json"
+        assert calls[0]["payload"]["context"]["incident_id"] == "inc_gateway"
+        assert "api_key" not in str(calls[0]).lower()
+
+        with session_factory() as session:
+            record = session.scalar(select(AIAnalysisRecord).where(AIAnalysisRecord.incident_id == "inc_gateway"))
+            assert record is not None
+            assert record.request_audit["provider"] == "smartops_managed_gateway"
+            assert record.request_audit["cloud_url"] == "https://cloud.smartops.test"
+            assert token not in str(record.request_audit)
+            assert "sk-" not in str(record.request_audit)
     finally:
         app.dependency_overrides.clear()
 
@@ -428,7 +631,7 @@ def test_credential_api_writes_encrypted_secret_to_database_without_leaking_it()
         app.dependency_overrides.clear()
 
 
-def test_im_channel_api_persists_webhook_without_leaking_url() -> None:
+def test_im_channel_api_persists_three_channel_types_without_leaking_secrets() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -442,30 +645,290 @@ def test_im_channel_api_persists_webhook_without_leaking_url() -> None:
 
     try:
         client = TestClient(app)
-        response = client.post(
+        created = []
+        for channel_type in ("feishu", "dingtalk", "wecom"):
+            response = client.post(
+                "/api/im/channels",
+                json={
+                    "channel_type": channel_type,
+                    "webhook_url": f"https://im.example.test/{channel_type}/token",
+                    "signing_secret": "im-signing-secret" if channel_type != "wecom" else None,
+                    "enabled": True,
+                },
+            )
+
+            assert response.status_code == 201
+            body = response.json()
+            created.append(body)
+            assert body["channel_id"].startswith("im_")
+            assert body["channel_type"] == channel_type
+            assert body["enabled"] is True
+            assert body["has_signing_secret"] is (channel_type != "wecom")
+            assert "webhook_url" not in body
+            assert "signing_secret" not in body
+
+        with session_factory() as session:
+            for body in created:
+                channel = session.get(IMChannel, body["channel_id"])
+                assert channel is not None
+                assert channel.webhook_url_encrypted != f"https://im.example.test/{body['channel_type']}/token"
+                assert "https://im.example.test" not in channel.webhook_url_encrypted
+                assert "im-signing-secret" not in (channel.signing_secret_encrypted or "")
+
+        listed = client.get("/api/im/channels").json()["items"]
+        assert listed == created
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_im_channel_test_endpoint_delivers_safe_test_message(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    sent: list[dict[str, Any]] = []
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    def fake_send_webhook(
+        channel_type: str,
+        webhook_url: str,
+        message: dict[str, str],
+        signing_secret: str | None = None,
+    ) -> None:
+        sent.append({"channel_type": channel_type, "webhook_url": webhook_url, "message": message, "signing_secret": signing_secret})
+
+    monkeypatch.setattr(center_main, "send_webhook", fake_send_webhook, raising=False)
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        created = client.post(
             "/api/im/channels",
             json={
                 "channel_type": "feishu",
                 "webhook_url": "https://im.example.test/feishu/token",
-                "enabled": True,
+                "signing_secret": "feishu-secret",
+            },
+        )
+        assert created.status_code == 201
+        channel_id = created.json()["channel_id"]
+
+        tested = client.post(f"/api/im/channels/{channel_id}/test")
+
+        assert tested.status_code == 200
+        assert tested.json() == {"channel_id": channel_id, "status": "sent"}
+        assert sent == [
+            {
+                "channel_type": "feishu",
+                "webhook_url": "https://im.example.test/feishu/token",
+                "message": {
+                    "title": "SmartOps 通知接入测试",
+                    "risk_level": "测试",
+                    "approval_url": "本消息用于验证 IM 通道可用性，无需审批。",
+                },
+                "signing_secret": "feishu-secret",
+            }
+        ]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_im_webhook_delivery_builds_payloads_for_three_customer_channels(monkeypatch) -> None:
+    monkeypatch.setattr("center.backend.app.im.webhook.time", lambda: 1_720_000_000)
+    message = {
+        "title": "需要审批：nginx_reload",
+        "risk_level": "R1",
+        "approval_url": "https://center.example.test/api/public/approvals/token",
+    }
+
+    feishu_url, feishu_payload = build_webhook_delivery("feishu", "https://open.feishu.test/hook", message, "feishu-secret")
+    dingtalk_url, dingtalk_payload = build_webhook_delivery("dingtalk", "https://oapi.dingtalk.test/robot/send?access_token=abc", message, "ding-secret")
+    wecom_url, wecom_payload = build_webhook_delivery("wecom", "https://qyapi.weixin.test/webhook/send?key=abc", message)
+
+    assert feishu_url == "https://open.feishu.test/hook"
+    assert feishu_payload["msg_type"] == "text"
+    assert feishu_payload["timestamp"] == "1720000000"
+    assert feishu_payload["sign"]
+    assert "feishu-secret" not in str(feishu_payload)
+    assert dingtalk_url.startswith("https://oapi.dingtalk.test/robot/send?access_token=abc&timestamp=1720000000000&sign=")
+    assert dingtalk_payload["msgtype"] == "text"
+    assert "ding-secret" not in dingtalk_url
+    assert wecom_url == "https://qyapi.weixin.test/webhook/send?key=abc"
+    assert wecom_payload["msgtype"] == "text"
+
+
+def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    fake_ai = _RecordingAIProvider()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
+    state.approval_store = InMemoryApprovalTokenStore()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    with session_factory() as session:
+        session.add(
+            Incident(
+                incident_id="inc_im_nginx",
+                title="Nginx 上游超时",
+                severity="high",
+                status="open",
+                asset_ids=["asset_im_nginx"],
+                evidence={"items": []},
+            )
+        )
+        session.commit()
+
+    try:
+        client = TestClient(app)
+        listed = client.post(
+            "/api/im/commands",
+            json={
+                "channel_type": "feishu",
+                "channel_id": "im_000001",
+                "conversation_id": "oc_demo",
+                "sender_id": "user_demo",
+                "text": "@SmartOps 查看异常",
+            },
+        )
+        assert listed.status_code == 200
+        assert listed.json()["intent"] == "list_incidents"
+        assert "Nginx 上游超时" in listed.json()["reply_text"]
+
+        analyzed = client.post(
+            "/api/im/commands",
+            json={
+                "channel_type": "feishu",
+                "channel_id": "im_000001",
+                "conversation_id": "oc_demo",
+                "sender_id": "user_demo",
+                "text": "@SmartOps 分析 inc_im_nginx",
+            },
+        )
+        assert analyzed.status_code == 200
+        assert analyzed.json()["intent"] == "analyze_incident"
+        assert "Nginx upstream timeout" in analyzed.json()["reply_text"]
+        assert "推荐 Playbook" in analyzed.json()["reply_text"]
+
+        suggested = client.post(
+            "/api/im/commands",
+            json={
+                "channel_type": "feishu",
+                "channel_id": "im_000001",
+                "conversation_id": "oc_demo",
+                "sender_id": "user_demo",
+                "text": "@SmartOps 执行 nginx_config_test inc_im_nginx",
+            },
+        )
+        assert suggested.status_code == 200
+        assert suggested.json()["intent"] == "request_playbook_approval"
+        assert "已创建审批" in suggested.json()["reply_text"]
+        assert "需要人工审批" in suggested.json()["reply_text"]
+
+        approvals = client.get("/api/approvals").json()["items"]
+        assert approvals[0]["incident_id"] == "inc_im_nginx"
+        assert approvals[0]["playbook_id"] == "nginx_config_test"
+        assert approvals[0]["channel_id"] == "im_000001"
+        assert approvals[0]["params"]["asset_id"] == "asset_im_nginx"
+
+        with session_factory() as session:
+            audit_events = [row.event_type for row in session.scalars(select(SystemAuditLog).order_by(SystemAuditLog.audit_id))]
+            assert "im_command_received" in audit_events
+            assert "im_command_replied" in audit_events
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_im_command_endpoint_approves_and_rejects_pending_approval() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_playbook_command_executor] = lambda: _fake_playbook_executor
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    with session_factory() as session:
+        session.add_all(
+            [
+                ApprovalRequest(
+                    approval_request_id="apr_im_approve",
+                    incident_id="inc_im_nginx",
+                    playbook_id="nginx_config_test",
+                    risk_level="R1",
+                    status="pending",
+                    channel_id="im_000001",
+                    approval_group="运维审批组",
+                    params={},
+                ),
+                ApprovalRequest(
+                    approval_request_id="apr_im_reject",
+                    incident_id="inc_im_caddy",
+                    playbook_id="caddy_config_test",
+                    risk_level="R1",
+                    status="pending",
+                    channel_id="im_000002",
+                    approval_group="运维审批组",
+                    params={},
+                ),
+            ]
+        )
+        session.commit()
+
+    try:
+        client = TestClient(app)
+        approved = client.post(
+            "/api/im/commands",
+            json={
+                "channel_type": "dingtalk",
+                "channel_id": "im_000001",
+                "conversation_id": "ding_demo",
+                "sender_id": "user_demo",
+                "text": "批准 apr_im_approve",
+            },
+        )
+        rejected = client.post(
+            "/api/im/commands",
+            json={
+                "channel_type": "wecom",
+                "channel_id": "im_000002",
+                "conversation_id": "wecom_demo",
+                "sender_id": "user_demo",
+                "text": "拒绝 apr_im_reject",
             },
         )
 
-        assert response.status_code == 201
-        body = response.json()
-        assert body["channel_id"].startswith("im_")
-        assert body["channel_type"] == "feishu"
-        assert body["enabled"] is True
-        assert "webhook_url" not in body
+        assert approved.status_code == 200
+        assert approved.json()["intent"] == "approve_request"
+        assert "已批准" in approved.json()["reply_text"]
+        assert rejected.status_code == 200
+        assert rejected.json()["intent"] == "reject_request"
+        assert "已拒绝" in rejected.json()["reply_text"]
 
         with session_factory() as session:
-            channel = session.get(IMChannel, body["channel_id"])
-            assert channel is not None
-            assert channel.webhook_url_encrypted != "https://im.example.test/feishu/token"
-            assert "https://im.example.test" not in channel.webhook_url_encrypted
-
-        listed = client.get("/api/im/channels").json()["items"]
-        assert listed == [body]
+            assert session.get(ApprovalRequest, "apr_im_approve").status == "approved"
+            assert session.get(ApprovalRequest, "apr_im_reject").status == "rejected"
+            action_run = session.scalar(select(ActionRun).where(ActionRun.approval_request_id == "apr_im_approve"))
+            assert action_run is not None
+            assert action_run.status == "success"
+            assert action_run.exit_code == 0
+            assert "nginx -t" in action_run.stdout
+            assert action_run.verification_result["status"] == "success"
+            audit_payloads = [row.payload for row in session.scalars(select(SystemAuditLog).where(SystemAuditLog.event_type == "im_command_replied"))]
+            assert audit_payloads[-1]["channel_type"] == "wecom"
     finally:
         app.dependency_overrides.clear()
 
@@ -517,7 +980,7 @@ def test_approval_request_sends_im_notification_with_public_token_link(monkeypat
             {
                 "channel_id": channel_id,
                 "message": {
-                    "title": "Approval required for nginx_reload",
+                    "title": "需要审批：nginx_reload",
                     "risk_level": "R1",
                     "approval_url": f"https://center.example.test/api/public/approvals/{token}",
                 },
@@ -837,6 +1300,285 @@ def test_console_approval_executes_playbook_and_writes_action_run() -> None:
             assert action_run.status == "success"
             assert action_run.exit_code == 0
             assert "systemctl reload nginx" in action_run.stdout
+
+        listed_run = client.get("/api/action-runs").json()["items"][0]
+        assert listed_run["verification_result"]["status"] == "success"
+        assert listed_run["verification_result"]["summary"] == "4 项检查通过"
+        assert [check["name"] for check in listed_run["verification_result"]["checks"]] == [
+            "命令可用性",
+            "配置检测",
+            "服务重载",
+            "服务状态",
+        ]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    ssh_runner = _RecordingSSHRunner()
+    fake_ai = _RecordingAIProvider()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
+    app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
+    app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
+    state.approval_store = InMemoryApprovalTokenStore()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        assert client.get("/api/license/status").json()["status"] == "active"
+
+        credential_response = client.post(
+            "/api/credentials",
+            json={
+                "name": "p0 ssh",
+                "username": "ops",
+                "auth_type": "password",
+                "secret_ref": "p0-password",
+            },
+        )
+        assert credential_response.status_code == 201
+
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "p0-nginx",
+                "ip": "10.0.0.93",
+                "asset_type": "nginx",
+                "os_type": "linux",
+                "credential_id": credential_response.json()["credential_id"],
+                "tags": ["p0"],
+            },
+        )
+        assert asset_response.status_code == 201
+        asset_id = asset_response.json()["asset_id"]
+
+        ssh_response = client.post(f"/api/assets/{asset_id}/test-ssh")
+        assert ssh_response.status_code == 200
+        assert ssh_response.json()["ssh_status"] == "success"
+
+        job_response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "P0 Nginx 采集",
+                "asset_ids": [asset_id],
+                "template_id": "nginx_basic_collect",
+                "schedule": "manual",
+            },
+        )
+        assert job_response.status_code == 201
+
+        run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
+        assert run_response.status_code == 202
+        assert run_response.json()["status"] == "success"
+
+        incidents = client.get("/api/incidents").json()["items"]
+        incident = next(item for item in incidents if item["title"] == "Nginx 上游超时")
+        incident_id = incident["incident_id"]
+
+        analysis_response = client.post(f"/api/incidents/{incident_id}/analyze", json={"data_policy": "controlled_raw"})
+        assert analysis_response.status_code == 200
+        assert analysis_response.json()["recommended_playbooks"] == [{"playbook_id": "nginx_reload", "risk_level": "R1"}]
+
+        approval_response = client.post(
+            f"/api/incidents/{incident_id}/approval-requests",
+            json={
+                "playbook_id": "nginx_reload",
+                "risk_level": "R1",
+                "channel_id": "console",
+                "approval_group": "运维审批组",
+                "params": {"asset_id": asset_id, "service_name": "nginx"},
+            },
+        )
+        assert approval_response.status_code == 201
+        approval_id = approval_response.json()["approval_request_id"]
+
+        approved = client.post(f"/api/approvals/{approval_id}/approve")
+        assert approved.status_code == 200
+
+        action_runs = client.get("/api/action-runs").json()["items"]
+        action_run = next(item for item in action_runs if item["approval_request_id"] == approval_id)
+        assert action_run["status"] == "success"
+        assert action_run["verification_result"]["status"] == "success"
+        assert action_run["verification_result"]["checks"][-1]["name"] == "服务状态"
+        assert action_run["verification_result"]["checks"][-1]["status"] == "success"
+        assert "active" in action_run["verification_result"]["checks"][-1]["message"]
+
+        report_response = client.post("/api/reports/weekly/run")
+        assert report_response.status_code == 201
+
+        dashboard = client.get("/api/dashboard").json()
+        assert dashboard["loop_summary"]["collection_runs"] == 1
+        assert dashboard["loop_summary"]["detected_incidents"] == 2
+        assert dashboard["loop_summary"]["ai_analyses"] == 1
+        assert dashboard["loop_summary"]["executed_actions"] == 1
+        assert dashboard["loop_summary"]["verified_actions"] == 1
+
+        recent = next(item for item in dashboard["recent_items"] if item["id"] == incident_id)
+        assert recent["ai_summary"] == "Nginx upstream timeout likely caused recent 5xx responses."
+        assert recent["approval_status"] == "approved"
+        assert recent["playbook_id"] == "nginx_reload"
+        assert recent["action_status"] == "success"
+        assert recent["verification_status"] == "success"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_center_dashboard_summarizes_local_operations_loop() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    now = datetime(2026, 7, 2, 8, 0, tzinfo=timezone.utc)
+    with session_factory() as session:
+        session.add_all(
+            [
+                Asset(
+                    asset_id="asset_dash_nginx",
+                    hostname="dash-nginx",
+                    ip="10.0.1.10",
+                    asset_type="nginx",
+                    os_type="linux",
+                    tags=[],
+                    health_status="healthy",
+                    created_at=now,
+                ),
+                Asset(
+                    asset_id="asset_dash_caddy",
+                    hostname="dash-caddy",
+                    ip="10.0.1.11",
+                    asset_type="caddy",
+                    os_type="linux",
+                    tags=[],
+                    health_status="warning",
+                    created_at=now,
+                ),
+                CollectionRun(
+                    run_id="run_dash_success",
+                    job_id="job_dash",
+                    status="success",
+                    started_at=now,
+                    ended_at=now + timedelta(minutes=1),
+                ),
+                CollectionRun(
+                    run_id="run_dash_failed",
+                    job_id="job_dash",
+                    status="failed",
+                    started_at=now,
+                    ended_at=now + timedelta(minutes=1),
+                ),
+                Incident(
+                    incident_id="inc_dash_high",
+                    title="Nginx 5xx 响应异常",
+                    severity="high",
+                    status="open",
+                    asset_ids=["asset_dash_nginx"],
+                    evidence={"items": []},
+                ),
+                Incident(
+                    incident_id="inc_dash_medium",
+                    title="Caddy 上游服务异常",
+                    severity="medium",
+                    status="open",
+                    asset_ids=["asset_dash_caddy"],
+                    evidence={"items": []},
+                ),
+                AIAnalysisRecord(
+                    analysis_id="analysis_dash",
+                    incident_id="inc_dash_high",
+                    data_policy="controlled_raw",
+                    request_audit={},
+                    response_payload={"summary": "上游服务异常，建议检查并审批重载。"},
+                    created_at=now,
+                ),
+                ApprovalRequest(
+                    approval_request_id="apr_dash_pending",
+                    incident_id="inc_dash_high",
+                    playbook_id="nginx_reload",
+                    risk_level="R1",
+                    status="pending",
+                    channel_id="console",
+                    approval_group="ops",
+                    params={},
+                ),
+                ApprovalRequest(
+                    approval_request_id="apr_dash_done",
+                    incident_id="inc_dash_medium",
+                    playbook_id="caddy_reload",
+                    risk_level="R1",
+                    status="approved",
+                    channel_id="console",
+                    approval_group="ops",
+                    params={},
+                ),
+                ActionRun(
+                    action_run_id="act_dash_success",
+                    approval_request_id="apr_dash_done",
+                    status="success",
+                    stdout="ok",
+                    stderr="",
+                    exit_code=0,
+                ),
+                ActionRun(
+                    action_run_id="act_dash_failed",
+                    approval_request_id="apr_dash_pending",
+                    status="failed",
+                    stdout="",
+                    stderr="failed",
+                    exit_code=1,
+                ),
+                SystemAuditLog(event_type="dashboard_seeded", payload={"source": "test"}, created_at=now),
+            ]
+        )
+        session.commit()
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        response = client.get("/api/dashboard")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["license"]["status"] == "active"
+        assert body["license"]["max_assets"] == 500
+        assert body["asset_summary"] == {
+            "total": 2,
+            "limit": 500,
+            "by_type": {"caddy": 1, "nginx": 1},
+            "by_health": {"healthy": 1, "warning": 1},
+        }
+        assert body["collection_summary"]["total_runs"] == 2
+        assert body["collection_summary"]["failed_runs"] == 1
+        assert body["collection_summary"]["health_percent"] == 50
+        assert body["incident_summary"]["open"] == 2
+        assert body["incident_summary"]["by_severity"]["high"] == 1
+        assert body["approval_summary"]["pending"] == 1
+        assert body["action_summary"]["success_rate"] == 50
+        assert body["loop_summary"] == {
+            "collection_runs": 2,
+            "detected_incidents": 2,
+            "ai_analyses": 1,
+            "pending_approvals": 1,
+            "executed_actions": 2,
+            "verified_actions": 2,
+            "audit_events": 1,
+        }
+        assert body["recent_items"][0]["title"] == "Nginx 5xx 响应异常"
+        assert body["recent_items"][0]["type"] == "incident"
     finally:
         app.dependency_overrides.clear()
 
@@ -894,8 +1636,9 @@ def test_weekly_report_api_generates_and_lists_persisted_report() -> None:
         body = created.json()
         assert body["report_id"].startswith("weekly_")
         assert body["health_score"] == 90
-        assert "- Assets: 1" in body["content_markdown"]
-        assert "- Incidents: 1" in body["content_markdown"]
+        assert "# SmartOps 周健康报告" in body["content_markdown"]
+        assert "- 资产数量：1" in body["content_markdown"]
+        assert "- 未处理事件：1" in body["content_markdown"]
 
         with session_factory() as session:
             assert session.scalar(select(WeeklyReport.health_score).where(WeeklyReport.report_id == body["report_id"])) == 90

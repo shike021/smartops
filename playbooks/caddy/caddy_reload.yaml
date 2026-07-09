@@ -1,0 +1,35 @@
+id: caddy_reload
+name: Reload Caddy
+asset_types:
+  - host_linux
+  - caddy
+risk_level: R1
+requires_approval: true
+params:
+  service_name:
+    type: enum
+    allowed:
+      - caddy
+    default: caddy
+  config_path:
+    type: enum
+    allowed:
+      - /etc/caddy/Caddyfile
+    default: /etc/caddy/Caddyfile
+precheck:
+  - id: check_caddy_exists
+    command: command -v caddy
+    timeout: 5
+  - id: check_config
+    command: caddy validate --config {{config_path}}
+    timeout: 10
+execute:
+  - id: reload_caddy
+    command: systemctl reload {{service_name}}
+    timeout: 15
+postcheck:
+  - id: check_service_status
+    command: systemctl is-active {{service_name}}
+    expected_stdout: active
+    timeout: 5
+signature: dev-release-signature

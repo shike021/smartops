@@ -7,11 +7,13 @@ from urllib import request
 from urllib.error import HTTPError, URLError
 
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from aiops_common.license import LicenseClaims
 
 from center.backend.app.models import LicenseStatus, SystemAuditLog
 from center.backend.app.schemas import LicenseKeyActivateRequest
+from center.backend.app.services.credentials import decrypt_secret_ref, encrypt_secret_ref
 
 
 class CloudLicenseActivationError(Exception):
@@ -52,7 +54,13 @@ class LicenseStatusRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def upsert(self, claims: LicenseClaims, status: str, last_heartbeat_at: datetime | None) -> LicenseStatus:
+    def upsert(
+        self,
+        claims: LicenseClaims,
+        status: str,
+        last_heartbeat_at: datetime | None,
+        signed_license_token: str | None = None,
+    ) -> LicenseStatus:
         record = self.session.get(LicenseStatus, claims.installation_id)
         if record is None:
             record = LicenseStatus(
@@ -61,6 +69,7 @@ class LicenseStatusRepository:
                 status=status,
                 last_heartbeat_at=last_heartbeat_at,
                 token_payload=claims.to_payload(),
+                encrypted_license_token=encrypt_secret_ref(signed_license_token) if signed_license_token else None,
             )
             self.session.add(record)
         else:
@@ -68,6 +77,8 @@ class LicenseStatusRepository:
             record.status = status
             record.last_heartbeat_at = last_heartbeat_at
             record.token_payload = claims.to_payload()
+            if signed_license_token:
+                record.encrypted_license_token = encrypt_secret_ref(signed_license_token)
         self.session.add(
             SystemAuditLog(
                 event_type="license_status_updated",
@@ -77,3 +88,12 @@ class LicenseStatusRepository:
         self.session.commit()
         self.session.refresh(record)
         return record
+
+    def get_signed_license_token(self, installation_id: str) -> str | None:
+        record = self.session.get(LicenseStatus, installation_id)
+        if record is None or not record.encrypted_license_token:
+            return None
+        return decrypt_secret_ref(record.encrypted_license_token)
+
+    def latest(self) -> LicenseStatus | None:
+        return self.session.scalar(select(LicenseStatus).order_by(LicenseStatus.last_heartbeat_at.desc().nullslast()))

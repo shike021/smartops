@@ -4,11 +4,12 @@ from __future__ import annotations
 def build_weekly_report_markdown(stats: dict[str, int]) -> str:
     return "\n".join(
         [
-            "# Weekly SmartOps Health Report",
-            f"- Assets: {stats.get('assets', 0)}",
-            f"- Incidents: {stats.get('incidents', 0)}",
-            f"- Action Runs: {stats.get('action_runs', 0)}",
-            f"- Collection Runs: {stats.get('collection_runs', 0)}",
+            "# SmartOps 周健康报告",
+            f"- 资产数量：{stats.get('assets', 0)}",
+            f"- 未处理事件：{stats.get('incidents', 0)}",
+            f"- 执行记录：{stats.get('action_runs', 0)}",
+            f"- 采集运行：{stats.get('collection_runs', 0)}",
+            f"- 失败执行：{stats.get('failed_action_runs', 0)}",
+            f"- 失败采集：{stats.get('failed_collection_runs', 0)}",
         ]
     )
-

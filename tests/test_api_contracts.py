@@ -86,6 +86,19 @@ def test_center_activation_assets_and_public_approval_contract() -> None:
     assert asset.json()["asset_id"].startswith("asset_")
     assert client.get("/api/assets").json()["items"][0]["hostname"] == "web-gateway-01"
 
+    caddy_asset = client.post(
+        "/api/assets",
+        json={
+            "hostname": "caddy-edge-01",
+            "ip": "10.0.0.11",
+            "asset_type": "caddy",
+            "os_type": "linux",
+            "tags": ["prod", "edge"],
+        },
+    )
+    assert caddy_asset.status_code == 201
+    assert caddy_asset.json()["asset_type"] == "caddy"
+
     approval = client.post(
         "/api/incidents/inc_001/approval-requests",
         json={
@@ -111,11 +124,11 @@ def test_center_activation_assets_and_public_approval_contract() -> None:
     assert "used" in reused.json()["detail"]
 
 
-def test_center_collection_templates_endpoint_exposes_linux_and_nginx_defaults() -> None:
+def test_center_collection_templates_endpoint_exposes_linux_nginx_and_caddy_defaults() -> None:
     client = TestClient(center_app)
 
     response = client.get("/api/collection/templates")
 
     assert response.status_code == 200
     template_ids = {item["id"] for item in response.json()["items"]}
-    assert template_ids == {"linux_basic_collect", "nginx_basic_collect"}
+    assert template_ids == {"linux_basic_collect", "nginx_basic_collect", "caddy_basic_collect"}

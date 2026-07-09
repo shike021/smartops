@@ -2,17 +2,16 @@
 
 ## Scope
 
-This guide covers the online Docker Compose package for SmartOps commercial v1. The customer site must be able to reach the cloud authorization service, image registry, OpenAI-compatible AI endpoint, and IM webhook endpoints.
+This guide covers the online Docker Compose package for SmartOps commercial v1. The customer site must be able to reach the cloud authorization service, image registry, SmartOps managed AI gateway, and IM webhook endpoints.
 
 Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar, and frontends. The cloud backend in this repository is included for commercial operations and demo environments; production customer sites should point `SMARTOPS_CLOUD_URL` to the managed cloud authorization endpoint.
 
 ## Prerequisites
 
 - Docker Engine with Docker Compose v2.
-- Outbound network access for image pulls, cloud license activation, AI analysis, and IM webhooks.
+- Outbound network access for image pulls, cloud license activation, managed AI analysis, and IM webhooks.
 - A valid SmartOps license key.
-- An OpenAI-compatible endpoint, API key, and model name.
-- SSH credentials for Linux/Nginx assets.
+- SSH credentials for Linux/Nginx/Caddy assets.
 
 ## Install
 
@@ -21,9 +20,6 @@ Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar
 3. Edit `.env` and set:
    - `SMARTOPS_CLOUD_URL`
    - `SMARTOPS_LICENSE_KEY`
-   - `SMARTOPS_AI_ENDPOINT`
-   - `SMARTOPS_AI_API_KEY`
-   - `SMARTOPS_AI_MODEL`
    - `SMARTOPS_PUBLIC_BASE_URL`
 4. Run `scripts/install.sh`.
 5. Run `scripts/migrate.sh` after first startup or after an upgrade.
@@ -33,13 +29,104 @@ Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar
 
 1. Activate or verify license status in the center API.
 2. Create an SSH credential.
-3. Create a Linux or Nginx asset and bind the credential.
+3. Create a Linux, Nginx, or Caddy asset and bind the credential.
 4. Run `POST /api/assets/{id}/test-ssh`.
-5. Create and run an Nginx collection job.
-6. Analyze an incident with the configured AI endpoint.
+5. Create and run an Nginx or Caddy collection job.
+6. Analyze an incident with the SmartOps managed AI service.
 7. Create an R1 Playbook approval and approve through console or public token.
 8. Confirm the action run audit includes command, stdout, stderr, and exit code.
 
+## 中文后台与首次验收
+
+SmartOps v1 的本地中心后台和云授权后台默认使用简体中文，不提供语言切换。客户与系统集成商验收时，应优先打开两个后台确认以下页面：
+
+1. 本地中心：`总览` 展示授权状态、资产用量、采集健康度、未处理事件、待审批、执行成功率。
+2. 本地中心：`运维闭环` 展示采集、检测、AI 分析、待审批、已执行、已验证、审计。
+3. 云授权后台：`总览` 展示许可证、安装实例、活跃心跳、资产额度、中心版本、最近云端审计。
+4. 审批通知、执行记录、周健康报告应使用中文文案；技术字段和 API 字段名仍保持英文。
+
+接口验收建议：
+
+1. `GET /api/dashboard` 应返回本地中心 dashboard 聚合数据。
+2. `GET /api/cloud/dashboard` 应返回云端授权 dashboard 聚合数据。
+3. `GET /api/action-runs` 的执行记录应包含 `verification_result`，用于展示配置检测、服务重载、服务状态等验证结果。
+
+## 首次使用烟测流程
+
+交付给客户前，系统集成商应在本地中心完成一次从空系统到闭环记录的烟测。建议按后台里的`首次使用向导`逐项检查：
+
+1. 打开`总览`，确认`首次使用向导`可见，并查看完成度。
+2. 打开`许可证`或点击向导中的`激活许可证`，确认授权状态为`有效`。
+3. 打开`AI 配置`，确认托管 AI 服务状态；点击`测试连接`，查看云端网关授权通道检查结果。客户浏览器、本地中心页面和安装脚本不展示供应商凭据。
+4. 打开`通知接入`，新增飞书、钉钉或企业微信通道；粘贴群机器人 Webhook 地址，开启签名校验时填写`签名密钥`，保存后点击`发送测试`。
+5. 打开`资产与凭据`，先`新增凭据`，再`新增资产`并绑定凭据。
+6. 在资产列表点击`测试 SSH`，确认返回成功；失败时按中文提示检查网络、端口、用户名和密钥。
+7. 打开`采集任务`，点击`新建采集任务`，选择 Nginx 或 Caddy 模板；保存后点击`运行采集`/`立即运行`。
+8. 打开`事件与分析`，对采集产生的事件点击`AI 分析`，查看摘要、证据和推荐 Playbook。
+9. 在事件列表点击`发起审批`，选择`控制台审批`或已配置的 IM 通道；确认默认 R1 Playbook 为 Nginx/Caddy reload 类动作；提交后进入`审批与执行`。
+10. 在`审批与执行`中点击`批准`完成批准执行，查看执行输出、退出码和`验证结果`。
+11. 回到`总览`，确认`最近闭环记录`展示事件、`AI 摘要`、审批状态、`Playbook`、执行状态和验证状态。
+12. 打开`报告`，点击`生成周报`，确认周报内容为中文并反映资产、事件、采集和执行情况。
+
+云授权后台的烟测重点：
+
+1. 打开`许可证`，创建一条测试许可证，并复制许可证 ID 或许可证详情。
+2. 打开`发布包`，复制安装命令；命令应包含 `smartops-commercial-v1-online-*.tar.gz`、`SMARTOPS_CLOUD_URL`、`SMARTOPS_LICENSE_KEY`、`scripts/install.sh` 和 `scripts/migrate.sh`。
+3. 打开`安装实例`和`云端审计`，确认激活、心跳、许可证创建等记录可见。
+
 ## Data Boundaries
 
-Raw customer logs stay in the local center. Cloud services receive license, installation, heartbeat, package signature, and operational metadata only. AI calls follow the configured data policy; the default is `controlled_raw`.
+Raw customer logs stay in the local center unless the customer enables SmartOps managed AI analysis for a specific incident. SmartOps managed AI uses an installation-scoped authorized channel to `POST /api/cloud/ai/analyze`; provider credentials stay in the SmartOps cloud authorization backend or AI gateway and are never shown in the customer browser, local center, or install script. AI calls follow the configured data policy; the default is `controlled_raw`. Customers that require all log evidence to remain local should use a customer-owned model endpoint or a privately deployed SmartOps AI gateway.
+
+## 托管 AI 凭据与重启行为
+
+演示或生产环境使用真实大模型 API 时，应只在 SmartOps 云授权后台或云端 AI 网关运行环境中配置供应商凭据：
+
+- `SMARTOPS_CLOUD_AI_ENDPOINT`
+- `SMARTOPS_CLOUD_AI_API_KEY`
+- `SMARTOPS_CLOUD_AI_MODEL`
+
+客户本地中心不配置供应商 API Key。本地中心激活许可证后，会把云端返回的安装级授权令牌加密保存到本地数据库的 `license_status.encrypted_license_token`。中心服务重启时会从本地数据库恢复许可证状态和安装令牌，不需要每次重启都重新向云端注册或重新激活。只有首次激活许可证、许可证变更、令牌丢失或本地数据库被清空时，才需要重新执行激活流程。
+
+云端服务重启时，真实模型 API Key 由云端部署环境重新注入；这属于云端运维配置，不向客户本地中心、浏览器、安装脚本或审计响应暴露。
+
+## IM 交互入口
+
+SmartOps v1 支持三种客户自有 IM 群机器人接入：飞书、钉钉、企业微信。它不是单向通知通道，而是面向客户运维群的交互入口：客户可以在群里查看巡检异常、请求 AI 修改建议、发起执行审批，并通过批准/拒绝指令推动本地中心继续处理。
+
+推荐演示架构：
+
+```text
+飞书/钉钉/企业微信 -> SmartOps 云端中继 -> 本地中心
+```
+
+本地中心统一接收入口为 `POST /api/im/commands`。云端中继负责适配飞书、钉钉、企业微信的回调验签和事件格式，然后把标准化后的 `channel_type`、`channel_id`、`conversation_id`、`sender_id`、`text` 转交给本地中心。本地中心只按白名单指令处理，不开放任意 shell 或自由执行。
+
+推荐演示流程如下：
+
+1. 客户在对应 IM 群中添加`自定义机器人`或`群机器人`。
+2. 复制机器人 Webhook 地址。
+3. 如果机器人开启安全签名，复制签名密钥；企业微信通常只需要 Webhook 地址。
+4. 打开 SmartOps 本地中心的`IM 交互接入`页面，选择`飞书`、`钉钉`或`企业微信`。
+5. 填写`Webhook 地址`和可选`签名密钥`，保存。
+6. 点击`发送测试`，确认群内收到 SmartOps 测试消息。
+7. 发起审批时，在`审批通道`选择对应 IM 通道；SmartOps 会把审批链接推送到客户自己的群机器人。
+
+当前 v1 演示支持以下指令：
+
+- `查看异常`：返回最近未处理异常。
+- `分析 inc_xxx`：对指定事件发起 AI 分析并返回中文摘要。
+- `给出修改建议 inc_xxx`：返回指定事件的 AI 修改建议。
+- `执行 nginx_config_test inc_xxx`：为指定事件创建 Nginx 配置检测审批。
+- `批准 apr_xxx`：批准等待中的审批单。
+- `拒绝 apr_xxx`：拒绝等待中的审批单。
+
+执行类指令必须走 R1 Playbook + 人工审批，不允许 IM 消息直接触发高风险动作。审批、执行、验证和审计仍由本地中心闭环记录，便于演示“采集 -> 检测 -> AI 分析 -> 审批 -> 执行 -> 验证 -> 审计”。
+
+Webhook 地址和签名密钥只保存在本地中心数据库中，接口返回和前端列表只展示通道 ID、接入方式、启用状态和是否已配置签名密钥，不回显敏感内容。
+
+## Caddy Defaults
+
+- Service name: `caddy`
+- Config path: `/etc/caddy/Caddyfile`
+- Log inputs: `journalctl -u caddy`, `/var/log/caddy/access.log`, and `/var/log/caddy/error.log`

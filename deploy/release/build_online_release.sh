@@ -2,7 +2,11 @@
 set -eu
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-OUTPUT_DIR="${1:-$ROOT_DIR/dist}"
+OUTPUT_ARG="${1:-$ROOT_DIR/dist}"
+case "$OUTPUT_ARG" in
+  /*) OUTPUT_DIR="$OUTPUT_ARG" ;;
+  *) OUTPUT_DIR="$ROOT_DIR/$OUTPUT_ARG" ;;
+esac
 MANIFEST="$ROOT_DIR/deploy/release/manifest.yaml"
 PACKAGE_ROOT="smartops-commercial-v1"
 VERSION="$(date +%Y%m%d%H%M%S)"

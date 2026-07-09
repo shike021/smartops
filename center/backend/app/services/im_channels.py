@@ -24,6 +24,7 @@ class IMChannelRepository:
             channel_id=self._next_channel_id(),
             channel_type=payload.channel_type,
             webhook_url_encrypted=seal_webhook_url(payload.webhook_url),
+            signing_secret_encrypted=seal_webhook_url(payload.signing_secret) if payload.signing_secret else None,
             enabled=payload.enabled,
         )
         self.session.add(channel)
@@ -47,6 +48,7 @@ def im_channel_to_dict(channel: IMChannel) -> dict[str, object]:
         "channel_id": channel.channel_id,
         "channel_type": channel.channel_type,
         "enabled": channel.enabled,
+        "has_signing_secret": bool(channel.signing_secret_encrypted),
     }
 
 
@@ -59,3 +61,9 @@ def open_webhook_url(sealed: str) -> str:
     if not sealed.startswith(prefix):
         raise ValueError("unsupported webhook URL envelope")
     return b64url_decode(sealed.removeprefix(prefix)).decode("utf-8")
+
+
+def open_signing_secret(sealed: str | None) -> str | None:
+    if not sealed:
+        return None
+    return open_webhook_url(sealed)

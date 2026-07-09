@@ -2,20 +2,24 @@
 
 ## Scope
 
-Commercial v1 targets online customer environments that can reach the cloud authorization service, an OpenAI-compatible AI endpoint, image registry, and IM webhooks.
+Commercial v1 targets online customer environments that can reach the cloud authorization service, SmartOps managed AI gateway, image registry, and IM webhooks.
 
 Commercial v1 is an agent-shaped deterministic control loop: it observes customer-local operations data, detects incidents, asks AI to explain and recommend, requests human approval, executes approved R1 Playbooks, audits the action, and returns to observation. It is intentionally implemented as policy-gated services, tools, and workers in v1.
 
 Included capabilities:
 
-- Linux and Nginx asset management.
+- Linux, Nginx, and Caddy asset management.
 - SSH collection templates and collection run audit trail.
 - Rule-based Incident generation.
 - Controlled external AI analysis with outbound audit records.
 - R1 Playbook approval and execution flow.
+- Default R1 Nginx and Caddy configuration test/reload Playbooks.
 - Feishu, DingTalk, and WeCom webhook notification path.
 - One-time public approval tokens scoped to R1 Playbooks.
 - Cloud license, installation, heartbeat, package signature, and operator dashboard contracts.
+- Chinese-by-default center and cloud management consoles for customers and system integrators.
+- Data-backed dashboard contracts for local operations and cloud authorization overview.
+- Action-run verification results for approved R1 Playbooks.
 - Rust Guard sidecar capability checks.
 - Online Docker Compose release packaging.
 
@@ -36,6 +40,14 @@ Excluded from commercial v1:
 - Grace mode allows read, collection, and weekly reports only.
 - Public approval links are short-lived, single-use, and R1-only.
 - Cloud services do not receive customer raw logs by default.
+
+## Management Console Experience
+
+SmartOps v1 management consoles are delivered in Simplified Chinese by default because the primary operators are customers and system integrators. API fields remain English for compatibility, while navigation, cards, tables, status labels, approval messages, and weekly report content are Chinese.
+
+The local center dashboard focuses on the closed operations loop: asset usage, collection health, open incidents, pending approvals, action success rate, and the flow from collection through detection, AI analysis, approval, execution, verification, and audit.
+
+The cloud dashboard focuses on commercial operations: license status, installations, active heartbeats, asset quota usage, center version distribution, and recent cloud audit events. It does not expose customer raw logs.
 
 ## Post-v1 Immediate Agentic Refactor
 

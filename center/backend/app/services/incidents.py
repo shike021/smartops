@@ -44,6 +44,7 @@ class IncidentRepository:
             evidence={"items": []},
         )
         self.session.add(incident)
+        self.session.flush()
         return incident
 
     def create_analysis(self, incident_id: str, data_policy: str, provider: AIAnalysisProvider) -> dict[str, Any]:
@@ -211,6 +212,7 @@ class ApprovalRepository:
         action_run.stdout = "\n".join(_format_step_output(step, "stdout") for step in steps if isinstance(step, dict))
         action_run.stderr = "\n".join(str(step.get("stderr") or "") for step in steps if isinstance(step, dict))
         action_run.exit_code = 0 if action_run.status == "success" else 1
+        action_run.verification_result = _build_verification_result(action_run.status, steps)
         record_audit(
             self.session,
             "action_run_completed",
@@ -260,6 +262,7 @@ def action_run_to_dict(action_run: ActionRun) -> dict[str, Any]:
         "stdout": action_run.stdout,
         "stderr": action_run.stderr,
         "exit_code": action_run.exit_code,
+        "verification_result": action_run.verification_result or _empty_verification_result(),
     }
 
 
@@ -275,6 +278,56 @@ def _format_step_output(step: dict[str, Any], field: str) -> str:
     if not output:
         return f"$ {command}"
     return f"$ {command}\n{output}"
+
+
+def _build_verification_result(status: str, steps: list[Any]) -> dict[str, Any]:
+    checks = [_step_to_check(step) for step in steps if isinstance(step, dict)]
+    passed = sum(1 for check in checks if check["status"] == "success")
+    total = len(checks)
+    if total == 0:
+        return _empty_verification_result()
+    return {
+        "status": "success" if status == "success" and passed == total else "failed",
+        "summary": f"{passed} 项检查通过" if passed == total else f"{passed}/{total} 项检查通过",
+        "checks": checks,
+    }
+
+
+def _step_to_check(step: dict[str, Any]) -> dict[str, str]:
+    command = str(step.get("command") or "")
+    stdout = str(step.get("stdout") or "").strip()
+    stderr = str(step.get("stderr") or "").strip()
+    exit_code = int(step.get("exit_code") or 0)
+    return {
+        "name": _check_name(command),
+        "status": "success" if exit_code == 0 else "failed",
+        "message": _check_message(exit_code, stdout, stderr),
+    }
+
+
+def _check_name(command: str) -> str:
+    if "command -v" in command:
+        return "命令可用性"
+    if "nginx -t" in command or "caddy validate" in command:
+        return "配置检测"
+    if "systemctl reload" in command:
+        return "服务重载"
+    if "systemctl restart" in command:
+        return "服务重启"
+    if "systemctl is-active" in command:
+        return "服务状态"
+    return "命令执行"
+
+
+def _check_message(exit_code: int, stdout: str, stderr: str) -> str:
+    detail = stderr or stdout
+    if detail:
+        return f"退出码 {exit_code}：{detail}"
+    return f"退出码 {exit_code}"
+
+
+def _empty_verification_result() -> dict[str, Any]:
+    return {"status": "not_verified", "summary": "尚未执行验证", "checks": []}
 
 
 def _evidence_items(evidence: Any) -> Any:

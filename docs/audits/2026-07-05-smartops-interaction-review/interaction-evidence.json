@@ -1,0 +1,128 @@
+[
+  {
+    "surface": "center",
+    "step": 1,
+    "label": "总览",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-01-总览.png",
+    "visibleText": "授权状态\n有效\n资产用量\n1/ 500\n采集健康度\n100%\n未处理事件\n0\n待审批\n0\n执行成功率\n0%\n运维闭环\n采集\n0\n检测\n0\nAI 分析\n0\n待审批\n0\n已执行\n2\n已验证\n1\n审计\n12\n待处理事项\n高危事件\n0\n等待审批\n0\n采集失败\n0\n执行失败\n2\n资产与采集\n采集运行：0\n失败采集：0\n资产类型：nginx 1\n最近闭环记录\n类型\t标题\t级别\t状态\t关联资产\n\nNo data",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 2,
+    "label": "资产与凭据",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-02-资产与凭据.png",
+    "visibleText": "资产总数\n1\n资产额度\n500\n未知健康\n1\n采集失败\n0\n资产类型\n类型\t数量\nnginx\t1\n健康状态\n状态\t数量\n未知\t1",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 3,
+    "label": "采集任务",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-03-采集任务.png",
+    "visibleText": "采集运行\n0\n成功采集\n0\n失败采集\n0\n采集健康度\n100%\n采集健康\n采集运行：0\n成功采集：0\n失败采集：0",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 4,
+    "label": "事件与分析",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-04-事件与分析.png",
+    "visibleText": "事件总数\n0\n未处理事件\n0\n高危事件\n0\nAI 分析\n0\n事件级别\n级别\t数量\n\nNo data\n事件状态\n状态\t数量\n\nNo data",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 5,
+    "label": "审批与执行",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-05-审批与执行.png",
+    "visibleText": "审批总数\n2\n待审批\n0\n已执行\n2\n执行成功率\n0%\n审批状态\n状态\t数量\n已批准\t2\n执行结果\n成功\n0\n失败\n2",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 6,
+    "label": "报告",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-06-报告.png",
+    "visibleText": "周报数据\n采集运行\n0\n事件总数\n0\n审批总数\n2\n执行总数\n2\n运维闭环\n采集\n0\n检测\n0\nAI 分析\n0\n待审批\n0\n已执行\n2\n已验证\n1\n审计\n12",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 7,
+    "label": "许可证",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-07-许可证.png",
+    "visibleText": "授权状态\n有效\n资产额度\n500\n已用资产\n1\n心跳时间\n2026/7/5 09:07:46\n授权详情\n状态：有效\n原因：heartbeat_ok\n最后心跳：2026/7/5 09:07:46",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "center",
+    "step": 8,
+    "label": "审计",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/center-08-审计.png",
+    "visibleText": "审计事件\n12\n已验证\n1\n已执行\n2\n最近记录\n0\n最近闭环记录\n类型\t标题\t级别\t状态\t关联资产\n\nNo data",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "cloud",
+    "step": 1,
+    "label": "总览",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/cloud-01-总览.png",
+    "visibleText": "许可证\n4\n安装实例\n5\n活跃心跳\n0\n资产额度\n4/ 2000\n心跳记录\n0\n中心版本\n1\n资产额度使用\n0%\n已用资产：4\n总额度：2000\n许可证状态：有效 4\n安装健康\n活跃\n0\n延迟\n5\n版本\n0.1.0 5\n许可证运营\n客户 ID\t伙伴 ID\t状态\t资产额度\t到期时间\nlandui_smoke\tlandui_si\t有效\t500\t2026/8/4 08:34:10\nlandui_smoke_2\tlandui_si\t有效\t500\t2026/8/4 08:38:18\nlandui_smoke_after_proxy\tlandui\t有效\t500\t2027/7/5 08:52:56\nlandui_smoke_persisted\tlandui\t有效\t500\t2027/7/5 08:53:20\n安装实例\n安装实例\t客户 ID\t伙伴 ID\t中心版本\t资产数\t心跳\ninst_000001\tlandui_smoke\tlandui_si\t0.1.0\t0\t已激活\ninst_000002\tlandui_smoke_2\tlandui_si\t0.1.0\t1\t已激活\ninst_000003\tlandui_smoke_after_proxy\tlandui\t0.1.0\t1\t已激活\ninst_000004\tlandui_smoke_persisted\tlandui\t0.1.0\t1\t已激活\ninst_000005\tlandui_smoke_persisted\tlandui\t0.1.0\t1\t已激活\n最近云端审计\n事件\t时间\t详情\n激活安装实例\t2026/7/5 01:07:46\tinstallation_id: inst_000005，license_id: lic_000004\n激活安装实例\t2026/7/5 00:53:20\tinstallation_id: inst_000004，license_",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "cloud",
+    "step": 2,
+    "label": "客户/伙伴",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/cloud-02-客户-伙伴.png",
+    "visibleText": "客户/伙伴\n4\n许可证\n4\n安装实例\n5\n资产额度\n2,000\n客户/伙伴视角\n客户 ID\t伙伴 ID\t许可证\t资产额度\t状态\nlandui_smoke\tlandui_si\t1\t500\t有效\nlandui_smoke_2\tlandui_si\t1\t500\t有效\nlandui_smoke_after_proxy\tlandui\t1\t500\t有效\nlandui_smoke_persisted\tlandui\t1\t500\t有效",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "cloud",
+    "step": 3,
+    "label": "许可证",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/cloud-03-许可证.png",
+    "visibleText": "许可证\n4\n有效许可证\n4\n资产额度\n2,000\n安装实例\n5\n许可证运营\n客户 ID\t伙伴 ID\t状态\t资产额度\t到期时间\nlandui_smoke\tlandui_si\t有效\t500\t2026/8/4 08:34:10\nlandui_smoke_2\tlandui_si\t有效\t500\t2026/8/4 08:38:18\nlandui_smoke_after_proxy\tlandui\t有效\t500\t2027/7/5 08:52:56\nlandui_smoke_persisted\tlandui\t有效\t500\t2027/7/5 08:53:20",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "cloud",
+    "step": 4,
+    "label": "安装实例",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/cloud-04-安装实例.png",
+    "visibleText": "安装实例\n5\n活跃心跳\n0\n延迟心跳\n5\n中心版本\n1\n安装实例\n安装实例\t客户 ID\t伙伴 ID\t中心版本\t资产数\t心跳\ninst_000001\tlandui_smoke\tlandui_si\t0.1.0\t0\t已激活\ninst_000002\tlandui_smoke_2\tlandui_si\t0.1.0\t1\t已激活\ninst_000003\tlandui_smoke_after_proxy\tlandui\t0.1.0\t1\t已激活\ninst_000004\tlandui_smoke_persisted\tlandui\t0.1.0\t1\t已激活\ninst_000005\tlandui_smoke_persisted\tlandui\t0.1.0\t1\t已激活",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "cloud",
+    "step": 5,
+    "label": "发布包",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/cloud-05-发布包.png",
+    "visibleText": "版本分布\n版本\t数量\n0.1.0\t5\n发布状态\n包签名\n已启用\n版本数\n1\n安装实例\n5",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  },
+  {
+    "surface": "cloud",
+    "step": 6,
+    "label": "云端审计",
+    "screenshot": "docs/audits/2026-07-05-smartops-interaction-review/cloud-06-云端审计.png",
+    "visibleText": "审计记录\n9\n许可证\n4\n安装实例\n5\n心跳记录\n0\n最近云端审计\n事件\t时间\t详情\n激活安装实例\t2026/7/5 01:07:46\tinstallation_id: inst_000005，license_id: lic_000004\n激活安装实例\t2026/7/5 00:53:20\tinstallation_id: inst_000004，license_id: lic_000004\n创建许可证\t2026/7/5 00:53:20\tlicense_id: lic_000004，customer_id: landui_smoke_persisted\n激活安装实例\t2026/7/5 00:52:56\tinstallation_id: inst_000003，license_id: lic_000003\n创建许可证\t2026/7/5 00:52:56\tlicense_id: lic_000003，customer_id: landui_smoke_after_proxy\n激活安装实例\t2026/7/5 00:38:19\tinstallation_id: inst_000002，license_id: lic_000002\n创建许可证\t2026/7/5 00:38:18\tlicense_id: lic_000002，customer_id: landui_smoke_2\n激活安装实例\t2026/7/5 00:34:10\tinstallation_id: inst_000001，license_id: lic_000001\n创建许可证\t2026/7/5 00:34:10\tlicense_id: lic_000001，customer_id: landui_smoke",
+    "interactiveCount": 0,
+    "interactiveElements": []
+  }
+]
