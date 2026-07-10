@@ -13,5 +13,5 @@ fi
 cd "$COMPOSE_DIR"
 docker compose --env-file "$ENV_FILE" run --rm center-backend python -c "from center.backend.app.db.session import engine, initialize_database; initialize_database(engine)"
 docker compose --env-file "$ENV_FILE" run --rm cloud-backend python -c "from cloud.backend.app.db.session import engine, initialize_database; initialize_database(engine)"
-docker compose --env-file "$ENV_FILE" run --rm center-backend python scripts/migrate_secrets.py
+docker compose --env-file "$ENV_FILE" run --rm center-backend python -c "from scripts.migrate_secrets import migrate_legacy_secrets; print(migrate_legacy_secrets())"
 echo "SmartOps database migration completed."

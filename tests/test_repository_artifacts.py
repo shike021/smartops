@@ -67,7 +67,8 @@ def test_center_encryption_key_is_generated_and_passed_only_to_center_services()
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-backend"]["environment"]
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-worker"]["environment"]
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" not in compose["services"]["cloud-backend"]["environment"]
-    assert "migrate_secrets.py" in migrate_script
+    assert "scripts.migrate_secrets" in migrate_script
+    assert "from scripts.migrate_secrets import migrate_legacy_secrets" in migrate_script
 
 
 def test_cloud_ai_credentials_are_injected_only_into_cloud_backend() -> None:
