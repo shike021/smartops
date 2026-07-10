@@ -21,6 +21,7 @@ Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar
    - `SMARTOPS_CLOUD_URL`
    - `SMARTOPS_LICENSE_KEY`
    - `SMARTOPS_PUBLIC_BASE_URL`
+   - Cloud deployments only: `SMARTOPS_CLOUD_AI_ENDPOINT`, `SMARTOPS_CLOUD_AI_API_KEY`, `SMARTOPS_CLOUD_AI_MODEL`
 4. Run `scripts/install.sh`.
 5. Run `scripts/migrate.sh` after first startup or after an upgrade.
 6. Open the center frontend at `http://localhost:3000` unless ports were changed.
@@ -90,17 +91,21 @@ Raw customer logs stay in the local center unless the customer enables SmartOps 
 
 云端服务重启时，真实模型 API Key 由云端部署环境重新注入；这属于云端运维配置，不向客户本地中心、浏览器、安装脚本或审计响应暴露。
 
+本地中心首次安装时会生成 `SMARTOPS_CENTER_ENCRYPTION_KEY`，使用 AES-256-GCM 加密 SSH 凭据、IM Webhook、签名密钥和安装令牌。升级时必须保留原 `.env`；`scripts/migrate.sh` 会把历史 `enc:v1` 数据迁移为带认证的 `enc:v2` 密文。
+
+独立的 `center-scheduler` 服务默认每 900 秒向云端发送一次认证心跳。心跳使用本地加密保存的安装令牌，不会重新注册或重新激活；云端会校验令牌与目标安装实例是否一致。
+
 ## IM 交互入口
 
-SmartOps v1 支持三种客户自有 IM 群机器人接入：飞书、钉钉、企业微信。它不是单向通知通道，而是面向客户运维群的交互入口：客户可以在群里查看巡检异常、请求 AI 修改建议、发起执行审批，并通过批准/拒绝指令推动本地中心继续处理。
+SmartOps 当前支持飞书、钉钉、企业微信群机器人的出站通知、测试消息和审批链接。中心端已经具备标准化指令处理器，但三平台事件订阅、回调验签、消息解密和群内回复 Adapter 将在下一产品批次交付。
 
-推荐演示架构：
+目标双向交互架构：
 
 ```text
 飞书/钉钉/企业微信 -> SmartOps 云端中继 -> 本地中心
 ```
 
-本地中心统一接收入口为 `POST /api/im/commands`。云端中继负责适配飞书、钉钉、企业微信的回调验签和事件格式，然后把标准化后的 `channel_type`、`channel_id`、`conversation_id`、`sender_id`、`text` 转交给本地中心。本地中心只按白名单指令处理，不开放任意 shell 或自由执行。
+本地中心标准化入口为 `POST /api/im/commands`。当前该入口用于 Adapter 开发和受控测试，不应直接暴露给公网；后续云端中继负责适配三平台回调并进行身份和签名校验。
 
 推荐演示流程如下：
 

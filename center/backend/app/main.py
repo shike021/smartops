@@ -48,6 +48,11 @@ from center.backend.app.services.collection_jobs import (
     CollectionJobRepository,
     collection_job_to_dict,
 )
+from center.backend.app.services.cloud_heartbeat import (
+    CloudHeartbeatClient,
+    CloudHeartbeatError,
+    HTTPCloudHeartbeatClient,
+)
 from center.backend.app.services.dashboard import build_center_dashboard
 from center.backend.app.services.credentials import CredentialRepository, credential_to_dict
 from center.backend.app.services.incidents import (
@@ -113,6 +118,10 @@ def get_ai_provider(
 
 def get_cloud_license_activator() -> CloudLicenseActivator:
     return HTTPCloudLicenseActivator(os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"))
+
+
+def get_cloud_heartbeat_client() -> CloudHeartbeatClient:
+    return HTTPCloudHeartbeatClient(os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"))
 
 
 def deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
@@ -182,12 +191,35 @@ def _activate_signed_license_token(signed_license_token: str, session: Session) 
 
 
 @app.post("/api/license/heartbeat", response_model=LicenseStatusResponse)
-def heartbeat(session: Session = Depends(get_session)) -> LicenseStatusResponse:
+def heartbeat(
+    session: Session = Depends(get_session),
+    cloud_heartbeat: CloudHeartbeatClient = Depends(get_cloud_heartbeat_client),
+) -> LicenseStatusResponse:
     _restore_license_state_from_database(session)
     if state.license_claims is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="license missing")
-    state.last_heartbeat_at = datetime.now(timezone.utc)
-    LicenseStatusRepository(session).upsert(state.license_claims, "active", state.last_heartbeat_at)
+    signed_token = LicenseStatusRepository(session).get_signed_license_token(state.license_claims.installation_id)
+    if not signed_token:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="installation token missing; reactivate the license")
+    try:
+        result = cloud_heartbeat.send(
+            installation_id=state.license_claims.installation_id,
+            signed_token=signed_token,
+            asset_count=AssetRepository(session).count(),
+            center_version=os.getenv("SMARTOPS_CENTER_VERSION", "0.1.0"),
+            enabled_features=list(state.license_claims.enabled_features),
+        )
+    except CloudHeartbeatError as exc:
+        session.add(
+            SystemAuditLog(
+                event_type="license_heartbeat_failed",
+                payload={"installation_id": state.license_claims.installation_id, "error": str(exc)},
+            )
+        )
+        session.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    state.last_heartbeat_at = _parse_cloud_time(result.last_heartbeat_at)
+    LicenseStatusRepository(session).upsert(state.license_claims, result.status, state.last_heartbeat_at)
     state.record_audit("license_heartbeat", {"installation_id": state.license_claims.installation_id})
     return _license_status_response()
 
@@ -542,8 +574,6 @@ def _license_status_response() -> LicenseStatusResponse:
 
 
 def _restore_license_state_from_database(session: Session) -> None:
-    if state.license_claims is not None:
-        return
     record = LicenseStatusRepository(session).latest()
     if record is None:
         return
@@ -552,6 +582,13 @@ def _restore_license_state_from_database(session: Session) -> None:
     if last_heartbeat_at is not None and last_heartbeat_at.tzinfo is None:
         last_heartbeat_at = last_heartbeat_at.replace(tzinfo=timezone.utc)
     state.last_heartbeat_at = last_heartbeat_at
+
+
+def _parse_cloud_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _require_capability(capability: str, session: Session | None = None) -> None:

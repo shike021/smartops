@@ -4,8 +4,9 @@ WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
 COPY aiops_common /app/aiops_common
 COPY center /app/center
+COPY scripts/migrate_secrets.py /app/scripts/migrate_secrets.py
 COPY playbooks /app/playbooks
 COPY rules /app/rules
-RUN pip install --timeout 120 --retries 10 --no-cache-dir fastapi uvicorn pydantic sqlalchemy alembic apscheduler pyyaml "dramatiq[redis]" asyncssh "psycopg[binary]"
+RUN pip install --timeout 120 --retries 10 --no-cache-dir fastapi uvicorn pydantic sqlalchemy alembic apscheduler pyyaml "dramatiq[redis]" asyncssh cryptography "psycopg[binary]"
 EXPOSE 8000
 CMD ["uvicorn", "center.backend.app.main:app", "--host", "0.0.0.0", "--port", "8000"]

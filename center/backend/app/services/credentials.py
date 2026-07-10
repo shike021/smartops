@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from aiops_common.crypto import b64url_decode, b64url_encode
+from aiops_common.secret_envelope import open_secret, seal_secret
 
 from center.backend.app.models import Credential, SystemAuditLog
 from center.backend.app.schemas import CredentialCreate
@@ -50,11 +50,8 @@ def credential_to_dict(credential: Credential) -> dict[str, object]:
 
 
 def encrypt_secret_ref(secret_ref: str) -> str:
-    return f"enc:v1:{b64url_encode(secret_ref.encode('utf-8'))}"
+    return seal_secret(secret_ref)
 
 
 def decrypt_secret_ref(encrypted_secret: str) -> str:
-    prefix = "enc:v1:"
-    if not encrypted_secret.startswith(prefix):
-        raise ValueError("unsupported credential envelope")
-    return b64url_decode(encrypted_secret.removeprefix(prefix)).decode("utf-8")
+    return open_secret(encrypted_secret)

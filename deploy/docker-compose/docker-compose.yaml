@@ -5,16 +5,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-smartops}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartops}
       POSTGRES_DB: ${POSTGRES_DB:-smartops}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-
   center-backend:
     image: smartops-center-backend
     build:
@@ -24,6 +19,7 @@ services:
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
       SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL:-http://localhost:8000}
       SMARTOPS_LICENSE_KEY: ${SMARTOPS_LICENSE_KEY}
+      SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -32,7 +28,7 @@ services:
       - cloud-backend
       - guard
     ports:
-      - "${CENTER_BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${CENTER_BACKEND_PORT:-8000}:8000"
 
   center-worker:
     image: smartops-center-worker
@@ -44,12 +40,29 @@ services:
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: redis://redis:6379/0
       SMARTOPS_RAW_LOG_ROOT: ${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
+      SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
     depends_on:
       - postgres
       - redis
       - guard
     volumes:
       - center-raw-logs:/var/lib/smartops/raw-logs
+
+  center-scheduler:
+    image: smartops-center-scheduler
+    build:
+      context: ../..
+      dockerfile: center/backend/Dockerfile
+    command: ["python", "-m", "center.backend.app.scheduler.service"]
+    environment:
+      SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
+      SMARTOPS_CENTER_VERSION: ${SMARTOPS_CENTER_VERSION:-0.1.0}
+      SMARTOPS_HEARTBEAT_INTERVAL_SECONDS: ${SMARTOPS_HEARTBEAT_INTERVAL_SECONDS:-900}
+      SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
+      DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+    depends_on:
+      - postgres
+      - cloud-backend
 
   cloud-backend:
     image: smartops-cloud-backend
@@ -58,10 +71,14 @@ services:
       dockerfile: cloud/backend/Dockerfile
     environment:
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+      SMARTOPS_CLOUD_AI_ENDPOINT: ${SMARTOPS_CLOUD_AI_ENDPOINT:-}
+      SMARTOPS_CLOUD_AI_API_KEY: ${SMARTOPS_CLOUD_AI_API_KEY:-}
+      SMARTOPS_CLOUD_AI_MODEL: ${SMARTOPS_CLOUD_AI_MODEL:-default}
+      SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK: ${SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK:-0}
     depends_on:
       - postgres
     ports:
-      - "${CLOUD_BACKEND_PORT:-8001}:8001"
+      - "127.0.0.1:${CLOUD_BACKEND_PORT:-8001}:8001"
 
   guard:
     image: smartops-guard

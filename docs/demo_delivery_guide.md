@@ -13,8 +13,8 @@
 - 端口默认使用：
   - `3000`：SmartOps 本地中心
   - `3001`：SmartOps 云授权后台
-  - `8000`：本地中心 API
-  - `8001`：云授权后台 API
+
+PostgreSQL、Redis 和后端 API 默认只在 Compose 内部网络开放，客户不需要在安全组中开放数据库、中间件或 `8000/8001`。
 
 ## 文件放置
 
@@ -50,6 +50,7 @@ docker images | grep smartops-
 
 - `smartops-center-backend`
 - `smartops-center-worker`
+- `smartops-center-scheduler`
 - `smartops-center-frontend`
 - `smartops-cloud-backend`
 - `smartops-cloud-frontend`
@@ -71,13 +72,25 @@ cp deploy/docker-compose/.env.example deploy/docker-compose/.env
 编辑 `deploy/docker-compose/.env`，最少确认以下配置：
 
 ```bash
-SMARTOPS_CLOUD_URL=http://服务器IP:8001
+SMARTOPS_CLOUD_URL=http://服务器IP:3001
 SMARTOPS_LICENSE_KEY=演示许可证
-SMARTOPS_PUBLIC_BASE_URL=http://服务器IP:8000
+SMARTOPS_PUBLIC_BASE_URL=http://服务器IP:3000
 SMARTOPS_CENTER_VERSION=demo-v1
+SMARTOPS_INSTALL_MODE=images
 ```
 
-如果由 SmartOps 云端托管 AI，客户本地不需要配置大模型 API Key。真实供应商 Key 只放在云授权后台或云端 AI 网关环境中。
+`scripts/install.sh` 会在首次安装时生成持久本地加密密钥，并以 `600` 权限写入 `.env`。不要删除或重新生成该密钥，否则历史 SSH 凭据、IM Webhook 和安装令牌无法解密。
+
+如果该 Demo 同时承载 SmartOps 云授权后台，并需要接入真实大模型，在云端 `.env` 中配置：
+
+```bash
+SMARTOPS_CLOUD_AI_ENDPOINT=https://模型服务地址/v1
+SMARTOPS_CLOUD_AI_API_KEY=供应商APIKey
+SMARTOPS_CLOUD_AI_MODEL=模型名称
+SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK=0
+```
+
+客户本地中心不配置大模型 API Key。只有明确的纯演示环境才可将 `SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK` 设为 `1`。
 
 ## 启动服务
 
@@ -132,7 +145,7 @@ docker compose -f deploy/docker-compose/docker-compose.yaml ps
 3. 如开启签名校验，填写签名密钥。
 4. 点击`发送测试`，确认群里收到消息。
 
-当前 demo 支持的交互指令：
+当前版本已支持群机器人通知和测试消息。以下标准化指令已在中心服务中实现，供下一阶段飞书、钉钉、企业微信事件回调 Adapter 调用：
 
 - `查看异常`
 - `分析 inc_xxx`
@@ -142,6 +155,8 @@ docker compose -f deploy/docker-compose/docker-compose.yaml ps
 - `拒绝 apr_xxx`
 
 安全边界：`执行 nginx_config_test inc_xxx` 只会创建审批，不会直接执行命令；只有 `批准 apr_xxx` 后才会按 R1 Playbook 触发执行，并写入验证与审计。
+
+当前交付包尚未包含三平台事件订阅、回调验签和群内直接回复，因此不要把“群内直接对话”作为本批次验收项；现阶段验收群机器人异常通知、审批链接和执行结果通知。
 
 ## 常用运维命令
 
@@ -181,3 +196,4 @@ scripts/uninstall.sh
 - `GET /api/dashboard` 返回中心端 dashboard 数据。
 - `GET /api/cloud/dashboard` 返回云端 dashboard 数据。
 - 能完成至少一次事件分析、审批、执行和验证结果查看。
+- 云授权后台能在 15 分钟内看到安装实例自动心跳；测试环境可把 `SMARTOPS_HEARTBEAT_INTERVAL_SECONDS` 临时调小，但不得低于 60 秒。

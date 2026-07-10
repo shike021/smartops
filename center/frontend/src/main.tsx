@@ -1157,16 +1157,16 @@ function renderIMChannels(ctx: RenderContext) {
           <Alert
             type="info"
             showIcon
-            message="客户在飞书、钉钉或企业微信群添加机器人后，可通过 SmartOps 云端中继与本地中心对话；通知接入用于接收异常、查看建议并发起审批。"
+            message="当前已支持飞书、钉钉和企业微信群机器人通知、测试消息与审批链接；群内双向对话将在平台事件回调接入后开放。"
           />
           <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setModal('im')}>新增通知通道</Button>
         </Space>
       </div>
       <section className="im-guide-grid">
-        <Card title="交互模式" size="small" loading={loading}>
+        <Card title="接入能力" size="small" loading={loading}>
           <Space direction="vertical" size={10} className="full-width">
-            <Typography.Text>飞书/钉钉/企业微信{' -> '}SmartOps 云端中继{' -> '}本地中心</Typography.Text>
-            <Typography.Text type="secondary">统一入口：<Typography.Text code>/api/im/commands</Typography.Text></Typography.Text>
+            <Typography.Text>本地中心{' -> '}飞书/钉钉/企业微信群机器人</Typography.Text>
+            <Typography.Text type="secondary">标准化指令接口 <Typography.Text code>/api/im/commands</Typography.Text> 仅供受控 Adapter 测试，暂不作为公网回调入口。</Typography.Text>
             <Alert
               type="warning"
               showIcon

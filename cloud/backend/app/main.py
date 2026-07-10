@@ -72,7 +72,18 @@ def activate_installation(payload: InstallationActivate, session: Session = Depe
 
 
 @app.post("/api/cloud/installations/{installation_id}/heartbeat")
-def heartbeat(installation_id: str, payload: InstallationHeartbeat, session: Session = Depends(get_session)) -> dict[str, object]:
+def heartbeat(
+    installation_id: str,
+    payload: InstallationHeartbeat,
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    claims = _claims_from_authorization(authorization)
+    if claims.installation_id != installation_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation token does not match heartbeat target")
+    current = InstallationRepository(session).get(installation_id)
+    if current is None or current.license_id != claims.license_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for heartbeat")
     installation = InstallationRepository(session).heartbeat(installation_id, payload)
     if installation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="installation not found")
@@ -126,6 +137,11 @@ def analyze_with_managed_ai(
     incident_id = str(context.get("incident_id") or "unknown")
     raw_log_snippets = context.get("raw_log_snippets")
     sent_raw_event_count = len(raw_log_snippets) if isinstance(raw_log_snippets, list) else 0
+    if ai_provider is None and os.getenv("SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK", "0") != "1":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SmartOps 托管 AI 尚未配置真实模型服务",
+        )
     try:
         response = (
             ai_provider.analyze(context)

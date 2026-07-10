@@ -44,6 +44,7 @@ def test_cloud_license_activation_and_heartbeat_contract() -> None:
     heartbeat = client.post(
         f"/api/cloud/installations/{body['installation_id']}/heartbeat",
         json={"asset_count": 12, "center_version": "0.1.0", "enabled_features": ["collection"]},
+        headers={"Authorization": f"Bearer {body['signed_license_token']}"},
     )
     assert heartbeat.status_code == 200
     assert heartbeat.json()["heartbeat_status"] == "active"

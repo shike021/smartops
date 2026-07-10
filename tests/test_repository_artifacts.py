@@ -56,6 +56,47 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "docker compose down" in uninstall_script
 
 
+def test_center_encryption_key_is_generated_and_passed_only_to_center_services() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
+    install_script = (ROOT / "scripts/install.sh").read_text()
+    migrate_script = (ROOT / "scripts/migrate.sh").read_text()
+
+    assert "SMARTOPS_CENTER_ENCRYPTION_KEY=" in env_example
+    assert "openssl rand" in install_script
+    assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-backend"]["environment"]
+    assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-worker"]["environment"]
+    assert "SMARTOPS_CENTER_ENCRYPTION_KEY" not in compose["services"]["cloud-backend"]["environment"]
+    assert "migrate_secrets.py" in migrate_script
+
+
+def test_cloud_ai_credentials_are_injected_only_into_cloud_backend() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
+    cloud_environment = compose["services"]["cloud-backend"]["environment"]
+
+    assert cloud_environment["SMARTOPS_CLOUD_AI_ENDPOINT"] == "${SMARTOPS_CLOUD_AI_ENDPOINT:-}"
+    assert cloud_environment["SMARTOPS_CLOUD_AI_API_KEY"] == "${SMARTOPS_CLOUD_AI_API_KEY:-}"
+    assert cloud_environment["SMARTOPS_CLOUD_AI_MODEL"] == "${SMARTOPS_CLOUD_AI_MODEL:-default}"
+    assert cloud_environment["SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK"] == "${SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK:-0}"
+    assert "SMARTOPS_CLOUD_AI_API_KEY" not in compose["services"]["center-backend"]["environment"]
+    assert "SMARTOPS_CLOUD_AI_ENDPOINT=" in env_example
+    assert "SMARTOPS_CLOUD_AI_API_KEY=" in env_example
+
+
+def test_demo_install_uses_preloaded_images_and_keeps_datastores_internal() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
+    install_script = (ROOT / "scripts/install.sh").read_text()
+
+    assert "ports" not in compose["services"]["postgres"]
+    assert "ports" not in compose["services"]["redis"]
+    assert "SMARTOPS_INSTALL_MODE=images" in env_example
+    assert "SMARTOPS_INSTALL_MODE" in install_script
+    assert "up -d --no-build" in install_script
+    assert "up -d --build" in install_script
+
+
 def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
     manifest_path = ROOT / "deploy/release/manifest.yaml"
     manifest = yaml.safe_load(manifest_path.read_text())
@@ -191,6 +232,16 @@ def test_compose_runs_center_collection_worker() -> None:
     assert worker["build"]["dockerfile"] == "center/backend/Dockerfile"
     assert "redis" in worker["depends_on"]
     assert worker["command"] == ["dramatiq", "center.backend.app.worker.collection"]
+
+
+def test_compose_runs_center_scheduler_for_automatic_cloud_heartbeat() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    scheduler = compose["services"]["center-scheduler"]
+
+    assert scheduler["command"] == ["python", "-m", "center.backend.app.scheduler.service"]
+    assert scheduler["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
+    assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in scheduler["environment"]
+    assert "postgres" in scheduler["depends_on"]
 
 
 def test_compose_uses_smartops_prefixed_image_names_for_built_services() -> None:
@@ -383,9 +434,9 @@ def test_center_frontend_supports_feishu_dingtalk_wecom_notification_setup() -> 
     source = (ROOT / "center/frontend/src/main.tsx").read_text()
 
     for copy in (
-        "通知接入",
         "IM 交互接入",
-        "交互模式",
+        "接入能力",
+        "群机器人通知",
         "飞书",
         "钉钉",
         "企业微信",
@@ -572,9 +623,12 @@ def test_ai_credential_security_design_is_documented() -> None:
 
     assert "SMARTOPS_AI_API_KEY" not in doc
     customer_env = (ROOT / "deploy/docker-compose/.env.example").read_text()
-    customer_compose = (ROOT / "deploy/docker-compose/docker-compose.yaml").read_text()
-    assert "SMARTOPS_CLOUD_AI_API_KEY" not in customer_env
-    assert "SMARTOPS_CLOUD_AI_API_KEY" not in customer_compose
+    customer_compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    assert "SMARTOPS_CLOUD_AI_API_KEY=\n" in customer_env
+    assert "sk-" not in customer_env
+    assert "SMARTOPS_CLOUD_AI_API_KEY" in customer_compose["services"]["cloud-backend"]["environment"]
+    assert "SMARTOPS_CLOUD_AI_API_KEY" not in customer_compose["services"]["center-backend"]["environment"]
+    assert "SMARTOPS_CLOUD_AI_API_KEY" not in customer_compose["services"]["center-worker"]["environment"]
 
 
 def test_center_action_run_detail_is_customer_readable() -> None:

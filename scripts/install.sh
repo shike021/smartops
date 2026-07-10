@@ -14,13 +14,29 @@ set -a
 . "$ENV_FILE"
 set +a
 
+if [ "${SMARTOPS_CENTER_ENCRYPTION_KEY:-}" = "" ] || [ "$SMARTOPS_CENTER_ENCRYPTION_KEY" = "generate-on-install" ]; then
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "OpenSSL is required to generate the SmartOps local encryption key." >&2
+    exit 1
+  fi
+  SMARTOPS_CENTER_ENCRYPTION_KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+  export SMARTOPS_CENTER_ENCRYPTION_KEY
+  printf '\nSMARTOPS_CENTER_ENCRYPTION_KEY=%s\n' "$SMARTOPS_CENTER_ENCRYPTION_KEY" >> "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  echo "Generated the persistent SmartOps local encryption key."
+fi
+
 if [ "${SMARTOPS_LICENSE_KEY:-}" = "" ]; then
   echo "Enter license key in $ENV_FILE as SMARTOPS_LICENSE_KEY before production use."
 fi
 
 echo "Starting SmartOps online Docker Compose install with license key activation path."
 cd "$COMPOSE_DIR"
-docker compose --env-file "$ENV_FILE" up -d --build
+if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then
+  docker compose --env-file "$ENV_FILE" up -d --build
+else
+  docker compose --env-file "$ENV_FILE" up -d --no-build
+fi
 echo "SmartOps services are starting."
 echo "Center frontend: http://localhost:${CENTER_FRONTEND_PORT:-3000}"
 echo "Cloud frontend:  http://localhost:${CLOUD_FRONTEND_PORT:-3001}"

@@ -32,6 +32,7 @@ from center.backend.app.models import (
     SystemAuditLog,
     WeeklyReport,
 )
+from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.state import state
 
 
@@ -103,13 +104,16 @@ def test_license_activation_and_heartbeat_write_status_to_database() -> None:
         with session_factory() as session:
             yield session
 
+    heartbeat_client = _RecordingCloudHeartbeatClient()
     app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_cloud_heartbeat_client] = lambda: heartbeat_client
     state.license_claims = None
     state.last_heartbeat_at = None
 
     try:
         client = TestClient(app)
-        activated = client.post("/api/license/activate", json={"signed_license_token": _active_token()})
+        signed_token = _active_token()
+        activated = client.post("/api/license/activate", json={"signed_license_token": signed_token})
         assert activated.status_code == 200
 
         with session_factory() as session:
@@ -121,6 +125,15 @@ def test_license_activation_and_heartbeat_write_status_to_database() -> None:
 
         heartbeat = client.post("/api/license/heartbeat")
         assert heartbeat.status_code == 200
+        assert heartbeat_client.calls == [
+            {
+                "installation_id": "inst_test",
+                "signed_token": signed_token,
+                "asset_count": 0,
+                "center_version": "0.1.0",
+                "enabled_features": ["collection", "ai_analysis", "playbook_execution", "weekly_report"],
+            }
+        ]
 
         with session_factory() as session:
             record = session.get(LicenseStatus, "inst_test")
@@ -213,6 +226,40 @@ def test_center_restores_license_state_from_local_database_after_restart() -> No
         assert "sk-" not in str(ai_response.json())
     finally:
         app.dependency_overrides.clear()
+
+
+def test_center_refreshes_heartbeat_state_written_by_scheduler() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    current_heartbeat = datetime.now(timezone.utc)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    with session_factory() as session:
+        center_main.LicenseStatusRepository(session).upsert(
+            _active_claims(),
+            "active",
+            current_heartbeat,
+            signed_license_token=_active_token(),
+        )
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = current_heartbeat - timedelta(days=10)
+
+    try:
+        response = TestClient(app).get("/api/license/status")
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "active"
+        assert state.last_heartbeat_at is not None
+        assert state.last_heartbeat_at > current_heartbeat - timedelta(minutes=1)
+    finally:
+        app.dependency_overrides.clear()
+        state.license_claims = None
+        state.last_heartbeat_at = None
 
 
 def test_ai_config_status_reports_managed_service_without_customer_secret_instructions(monkeypatch) -> None:
@@ -623,7 +670,7 @@ def test_credential_api_writes_encrypted_secret_to_database_without_leaking_it()
             encrypted_secret = session.scalar(select(Credential.encrypted_secret).where(Credential.credential_id == credential_id))
             assert encrypted_secret is not None
             assert encrypted_secret != "plain-secret-material"
-            assert encrypted_secret.startswith("enc:v1:")
+            assert encrypted_secret.startswith("enc:v2:")
 
         listed = client.get("/api/credentials").json()["items"]
         assert listed == [{"credential_id": credential_id, "name": "prod ssh", "username": "ops", "auth_type": "private_key"}]
@@ -1724,6 +1771,30 @@ class _RecordingCloudLicenseActivator:
             }
         )
         return self.signed_license_token
+
+
+class _RecordingCloudHeartbeatClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def send(
+        self,
+        installation_id: str,
+        signed_token: str,
+        asset_count: int,
+        center_version: str,
+        enabled_features: list[str],
+    ) -> CloudHeartbeatResult:
+        self.calls.append(
+            {
+                "installation_id": installation_id,
+                "signed_token": signed_token,
+                "asset_count": asset_count,
+                "center_version": center_version,
+                "enabled_features": enabled_features,
+            }
+        )
+        return CloudHeartbeatResult(status="active", last_heartbeat_at=datetime.now(timezone.utc).isoformat())
 
 
 class _RecordingSSHRunner:

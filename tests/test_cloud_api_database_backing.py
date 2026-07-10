@@ -57,9 +57,16 @@ def test_cloud_license_activation_and_heartbeat_write_to_database() -> None:
         assert activated.status_code == 200
         installation_id = activated.json()["installation_id"]
 
+        missing_auth = client.post(
+            f"/api/cloud/installations/{installation_id}/heartbeat",
+            json={"asset_count": 13, "center_version": "0.1.1", "enabled_features": ["collection"]},
+        )
+        assert missing_auth.status_code == 401
+
         heartbeat = client.post(
             f"/api/cloud/installations/{installation_id}/heartbeat",
             json={"asset_count": 13, "center_version": "0.1.1", "enabled_features": ["collection"]},
+            headers={"Authorization": f"Bearer {activated.json()['signed_license_token']}"},
         )
         assert heartbeat.status_code == 200
 
@@ -94,7 +101,7 @@ def test_cloud_license_activation_and_heartbeat_write_to_database() -> None:
         app.dependency_overrides.clear()
 
 
-def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_request() -> None:
+def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_request(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -107,6 +114,9 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_reques
     state.license_keys.clear()
     state.installations.clear()
     state.heartbeats.clear()
+    monkeypatch.delenv("SMARTOPS_CLOUD_AI_ENDPOINT", raising=False)
+    monkeypatch.delenv("SMARTOPS_CLOUD_AI_API_KEY", raising=False)
+    monkeypatch.setenv("SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK", "1")
 
     try:
         client = TestClient(app)
@@ -148,6 +158,15 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_reques
         assert body["need_human_approval"] is True
         assert "api_key" not in str(body).lower()
         assert "sk-" not in str(body)
+
+        monkeypatch.setenv("SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK", "0")
+        unavailable = client.post(
+            "/api/cloud/ai/analyze",
+            headers={"Authorization": f"Bearer {signed_token}"},
+            json={"context": {"incident_id": "inc_ai_unconfigured"}},
+        )
+        assert unavailable.status_code == 503
+        assert unavailable.json()["detail"] == "SmartOps 托管 AI 尚未配置真实模型服务"
 
         with session_factory() as session:
             audit = session.scalar(

@@ -1090,28 +1090,35 @@ Agentic R2+ 策略接口预留
 第一版可交付前，必须满足：
 
 ```text
-[ ] 云端可创建 License
-[ ] 本地可注册激活
-[ ] 本地可定时 heartbeat
+[x] 云端可创建 License
+[x] 本地可注册激活
+[x] 本地可定时 heartbeat
 [ ] 本地后台可登录
 [ ] 本地可管理用户和角色
-[ ] 本地可添加资产
-[ ] 本地可配置 SSH 凭据
-[ ] 本地可测试 SSH 连接
-[ ] 本地可通过 SSH 采集 Linux 日志
-[ ] 本地可通过 SSH 采集 Nginx 日志
-[ ] 本地可生成 Incident
-[ ] 本地可调用外部 AI API
-[ ] AI 输出结构化保存
-[ ] 本地可生成审批请求
-[ ] 用户可同意或拒绝
-[ ] 同意后可执行 nginx reload Playbook
-[ ] 执行过程有完整审计
-[ ] 可发送 IM 通知
-[ ] 可生成周报
-[ ] 授权无效时核心能力受限
-[ ] Docker Compose 一键启动
+[x] 本地可添加资产
+[x] 本地可配置 SSH 凭据
+[x] 本地可测试 SSH 连接
+[x] 本地可通过 SSH 采集 Linux 日志
+[x] 本地可通过 SSH 采集 Nginx 日志
+[x] 本地可生成 Incident
+[x] 本地可调用外部 AI API
+[x] AI 输出结构化保存
+[x] 本地可生成审批请求
+[x] 用户可同意或拒绝
+[x] 同意后可执行 nginx reload Playbook
+[x] 执行过程有审计和验证结果
+[x] 可发送 IM 群机器人通知
+[ ] 可通过飞书/钉钉/企业微信进行真实双向对话
+[x] 可手动生成周报
+[ ] 可定时生成并发送周报
+[ ] Guard 已作为独立安全边界接入核心链路
+[x] Docker Compose 一键启动
 ```
+
+当前详细产品化设计和实施任务见：
+
+- `docs/superpowers/specs/2026-07-10-product-hardening-design.md`
+- `docs/superpowers/plans/2026-07-10-product-hardening.md`
 
 ---
 

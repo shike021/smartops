@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from aiops_common.crypto import b64url_decode, b64url_encode
+from aiops_common.secret_envelope import open_secret, seal_secret
 
 from center.backend.app.models import IMChannel, SystemAuditLog
 from center.backend.app.schemas import IMChannelCreate
@@ -53,14 +53,11 @@ def im_channel_to_dict(channel: IMChannel) -> dict[str, object]:
 
 
 def seal_webhook_url(webhook_url: str) -> str:
-    return f"enc:v1:{b64url_encode(webhook_url.encode('utf-8'))}"
+    return seal_secret(webhook_url)
 
 
 def open_webhook_url(sealed: str) -> str:
-    prefix = "enc:v1:"
-    if not sealed.startswith(prefix):
-        raise ValueError("unsupported webhook URL envelope")
-    return b64url_decode(sealed.removeprefix(prefix)).decode("utf-8")
+    return open_secret(sealed)
 
 
 def open_signing_secret(sealed: str | None) -> str | None:
