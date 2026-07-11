@@ -111,7 +111,7 @@ const featureText: Record<string, string> = {
 
 const cloudSectionText: Record<CloudSection, string> = {
   overview: '总览',
-  customers: '客户/伙伴',
+  customers: '客户伙伴',
   licenses: '许可证',
   installations: '安装实例',
   packages: '发布包',
@@ -198,21 +198,29 @@ function App() {
       theme={{
         token: {
           borderRadius: 6,
-          colorBgLayout: '#f5f7fb',
-          colorBorderSecondary: '#dce3ee',
-          colorPrimary: '#345995',
-          colorText: '#1f2933',
+          colorBgLayout: '#f5f7f9',
+          colorBorder: '#dce3e8',
+          colorBorderSecondary: '#edf1f4',
+          colorPrimary: '#0f766e',
+          colorLink: '#2563eb',
+          colorSuccess: '#16835b',
+          colorWarning: '#d97706',
+          colorError: '#dc2626',
+          colorText: '#17212b',
+          colorTextSecondary: '#52606d',
           controlHeight: 34,
+          fontSize: 14,
+          fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif',
         },
       }}
     >
       <Layout className="shell">
-        <Layout.Sider width={232} className="sider">
+        <Layout.Sider width={216} className="sider">
           <div className="brand">
             <span className="brand-mark">C</span>
             <span className="brand-copy">
-              <strong>SmartOps 云授权后台</strong>
-              <small>云端授权运营</small>
+              <strong>SmartOps</strong>
+              <small>云授权后台</small>
             </span>
           </div>
           <Menu
@@ -221,7 +229,7 @@ function App() {
             onClick={({ key }) => setActiveSection(key as CloudSection)}
             items={[
               { key: 'overview', icon: <BarChart3 size={17} />, label: '总览' },
-              { key: 'customers', icon: <Building2 size={17} />, label: '客户/伙伴' },
+              { key: 'customers', icon: <Building2 size={17} />, label: '客户伙伴' },
               { key: 'licenses', icon: <FileKey2 size={17} />, label: '许可证' },
               { key: 'installations', icon: <RadioTower size={17} />, label: '安装实例' },
               { key: 'packages', icon: <PackageCheck size={17} />, label: '发布包' },
@@ -239,7 +247,7 @@ function App() {
               <Space className="header-signals" wrap>
                 <Badge status={error ? 'warning' : 'success'} text={error ? '授权服务需检查' : '授权服务在线'} />
                 <Tag color="blue">包签名已启用</Tag>
-                <Tag color="purple">版本数：{versionCount}</Tag>
+                <Tag color="blue">版本数：{versionCount}</Tag>
               </Space>
               <Space>
                 <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={refreshData}>刷新</Button>

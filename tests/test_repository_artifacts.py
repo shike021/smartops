@@ -343,9 +343,9 @@ def test_management_frontends_default_to_chinese_customer_visible_copy() -> None
         "SmartOps 本地中心",
         "SmartOps 云授权后台",
         "总览",
-        "资产与凭据",
-        "事件与分析",
-        "审批与执行",
+        "资产凭据",
+        "事件分析",
+        "审批执行",
         "许可证",
         "安装实例",
         "云端审计",
@@ -362,6 +362,29 @@ def test_management_frontends_default_to_chinese_customer_visible_copy() -> None
         "Authorization service online",
     ):
         assert english_copy not in combined
+
+
+def test_management_frontends_follow_smartops_visual_system() -> None:
+    center_source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    cloud_source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    center_css = (ROOT / "center/frontend/src/styles.css").read_text().lower()
+    cloud_css = (ROOT / "cloud/frontend/src/styles.css").read_text().lower()
+
+    for label_text in ("资产凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "审计日志"):
+        assert label_text in center_source
+
+    for legacy_label in ("资产与凭据", "事件与分析", "审批与执行"):
+        assert legacy_label not in center_source
+
+    assert "width={216}" in center_source
+    assert "width={216}" in cloud_source
+
+    for stylesheet in (center_css, cloud_css):
+        assert "#0f766e" in stylesheet
+        assert "#2563eb" in stylesheet
+        assert "--nav-width: 216px" in stylesheet
+        assert "overflow-x: auto" in stylesheet
+        assert "white-space: nowrap" in stylesheet
 
 
 def test_management_frontends_use_chinese_component_locale_and_titles() -> None:
@@ -435,7 +458,7 @@ def test_center_frontend_supports_feishu_dingtalk_wecom_notification_setup() -> 
     source = (ROOT / "center/frontend/src/main.tsx").read_text()
 
     for copy in (
-        "IM 交互接入",
+        "消息接入",
         "接入能力",
         "群机器人通知",
         "飞书",
@@ -693,7 +716,9 @@ def test_center_ui_visual_baseline_is_product_grade() -> None:
     assert ".shell.ant-layout-has-sider" in styles
     assert "flex: 0 0 auto !important;" in styles
     assert ".sider .ant-menu" in styles
-    assert "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));" in styles
+    assert "overflow-x: auto;" in styles
+    assert "white-space: nowrap;" in styles
+    assert "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));" not in styles
     assert "box-shadow: none" in styles
 
 
@@ -707,7 +732,7 @@ def test_cloud_ui_visual_baseline_is_product_grade() -> None:
         "安装健康",
         "额度风险",
         "发布安全",
-        "云端授权运营",
+        "云授权后台",
     ):
         assert copy in source
 
@@ -738,7 +763,9 @@ def test_cloud_ui_visual_baseline_is_product_grade() -> None:
     assert ".shell.ant-layout-has-sider" in styles
     assert "flex: 0 0 auto !important;" in styles
     assert ".sider .ant-menu" in styles
-    assert "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));" in styles
+    assert "overflow-x: auto;" in styles
+    assert "white-space: nowrap;" in styles
+    assert "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));" not in styles
     assert "box-shadow: none" in styles
     assert ".workbench > .ant-card" in styles
     assert ".ant-table-wrapper" in styles

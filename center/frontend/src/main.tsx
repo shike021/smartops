@@ -37,7 +37,6 @@ import {
   Plus,
   RefreshCcw,
   Server,
-  ShieldCheck,
 } from 'lucide-react';
 import './styles.css';
 
@@ -293,15 +292,15 @@ const auditCategoryText: Record<string, string> = {
 
 const centerSectionText: Record<CenterSection, string> = {
   overview: '总览',
-  assets: '资产与凭据',
+  assets: '资产凭据',
   collection: '采集任务',
-  incidents: '事件与分析',
-  approvals: '审批与执行',
-  reports: '报告',
-  im: 'IM 交互接入',
+  incidents: '事件分析',
+  approvals: '审批执行',
+  reports: '报告中心',
+  im: '消息接入',
   license: '许可证',
-  ai: 'AI 配置',
-  audit: '审计',
+  ai: 'AI 服务',
+  audit: '审计日志',
 };
 
 const loopLabels: Array<[keyof OverviewData['loop_summary'], string]> = [
@@ -417,21 +416,29 @@ function App() {
       theme={{
         token: {
           borderRadius: 6,
-          colorBgLayout: '#f4f7f6',
-          colorBorderSecondary: '#d9e2e1',
-          colorPrimary: '#216869',
-          colorText: '#1f2933',
+          colorBgLayout: '#f5f7f9',
+          colorBorder: '#dce3e8',
+          colorBorderSecondary: '#edf1f4',
+          colorPrimary: '#0f766e',
+          colorLink: '#2563eb',
+          colorSuccess: '#16835b',
+          colorWarning: '#d97706',
+          colorError: '#dc2626',
+          colorText: '#17212b',
+          colorTextSecondary: '#52606d',
           controlHeight: 34,
+          fontSize: 14,
+          fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif',
         },
       }}
     >
       <Layout className="shell">
-        <Layout.Sider width={232} className="sider">
+        <Layout.Sider width={216} className="sider">
           <div className="brand">
             <span className="brand-mark">S</span>
             <span className="brand-copy">
-              <strong>SmartOps 本地中心</strong>
-              <small>本地运维闭环</small>
+              <strong>SmartOps</strong>
+              <small>本地中心</small>
             </span>
           </div>
           <Menu
@@ -440,15 +447,15 @@ function App() {
             onClick={({ key }) => setActiveSection(key as CenterSection)}
             items={[
               { key: 'overview', icon: <Activity size={17} />, label: '总览' },
-              { key: 'assets', icon: <Server size={17} />, label: '资产与凭据' },
+              { key: 'assets', icon: <Server size={17} />, label: '资产凭据' },
               { key: 'collection', icon: <Database size={17} />, label: '采集任务' },
-              { key: 'incidents', icon: <Bell size={17} />, label: '事件与分析' },
-              { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '审批与执行' },
-              { key: 'reports', icon: <ListChecks size={17} />, label: '报告' },
-              { key: 'im', icon: <Bell size={17} />, label: 'IM 交互接入' },
+              { key: 'incidents', icon: <Bell size={17} />, label: '事件分析' },
+              { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '审批执行' },
+              { key: 'reports', icon: <ListChecks size={17} />, label: '报告中心' },
+              { key: 'im', icon: <Bell size={17} />, label: '消息接入' },
               { key: 'license', icon: <KeyRound size={17} />, label: '许可证' },
-              { key: 'ai', icon: <Bot size={17} />, label: 'AI 配置' },
-              { key: 'audit', icon: <FileClock size={17} />, label: '审计' },
+              { key: 'ai', icon: <Bot size={17} />, label: 'AI 服务' },
+              { key: 'audit', icon: <FileClock size={17} />, label: '审计日志' },
             ]}
           />
         </Layout.Sider>
@@ -466,7 +473,6 @@ function App() {
               </Space>
               <Space>
                 <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={refreshData}>刷新</Button>
-                <Button icon={<ShieldCheck size={16} />} onClick={() => setDetail({ title: '中心端界面美化专项', content: renderDesignPolicy() })}>策略</Button>
               </Space>
             </div>
           </Layout.Header>
@@ -646,7 +652,7 @@ function renderCommandHero(ctx: RenderContext) {
         </Typography.Paragraph>
         <Space wrap>
           <Button type="primary" onClick={() => ctx.setActiveSection('incidents')}>处理事件</Button>
-          <Button onClick={() => ctx.setActiveSection('approvals')}>审批与执行</Button>
+          <Button onClick={() => ctx.setActiveSection('approvals')}>审批执行</Button>
           <Button onClick={() => ctx.setActiveSection('collection')}>运行采集</Button>
         </Space>
       </div>
@@ -1438,16 +1444,6 @@ function JsonView({ data }: { data: unknown }) {
   return <pre className="code-block">{JSON.stringify(data, null, 2)}</pre>;
 }
 
-function renderDesignPolicy() {
-  return (
-    <Space direction="vertical" size={12}>
-      <Typography.Paragraph>中心端按客户交付产品标准验收：统一色彩、统一动作入口、明确空状态、危险操作确认、可点击元素必须有反馈。</Typography.Paragraph>
-      <Typography.Paragraph>新增/编辑使用表单弹窗或抽屉，查看使用详情抽屉，表格统一保留操作列，风险和执行状态使用固定状态色。</Typography.Paragraph>
-      <Typography.Paragraph>后续专项会继续优化配色、布局密度、响应式、无障碍和中文文案。</Typography.Paragraph>
-    </Space>
-  );
-}
-
 async function fetchItems<T>(url: string): Promise<T[]> {
   const payload = await apiJson<{ items: T[] }>(url);
   return payload.items;
@@ -1514,7 +1510,7 @@ function renderPlaybookSafetyNote(playbook?: PlaybookOptionRow) {
           <Tag color="blue">风险等级：{playbook.risk_label}</Tag>
           <Tag color={playbook.requires_approval ? 'gold' : 'green'}>{playbook.requires_approval ? '需要审批' : '无需审批'}</Tag>
           <Tag color={playbook.is_read_only ? 'cyan' : 'volcano'}>{playbook.is_read_only ? '只读验证' : '会执行变更'}</Tag>
-          <Tag color="purple">审计分类：{playbookAuditCategory(playbook)}</Tag>
+          <Tag color="blue">审计分类：{playbookAuditCategory(playbook)}</Tag>
         </Space>
       }
     />
@@ -1585,7 +1581,7 @@ function errorMessage(err: unknown) {
 
 function toCustomerError(detail: string) {
   if (detail.includes('AI provider is not configured')) return '托管 AI 服务未启用：请联系 SmartOps 云授权后台开通后再进行事件分析。';
-  if (detail.includes('asset has no SSH credential')) return '资产未绑定 SSH 凭据：请先在“资产与凭据”中绑定可用凭据，再执行测试、采集或 Playbook。';
+  if (detail.includes('asset has no SSH credential')) return '资产未绑定 SSH 凭据：请先在“资产凭据”中绑定可用凭据，再执行测试、采集或 Playbook。';
   if (detail.includes('SSH credential not found')) return 'SSH 凭据不存在：请检查资产绑定的凭据是否已删除或不可用。';
   if (detail.includes('SSH command failed')) return `SSH 执行失败：${detail.replace('SSH command failed:', '').trim() || '请检查主机网络、端口和凭据。'}`;
   if (detail.includes('license does not allow')) return '当前许可证不允许执行该操作：请检查授权状态、功能开关和资产额度。';
