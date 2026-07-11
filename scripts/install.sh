@@ -26,6 +26,31 @@ if [ "${SMARTOPS_CENTER_ENCRYPTION_KEY:-}" = "" ] || [ "$SMARTOPS_CENTER_ENCRYPT
   echo "Generated the persistent SmartOps local encryption key."
 fi
 
+generate_password() {
+  openssl rand -base64 24 | tr '+/' '-_' | tr -d '=\n'
+}
+
+if [ "${SMARTOPS_CENTER_ADMIN_PASSWORD:-}" = "" ] || [ "$SMARTOPS_CENTER_ADMIN_PASSWORD" = "generate-on-install" ]; then
+  SMARTOPS_CENTER_ADMIN_PASSWORD="$(generate_password)"
+  printf '\nSMARTOPS_CENTER_ADMIN_PASSWORD=%s\n' "$SMARTOPS_CENTER_ADMIN_PASSWORD" >> "$ENV_FILE"
+  echo "Generated the SmartOps center administrator password in $ENV_FILE."
+fi
+
+if [ "${SMARTOPS_CENTER_AUDITOR_PASSWORD:-}" = "" ] || [ "$SMARTOPS_CENTER_AUDITOR_PASSWORD" = "generate-on-install" ]; then
+  SMARTOPS_CENTER_AUDITOR_PASSWORD="$(generate_password)"
+  printf '\nSMARTOPS_CENTER_AUDITOR_PASSWORD=%s\n' "$SMARTOPS_CENTER_AUDITOR_PASSWORD" >> "$ENV_FILE"
+  echo "Generated the SmartOps readonly auditor password in $ENV_FILE."
+fi
+
+if [ "${SMARTOPS_CLOUD_ADMIN_PASSWORD:-}" = "" ] || [ "$SMARTOPS_CLOUD_ADMIN_PASSWORD" = "generate-on-install" ]; then
+  SMARTOPS_CLOUD_ADMIN_PASSWORD="$(generate_password)"
+  printf '\nSMARTOPS_CLOUD_ADMIN_PASSWORD=%s\n' "$SMARTOPS_CLOUD_ADMIN_PASSWORD" >> "$ENV_FILE"
+  echo "Generated the SmartOps cloud administrator password in $ENV_FILE."
+fi
+
+chmod 600 "$ENV_FILE"
+export SMARTOPS_CENTER_ADMIN_PASSWORD SMARTOPS_CENTER_AUDITOR_PASSWORD SMARTOPS_CLOUD_ADMIN_PASSWORD
+
 if [ "${SMARTOPS_LICENSE_KEY:-}" = "" ]; then
   echo "Enter license key in $ENV_FILE as SMARTOPS_LICENSE_KEY before production use."
 fi

@@ -26,6 +26,14 @@ Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar
 5. Run `scripts/migrate.sh` after first startup or after an upgrade.
 6. Open the center frontend at `http://localhost:3000` unless ports were changed.
 
+首次安装会在 `deploy/docker-compose/.env` 生成随机初始密码。客户本地中心只提供`系统管理员`和`只读审计员`两个角色；云授权后台只提供一个 SmartOps 内部管理员身份。使用以下命令在部署机本地查看首次登录配置：
+
+```bash
+grep -E '^SMARTOPS_(CENTER_ADMIN|CENTER_AUDITOR|CLOUD_ADMIN)_(USERNAME|PASSWORD)=' deploy/docker-compose/.env
+```
+
+公网使用时必须配置 HTTPS，并设置 `SMARTOPS_SECURE_COOKIES=1`。禁止在生产环境设置 `SMARTOPS_AUTH_DISABLED=1`。
+
 ## First Smoke Test
 
 1. Activate or verify license status in the center API.
@@ -58,14 +66,14 @@ SmartOps v1 的本地中心后台和云授权后台默认使用简体中文，�
 
 1. 打开`总览`，确认`首次使用向导`可见，并查看完成度。
 2. 打开`许可证`或点击向导中的`激活许可证`，确认授权状态为`有效`。
-3. 打开`AI 配置`，确认托管 AI 服务状态；点击`测试连接`，查看云端网关授权通道检查结果。客户浏览器、本地中心页面和安装脚本不展示供应商凭据。
-4. 打开`通知接入`，新增飞书、钉钉或企业微信通道；粘贴群机器人 Webhook 地址，开启签名校验时填写`签名密钥`，保存后点击`发送测试`。
-5. 打开`资产与凭据`，先`新增凭据`，再`新增资产`并绑定凭据。
+3. 打开`AI 服务`，确认托管 AI 服务状态；点击`测试连接`，查看云端网关授权通道检查结果。客户浏览器、本地中心页面和安装脚本不展示供应商凭据。
+4. 打开`消息接入`，新增飞书、钉钉或企业微信通道；粘贴群机器人 Webhook 地址，开启签名校验时填写`签名密钥`，保存后点击`发送测试`。
+5. 打开`资产凭据`，先`新增凭据`，再`新增资产`并绑定凭据。
 6. 在资产列表点击`测试 SSH`，确认返回成功；失败时按中文提示检查网络、端口、用户名和密钥。
 7. 打开`采集任务`，点击`新建采集任务`，选择 Nginx 或 Caddy 模板；保存后点击`运行采集`/`立即运行`。
-8. 打开`事件与分析`，对采集产生的事件点击`AI 分析`，查看摘要、证据和推荐 Playbook。
-9. 在事件列表点击`发起审批`，选择`控制台审批`或已配置的 IM 通道；确认默认 R1 Playbook 为 Nginx/Caddy reload 类动作；提交后进入`审批与执行`。
-10. 在`审批与执行`中点击`批准`完成批准执行，查看执行输出、退出码和`验证结果`。
+8. 打开`事件分析`，对采集产生的事件点击`AI 分析`，查看摘要、证据和推荐 Playbook。
+9. 在事件列表点击`发起审批`，选择`控制台审批`或已配置的 IM 通道；确认默认 R1 Playbook 为 Nginx/Caddy reload 类动作；提交后进入`审批执行`。
+10. 在`审批执行`中点击`批准`完成批准执行，查看执行输出、退出码和`验证结果`。
 11. 回到`总览`，确认`最近闭环记录`展示事件、`AI 摘要`、审批状态、`Playbook`、执行状态和验证状态。
 12. 打开`报告`，点击`生成周报`，确认周报内容为中文并反映资产、事件、采集和执行情况。
 

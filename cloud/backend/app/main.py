@@ -4,11 +4,20 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims, LicenseTokenError, sign_license_token, verify_license_token
 
+from cloud.backend.app.auth.service import (
+    CLOUD_SESSION_COOKIE,
+    LoginRequest,
+    authenticate,
+    cookie_settings,
+    current_user,
+    logout,
+    require_cloud_access,
+)
 from cloud.backend.app.db.session import get_session
 from cloud.backend.app.models import CloudAuditLog, License
 from cloud.backend.app.schemas import CloudAIAnalyzeRequest, InstallationActivate, InstallationHeartbeat, LicenseCreate
@@ -25,12 +34,31 @@ from cloud.backend.app.services.licenses import InstallationRepository, LicenseR
 from cloud.backend.app.state import CLOUD_SIGNING_SECRET
 
 
-app = FastAPI(title="SmartOps Cloud", version="0.1.0")
+app = FastAPI(title="SmartOps Cloud", version="0.1.0", dependencies=[Depends(require_cloud_access)])
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "cloud"}
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, response: Response, session: Session = Depends(get_session)) -> dict[str, str]:
+    user, token = authenticate(payload, session)
+    response.set_cookie(CLOUD_SESSION_COOKIE, token, **cookie_settings())
+    return user.response()
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request, session: Session = Depends(get_session)) -> dict[str, str]:
+    return current_user(request, session).response()
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response, session: Session = Depends(get_session)) -> dict[str, str]:
+    logout(request, session)
+    response.delete_cookie(CLOUD_SESSION_COOKIE, path="/")
+    return {"status": "ok"}
 
 
 @app.post("/api/cloud/licenses", status_code=status.HTTP_201_CREATED)

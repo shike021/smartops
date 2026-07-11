@@ -629,7 +629,7 @@ def test_center_ai_config_page_exposes_status_and_test_action() -> None:
     assert "/api/ai/test" in source
     assert "renderAIConfig" in source
     for copy in (
-        "AI 配置",
+        "AI 服务",
         "配置状态",
         "测试连接",
         "托管 AI",
@@ -842,10 +842,10 @@ def test_deployment_guide_contains_chinese_first_use_smoke_flow() -> None:
     for required in (
         "## 首次使用烟测流程",
         "首次使用向导",
-        "AI 配置",
+        "AI 服务",
         "新增凭据",
         "新增资产",
-        "通知接入",
+        "消息接入",
         "飞书",
         "钉钉",
         "企业微信",

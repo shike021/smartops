@@ -24,11 +24,14 @@ import {
   Typography,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { BarChart3, Boxes, Building2, ClipboardCopy, FileKey2, PackageCheck, Plus, RadioTower, RefreshCcw, ScrollText } from 'lucide-react';
+import type { FormInstance } from 'antd';
+import { BarChart3, Boxes, Building2, ClipboardCopy, FileKey2, LogOut, PackageCheck, Plus, RadioTower, RefreshCcw, ScrollText, ShieldCheck } from 'lucide-react';
 import './styles.css';
 
 type CountMap = Record<string, number>;
 type CloudSection = 'overview' | 'customers' | 'licenses' | 'installations' | 'packages' | 'audit';
+type AuthUser = { username: string; role: 'cloud_admin'; role_label: string };
+type LoginValues = { username: string; password: string };
 
 type CloudOverview = {
   license_count: number;
@@ -120,6 +123,10 @@ const cloudSectionText: Record<CloudSection, string> = {
 };
 
 function App() {
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authWorking, setAuthWorking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [payload, setPayload] = useState<CloudPayload>({ dashboard: emptyCloudOverview, licenses: [], installations: [] });
   const [activeSection, setActiveSection] = useState<CloudSection>('overview');
   const [loading, setLoading] = useState(true);
@@ -130,6 +137,7 @@ function App() {
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
   const [licenseForm] = Form.useForm();
+  const [loginForm] = Form.useForm<LoginValues>();
 
   async function refreshData() {
     setLoading(true);
@@ -149,8 +157,38 @@ function App() {
   }
 
   useEffect(() => {
-    refreshData();
+    apiJson<AuthUser>('/api/auth/me')
+      .then((user) => {
+        setCurrentUser(user);
+        return refreshData();
+      })
+      .catch(() => setCurrentUser(null))
+      .finally(() => setAuthChecking(false));
+    const resetAuth = () => setCurrentUser(null);
+    window.addEventListener('smartops-auth-expired', resetAuth);
+    return () => window.removeEventListener('smartops-auth-expired', resetAuth);
   }, []);
+
+  async function submitLogin(values: LoginValues) {
+    setAuthWorking(true);
+    setAuthError(null);
+    try {
+      const user = await apiJson<AuthUser>('/api/auth/login', postBody(values));
+      setCurrentUser(user);
+      loginForm.resetFields(['password']);
+      await refreshData();
+    } catch (err) {
+      setAuthError(errorMessage(err));
+    } finally {
+      setAuthWorking(false);
+    }
+  }
+
+  async function signOut() {
+    await apiJson('/api/auth/logout', { method: 'POST' });
+    setCurrentUser(null);
+    setPayload({ dashboard: emptyCloudOverview, licenses: [], installations: [] });
+  }
 
   const versionCount = useMemo(() => Object.keys(payload.dashboard.installation_summary.by_version ?? {}).length, [payload.dashboard.installation_summary.by_version]);
   const filteredPayload = useMemo(() => filterPayload(payload, filter), [payload, filter]);
@@ -192,6 +230,9 @@ function App() {
     copyText,
     runAction,
   };
+
+  if (authChecking) return <AuthLoading label="正在验证云授权后台身份" />;
+  if (!currentUser) return <CloudLogin form={loginForm} loading={authWorking} error={authError} onFinish={submitLogin} />;
 
   return (
     <ConfigProvider
@@ -254,8 +295,10 @@ function App() {
                 <Tag color="blue">版本数：{versionCount}</Tag>
               </Space>
               <Space>
+                <Tag icon={<ShieldCheck size={13} />} color="cyan">{currentUser.role_label}</Tag>
                 <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={refreshData}>刷新</Button>
                 <Button icon={<Boxes size={16} />} onClick={() => setDetail({ title: '发布通道', content: renderInstallCommand(copyText) })}>发布通道</Button>
+                <Button icon={<LogOut size={16} />} onClick={signOut}>退出</Button>
               </Space>
             </div>
           </Layout.Header>
@@ -718,6 +761,7 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
     } catch {
       // Keep status-based detail.
     }
+    if (response.status === 401 && url !== '/api/auth/login') window.dispatchEvent(new Event('smartops-auth-expired'));
     throw new Error(detail);
   }
   return (await response.json()) as T;
@@ -823,6 +867,30 @@ function installCommand() {
 
 function errorMessage(err: unknown) {
   return err instanceof Error ? err.message : '操作失败';
+}
+
+function AuthLoading({ label: labelText }: { label: string }) {
+  return <div className="auth-shell"><div className="auth-loading"><span className="brand-mark">C</span><Typography.Text>{labelText}</Typography.Text></div></div>;
+}
+
+function CloudLogin({ form, loading, error, onFinish }: { form: FormInstance<LoginValues>; loading: boolean; error: string | null; onFinish: (values: LoginValues) => void }) {
+  return (
+    <ConfigProvider locale={zhCN} theme={{ algorithm: antdTheme.darkAlgorithm, token: { borderRadius: 6, colorPrimary: '#2dd4bf', colorBgLayout: '#0b1118', colorBgContainer: '#141e27', colorText: '#f1f5f9', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
+      <main className="auth-shell">
+        <section className="auth-panel" aria-label="SmartOps 云授权后台登录">
+          <div className="auth-brand"><span className="brand-mark">C</span><div><strong>SmartOps 云授权后台</strong><small>产品内部统一注册中心</small></div></div>
+          <div className="auth-heading"><Typography.Title level={3}>内部管理员登录</Typography.Title><Typography.Text type="secondary">此后台仅供 SmartOps 产品运营人员使用</Typography.Text></div>
+          {error ? <Alert type="error" showIcon message={error} /> : null}
+          <Form form={form} layout="vertical" requiredMark={false} onFinish={onFinish}>
+            <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}><Input autoComplete="username" placeholder="请输入内部管理员用户名" /></Form.Item>
+            <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}><Input.Password autoComplete="current-password" placeholder="请输入密码" /></Form.Item>
+            <Button type="primary" htmlType="submit" loading={loading} block>登录</Button>
+          </Form>
+          <Typography.Text className="auth-footnote">登录凭据由云端运行环境统一配置</Typography.Text>
+        </section>
+      </main>
+    </ConfigProvider>
+  );
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(<App />);

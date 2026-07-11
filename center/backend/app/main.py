@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import ApprovalTokenError
@@ -16,6 +16,15 @@ from center.backend.app.action.playbook_executor import (
     execute_playbook,
     list_playbook_metadata,
     unavailable_playbook_executor,
+)
+from center.backend.app.auth.service import (
+    CENTER_SESSION_COOKIE,
+    LoginRequest,
+    authenticate,
+    cookie_settings,
+    current_user,
+    logout,
+    require_center_access,
 )
 from center.backend.app.analyzer.provider import (
     AIAnalysisProvider,
@@ -75,7 +84,7 @@ from center.backend.app.worker.collection import (
 )
 
 
-app = FastAPI(title="SmartOps Center", version="0.1.0")
+app = FastAPI(title="SmartOps Center", version="0.1.0", dependencies=[Depends(require_center_access)])
 
 
 def get_playbook_command_executor() -> PlaybookCommandExecutor | None:
@@ -154,6 +163,25 @@ def deliver_im_notification(session: Session, channel_id: str, message: dict[str
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "center"}
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, response: Response, session: Session = Depends(get_session)) -> dict[str, str]:
+    user, token = authenticate(payload, session)
+    response.set_cookie(CENTER_SESSION_COOKIE, token, **cookie_settings())
+    return user.response()
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request, session: Session = Depends(get_session)) -> dict[str, str]:
+    return current_user(request, session).response()
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response, session: Session = Depends(get_session)) -> dict[str, str]:
+    logout(request, session)
+    response.delete_cookie(CENTER_SESSION_COOKIE, path="/")
+    return {"status": "ok"}
 
 
 @app.post("/api/license/activate", response_model=LicenseStatusResponse)

@@ -9,3 +9,4 @@ def smartops_test_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
         "SMARTOPS_CENTER_ENCRYPTION_KEY",
         "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
     )
+    monkeypatch.setenv("SMARTOPS_AUTH_DISABLED", "1")

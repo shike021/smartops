@@ -23,6 +23,7 @@ import {
   Typography,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import type { FormInstance } from 'antd';
 import {
   Activity,
   Bell,
@@ -37,12 +38,16 @@ import {
   Plus,
   RefreshCcw,
   Server,
+  LogOut,
+  ShieldCheck,
 } from 'lucide-react';
 import './styles.css';
 
 type CountMap = Record<string, number>;
 type CenterSection = 'overview' | 'assets' | 'collection' | 'incidents' | 'approvals' | 'reports' | 'im' | 'license' | 'ai' | 'audit';
 type ModalKey = 'asset' | 'credential' | 'collection' | 'approval' | 'im' | 'license' | null;
+type AuthUser = { username: string; role: 'system_admin' | 'readonly_auditor'; role_label: string };
+type LoginValues = { username: string; password: string };
 
 type RecentItem = {
   type: string;
@@ -314,6 +319,10 @@ const loopLabels: Array<[keyof OverviewData['loop_summary'], string]> = [
 ];
 
 function App() {
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authWorking, setAuthWorking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [payload, setPayload] = useState<CenterPayload>(emptyPayload);
   const [activeSection, setActiveSection] = useState<CenterSection>('overview');
   const [loading, setLoading] = useState(true);
@@ -329,6 +338,7 @@ function App() {
   const [approvalForm] = Form.useForm();
   const [imForm] = Form.useForm();
   const [licenseForm] = Form.useForm();
+  const [loginForm] = Form.useForm<LoginValues>();
 
   async function refreshData() {
     setLoading(true);
@@ -370,8 +380,38 @@ function App() {
   }
 
   useEffect(() => {
-    refreshData();
+    apiJson<AuthUser>('/api/auth/me')
+      .then((user) => {
+        setCurrentUser(user);
+        return refreshData();
+      })
+      .catch(() => setCurrentUser(null))
+      .finally(() => setAuthChecking(false));
+    const resetAuth = () => setCurrentUser(null);
+    window.addEventListener('smartops-auth-expired', resetAuth);
+    return () => window.removeEventListener('smartops-auth-expired', resetAuth);
   }, []);
+
+  async function submitLogin(values: LoginValues) {
+    setAuthWorking(true);
+    setAuthError(null);
+    try {
+      const user = await apiJson<AuthUser>('/api/auth/login', postBody(values));
+      setCurrentUser(user);
+      loginForm.resetFields(['password']);
+      await refreshData();
+    } catch (err) {
+      setAuthError(errorMessage(err));
+    } finally {
+      setAuthWorking(false);
+    }
+  }
+
+  async function signOut() {
+    await apiJson('/api/auth/logout', { method: 'POST' });
+    setCurrentUser(null);
+    setPayload(emptyPayload);
+  }
 
   const overview = payload.overview;
   const pendingItems = useMemo(() => buildPendingItems(overview), [overview]);
@@ -408,6 +448,11 @@ function App() {
       asset_id: incident.asset_ids[0],
     });
     setModal('approval');
+  }
+
+  if (authChecking) return <AuthLoading label="正在验证本地中心身份" />;
+  if (!currentUser) {
+    return <CenterLogin form={loginForm} loading={authWorking} error={authError} onFinish={submitLogin} />;
   }
 
   return (
@@ -472,11 +517,14 @@ function App() {
                 <Tag color="green">数据策略：受控原始数据</Tag>
               </Space>
               <Space>
+                <Tag icon={<ShieldCheck size={13} />} color={currentUser.role === 'system_admin' ? 'green' : 'gold'}>{currentUser.role_label}</Tag>
                 <Button icon={<RefreshCcw size={16} />} loading={loading} onClick={refreshData}>刷新</Button>
+                <Button icon={<LogOut size={16} />} onClick={signOut}>退出</Button>
               </Space>
             </div>
           </Layout.Header>
           <Layout.Content className="content">
+            {currentUser.role === 'readonly_auditor' ? <Alert className="top-alert" type="info" showIcon message="当前为只读审计模式" description="可以查看全部运维数据和审计记录，但不能新增、审批、执行或修改配置。" /> : null}
             {error ? <Alert className="top-alert" type="warning" showIcon closable message="操作提示" description={error} onClose={() => setError(null)} /> : null}
             {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
             {renderCenterSection({
@@ -1459,6 +1507,7 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
     } catch {
       // Keep status-based detail.
     }
+    if (response.status === 401 && url !== '/api/auth/login') window.dispatchEvent(new Event('smartops-auth-expired'));
     throw new Error(toCustomerError(detail));
   }
   return (await response.json()) as T;
@@ -1577,6 +1626,30 @@ function statusColor(value?: string) {
 
 function errorMessage(err: unknown) {
   return err instanceof Error ? err.message : '操作失败';
+}
+
+function AuthLoading({ label: labelText }: { label: string }) {
+  return <div className="auth-shell"><div className="auth-loading"><span className="brand-mark">S</span><Typography.Text>{labelText}</Typography.Text></div></div>;
+}
+
+function CenterLogin({ form, loading, error, onFinish }: { form: FormInstance<LoginValues>; loading: boolean; error: string | null; onFinish: (values: LoginValues) => void }) {
+  return (
+    <ConfigProvider locale={zhCN} theme={{ token: { borderRadius: 6, colorPrimary: '#0f766e', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
+      <main className="auth-shell">
+        <section className="auth-panel" aria-label="SmartOps 本地中心登录">
+          <div className="auth-brand"><span className="brand-mark">S</span><div><strong>SmartOps 本地中心</strong><small>客户运维管理平台</small></div></div>
+          <div className="auth-heading"><Typography.Title level={3}>登录本地中心</Typography.Title><Typography.Text type="secondary">使用管理员或只读审计员账号继续</Typography.Text></div>
+          {error ? <Alert type="error" showIcon message={error} /> : null}
+          <Form form={form} layout="vertical" requiredMark={false} onFinish={onFinish}>
+            <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}><Input autoComplete="username" placeholder="请输入用户名" /></Form.Item>
+            <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}><Input.Password autoComplete="current-password" placeholder="请输入密码" /></Form.Item>
+            <Button type="primary" htmlType="submit" loading={loading} block>登录</Button>
+          </Form>
+          <Typography.Text className="auth-footnote">账号由部署管理员在本机运行环境中配置</Typography.Text>
+        </section>
+      </main>
+    </ConfigProvider>
+  );
 }
 
 function toCustomerError(detail: string) {

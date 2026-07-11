@@ -41,6 +41,12 @@ def initialize_database(engine: Engine) -> None:
 
 def _apply_lightweight_migrations(engine: Engine) -> None:
     inspector = inspect(engine)
+    if "users" in inspector.get_table_names():
+        user_columns = {column["name"] for column in inspector.get_columns("users")}
+        if "role" not in user_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'system_admin'"))
+
     if "assets" not in inspector.get_table_names():
         return
     asset_columns = {column["name"] for column in inspector.get_columns("assets")}

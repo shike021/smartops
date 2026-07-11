@@ -31,6 +31,67 @@ body {
   font-size: 14px;
 }
 
+.auth-shell {
+  min-height: 100%;
+  padding: 24px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  background: #080d12;
+}
+
+.auth-panel {
+  width: min(400px, 100%);
+  padding: 28px;
+  box-sizing: border-box;
+  background: var(--cloud-surface);
+  border: 1px solid var(--cloud-border);
+  border-top: 3px solid var(--cloud-primary);
+  border-radius: 6px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+
+.auth-brand,
+.auth-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.auth-brand > div {
+  display: grid;
+  gap: 2px;
+}
+
+.auth-brand strong {
+  color: var(--cloud-ink);
+  font-size: 15px;
+}
+
+.auth-brand small,
+.auth-footnote {
+  color: var(--cloud-muted);
+  font-size: 12px;
+}
+
+.auth-heading {
+  margin: 30px 0 22px;
+}
+
+.auth-heading .ant-typography {
+  margin: 0 0 4px;
+}
+
+.auth-panel .ant-alert {
+  margin-bottom: 18px;
+}
+
+.auth-footnote {
+  display: block;
+  margin-top: 18px;
+  text-align: center;
+}
+
 .shell {
   min-height: 100%;
 }
@@ -627,6 +688,14 @@ body {
 }
 
 @media (max-width: 720px) {
+  .auth-shell {
+    padding: 16px;
+  }
+
+  .auth-panel {
+    padding: 22px;
+  }
+
   .content {
     padding: 14px;
   }
