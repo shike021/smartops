@@ -379,12 +379,37 @@ def test_management_frontends_follow_smartops_visual_system() -> None:
     assert "width={216}" in center_source
     assert "width={216}" in cloud_source
 
+    assert "#0f766e" in center_css
+    assert "#2563eb" in center_css
+    assert "#2dd4bf" in cloud_css
+    assert "#60a5fa" in cloud_css
+
     for stylesheet in (center_css, cloud_css):
-        assert "#0f766e" in stylesheet
-        assert "#2563eb" in stylesheet
         assert "--nav-width: 216px" in stylesheet
         assert "overflow-x: auto" in stylesheet
         assert "white-space: nowrap" in stylesheet
+
+
+def test_center_mobile_tables_do_not_expand_the_page_width() -> None:
+    styles = (ROOT / "center/frontend/src/styles.css").read_text()
+
+    assert ".shell > .ant-layout,\n.header,\n.content,\n.ops-hero,\n.summary-grid,\n.workbench,\n.single-panel" in styles
+    assert ".workbench > .ant-card,\n.single-panel > .ant-card {\n  width: 100%;\n}" in styles
+    assert ".workbench .ant-card-body,\n.single-panel .ant-card-body {\n  min-width: 0;\n  overflow: hidden;\n}" in styles
+    assert ".ant-table-wrapper {\n  max-width: 100%;\n  overflow-x: auto;" in styles
+
+
+def test_cloud_frontend_uses_distinct_dark_operations_theme() -> None:
+    source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    styles = (ROOT / "cloud/frontend/src/styles.css").read_text().lower()
+
+    assert "theme as antdTheme" in source
+    assert "algorithm: antdTheme.darkAlgorithm" in source
+    assert "colorBgContainer: '#141e27'" in source
+    assert "--cloud-bg: #0b1118" in styles
+    assert "--cloud-nav-bg: #0e1720" in styles
+    assert "--cloud-surface: #141e27" in styles
+    assert "--cloud-ink: #f1f5f9" in styles
 
 
 def test_management_frontends_use_chinese_component_locale_and_titles() -> None:

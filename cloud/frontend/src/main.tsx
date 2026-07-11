@@ -20,6 +20,7 @@ import {
   Statistic,
   Table,
   Tag,
+  theme as antdTheme,
   Typography,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -196,18 +197,21 @@ function App() {
     <ConfigProvider
       locale={zhCN}
       theme={{
+        algorithm: antdTheme.darkAlgorithm,
         token: {
           borderRadius: 6,
-          colorBgLayout: '#f5f7f9',
-          colorBorder: '#dce3e8',
-          colorBorderSecondary: '#edf1f4',
-          colorPrimary: '#0f766e',
-          colorLink: '#2563eb',
-          colorSuccess: '#16835b',
-          colorWarning: '#d97706',
-          colorError: '#dc2626',
-          colorText: '#17212b',
-          colorTextSecondary: '#52606d',
+          colorBgLayout: '#0b1118',
+          colorBgContainer: '#141e27',
+          colorBgElevated: '#18242e',
+          colorBorder: '#2b3945',
+          colorBorderSecondary: '#22303b',
+          colorPrimary: '#2dd4bf',
+          colorLink: '#60a5fa',
+          colorSuccess: '#34d399',
+          colorWarning: '#fbbf24',
+          colorError: '#fb7185',
+          colorText: '#f1f5f9',
+          colorTextSecondary: '#a9b5c1',
           controlHeight: 34,
           fontSize: 14,
           fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif',

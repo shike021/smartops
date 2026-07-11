@@ -1,20 +1,20 @@
 :root {
   --nav-width: 216px;
-  --cloud-primary: #0f766e;
-  --cloud-primary-hover: #0d6b64;
-  --cloud-primary-soft: #eaf7f5;
-  --cloud-accent: #2563eb;
-  --cloud-success: #16835b;
-  --cloud-warning: #d97706;
-  --cloud-danger: #dc2626;
-  --cloud-surface: #ffffff;
-  --cloud-bg: #f5f7f9;
-  --cloud-nav-bg: #f8fafb;
-  --cloud-ink: #17212b;
-  --cloud-muted: #52606d;
-  --cloud-subtle: #7b8794;
-  --cloud-border: #dce3e8;
-  --cloud-divider: #edf1f4;
+  --cloud-primary: #2dd4bf;
+  --cloud-primary-hover: #5eead4;
+  --cloud-primary-soft: rgba(45, 212, 191, 0.12);
+  --cloud-accent: #60a5fa;
+  --cloud-success: #34d399;
+  --cloud-warning: #fbbf24;
+  --cloud-danger: #fb7185;
+  --cloud-surface: #141e27;
+  --cloud-bg: #0b1118;
+  --cloud-nav-bg: #0e1720;
+  --cloud-ink: #f1f5f9;
+  --cloud-muted: #a9b5c1;
+  --cloud-subtle: #8090a0;
+  --cloud-border: #2b3945;
+  --cloud-divider: #22303b;
 }
 
 html,
@@ -245,24 +245,24 @@ body {
 }
 
 .hero-status-row.is-attention {
-  background: #fff7e8;
+  background: rgba(251, 191, 36, 0.1);
 }
 
 .hero-status-row.is-calm {
-  background: #ecf8f2;
+  background: rgba(52, 211, 153, 0.09);
 }
 
 .metric-card {
   min-height: 108px;
   border: 1px solid var(--cloud-border);
-  border-top: 2px solid #b7c2ca;
+  border-top: 2px solid #40515e;
   border-radius: 6px;
   background: var(--cloud-surface);
   padding: 13px 14px;
   display: grid;
   gap: 8px;
   align-content: space-between;
-  box-shadow: 0 1px 2px rgba(23, 33, 43, 0.03);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 
 .metric-card.is-clickable {
@@ -270,8 +270,8 @@ body {
 }
 
 .metric-card.is-clickable:hover {
-  border-color: #9fb0ba;
-  background: #fbfcfd;
+  border-color: #536675;
+  background: #18242e;
   transform: translateY(-1px);
 }
 
@@ -319,7 +319,7 @@ body {
 
 .tone-warning {
   border-top-color: var(--cloud-warning);
-  background: #fffaf1;
+  background: rgba(251, 191, 36, 0.08);
 }
 
 .tone-warning .metric-value {
@@ -328,7 +328,7 @@ body {
 
 .tone-danger {
   border-top-color: var(--cloud-danger);
-  background: #fff6f6;
+  background: rgba(251, 113, 133, 0.08);
 }
 
 .tone-danger .metric-value {
@@ -345,7 +345,7 @@ body {
 
 .as-button:hover {
   border-color: var(--cloud-primary);
-  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.08);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.12);
 }
 
 .as-button:focus-visible,
@@ -407,7 +407,7 @@ body {
   min-height: 64px;
   border: 1px solid var(--cloud-border);
   border-radius: 6px;
-  background: #f8fafb;
+  background: #111b24;
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -435,7 +435,7 @@ body {
   overflow: auto;
   border: 1px solid var(--cloud-border);
   border-radius: 6px;
-  background: #f7f9fc;
+  background: #0b1118;
   padding: 12px;
   color: var(--cloud-ink);
   font-size: 12px;
@@ -473,7 +473,7 @@ body {
 
 .sider .ant-menu-item:hover {
   color: var(--cloud-primary) !important;
-  background: #f0f5f4 !important;
+  background: #192832 !important;
 }
 
 .sider .ant-menu-item-selected {
@@ -488,9 +488,10 @@ body {
 }
 
 .ant-card {
+  background: var(--cloud-surface);
   border-color: var(--cloud-border);
   border-radius: 6px;
-  box-shadow: 0 1px 2px rgba(23, 33, 43, 0.03);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 
 .ant-card .ant-card-head {
@@ -512,7 +513,7 @@ body {
 .ant-table-wrapper .ant-table-thead > tr > th {
   height: 42px;
   padding: 10px 12px;
-  background: #f7f9fa;
+  background: #101922;
   border-bottom-color: var(--cloud-border);
   color: var(--cloud-muted);
   font-size: 12px;
@@ -527,7 +528,7 @@ body {
 }
 
 .ant-table-wrapper .ant-table-tbody > tr:hover > td {
-  background: #f6fbfa !important;
+  background: #192832 !important;
 }
 
 .ant-tag {

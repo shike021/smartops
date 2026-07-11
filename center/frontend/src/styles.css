@@ -125,6 +125,37 @@ body {
   padding: 20px 24px 28px;
 }
 
+.shell > .ant-layout,
+.header,
+.content,
+.ops-hero,
+.summary-grid,
+.workbench,
+.single-panel,
+.first-use,
+.first-use-main,
+.first-use-steps,
+.im-guide-grid,
+.action-output,
+.workbench > .ant-card,
+.single-panel > .ant-card,
+.ant-card,
+.ant-card-body,
+.ant-table-wrapper {
+  min-width: 0;
+}
+
+.workbench > .ant-card,
+.single-panel > .ant-card {
+  width: 100%;
+}
+
+.workbench .ant-card-body,
+.single-panel .ant-card-body {
+  min-width: 0;
+  overflow: hidden;
+}
+
 .top-alert {
   margin-bottom: 14px;
 }
