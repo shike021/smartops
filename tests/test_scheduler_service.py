@@ -341,6 +341,86 @@ def test_one_publish_failure_does_not_block_other_due_jobs() -> None:
         }
 
 
+def test_scheduler_recovers_stale_running_collection_run_with_new_lease() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_collection_job(session, job_id="job_stale_running", schedule="manual", next_run_at=None)
+        session.add(
+            CollectionRun(
+                run_id="run_stale_running",
+                job_id="job_stale_running",
+                status="running",
+                trigger_source="manual",
+                started_at=now - timedelta(minutes=10),
+                heartbeat_at=now - timedelta(seconds=301),
+                lease_token="old-lease",
+                last_enqueued_at=now - timedelta(minutes=10),
+            )
+        )
+        session.commit()
+
+        dispatched = collection_scheduler.dispatch_due_collection_jobs(
+            session,
+            now,
+            enqueue,
+            running_lease_seconds=300,
+        )
+
+        assert dispatched == ["run_stale_running"]
+        assert enqueue.calls == ["run_stale_running"]
+        run = session.get(CollectionRun, "run_stale_running")
+        assert run.status == "queued"
+        assert run.started_at is None
+        assert run.heartbeat_at is None
+        assert run.lease_token is None
+        assert run.last_enqueued_at == now.replace(tzinfo=None)
+        audit = session.scalar(
+            select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_running_lease_recovered")
+        )
+        assert audit is not None
+        assert audit.payload == {"job_id": "job_stale_running", "run_id": "run_stale_running"}
+
+
+def test_scheduler_does_not_recover_fresh_running_collection_run() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_collection_job(session, job_id="job_fresh_running", schedule="manual", next_run_at=None)
+        session.add(
+            CollectionRun(
+                run_id="run_fresh_running",
+                job_id="job_fresh_running",
+                status="running",
+                trigger_source="manual",
+                started_at=now - timedelta(minutes=10),
+                heartbeat_at=now - timedelta(seconds=299),
+                lease_token="current-lease",
+                last_enqueued_at=now - timedelta(minutes=10),
+            )
+        )
+        session.commit()
+
+        dispatched = collection_scheduler.dispatch_due_collection_jobs(
+            session,
+            now,
+            enqueue,
+            running_lease_seconds=300,
+        )
+
+        assert dispatched == []
+        assert enqueue.calls == []
+        run = session.get(CollectionRun, "run_fresh_running")
+        assert run.status == "running"
+        assert run.lease_token == "current-lease"
+
+
 def test_scheduler_outbox_recovers_pending_retryable_and_stale_queued_without_collection_run() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)

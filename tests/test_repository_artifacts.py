@@ -242,6 +242,7 @@ def test_compose_runs_center_scheduler_for_automatic_cloud_heartbeat() -> None:
     assert scheduler["command"] == ["python", "-m", "center.backend.app.scheduler.service"]
     assert scheduler["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in scheduler["environment"]
+    assert "SMARTOPS_COLLECTION_RUNNING_LEASE_SECONDS" in scheduler["environment"]
     assert "postgres" in scheduler["depends_on"]
 
 
@@ -291,6 +292,8 @@ def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() 
     assert "run.status === 'queued' || run.status === 'running'" in source
     assert "collectionRunUserMessage(run)" in source
     assert '<Descriptions.Item label="失败详情">{run.error_summary' not in source
+    assert 'name="ssh_port"' in source
+    assert 'label="SSH 端口"' in source
 
 
 def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs() -> None:

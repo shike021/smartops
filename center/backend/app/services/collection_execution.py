@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -46,6 +48,7 @@ def execute_claimed_collection_run(
     run: CollectionRun,
     raw_log_store: FileRawLogStore,
     executor: SSHCommandExecutor,
+    heartbeat: Callable[[], bool] | None = None,
 ) -> list[CollectionResult]:
     job = session.get(CollectionJob, run.job_id)
     if job is None:
@@ -55,6 +58,8 @@ def execute_claimed_collection_run(
     collector = StaticTemplateCollector(raw_log_store=raw_log_store, executor=executor)
     results: list[CollectionResult] = []
     for asset_id in job.asset_ids or []:
+        if heartbeat is not None and not heartbeat():
+            raise CollectionExecutionError(f"collection run lease lost: {run.run_id}")
         asset = session.get(Asset, asset_id)
         if asset is None:
             results.append(

@@ -35,6 +35,7 @@ class LicenseStatusResponse(BaseModel):
 class AssetCreate(BaseModel):
     hostname: str
     ip: str
+    ssh_port: int = Field(default=22, ge=1, le=65535)
     asset_type: Literal["host_linux", "nginx", "caddy"]
     os_type: str = "linux"
     vendor: str | None = None

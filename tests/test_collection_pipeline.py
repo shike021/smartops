@@ -468,10 +468,15 @@ def test_execute_collection_job_uses_database_assets_and_persists_mock_ssh_resul
 
 def test_collection_run_worker_claims_once_and_uses_one_run_for_multiple_assets(tmp_path) -> None:
     executed: list[tuple[str, str]] = []
+    heartbeats: list[tuple[str, str]] = []
 
     def fake_executor(asset_id: str, command: str, timeout: int) -> CommandOutput:
         executed.append((asset_id, command))
         return CommandOutput(stdout=f"ok {asset_id}\n", stderr="", exit_code=0)
+
+    def heartbeat(run_id: str, lease_token: str) -> bool:
+        heartbeats.append((run_id, lease_token))
+        return True
 
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -497,6 +502,7 @@ def test_collection_run_worker_claims_once_and_uses_one_run_for_multiple_assets(
             run_id="run_worker_once",
             raw_log_store=FileRawLogStore(root=tmp_path),
             executor=fake_executor,
+            heartbeat=heartbeat,
         )
         duplicate = collection_worker.run_collection_job_worker(
             session=session,
@@ -509,12 +515,16 @@ def test_collection_run_worker_claims_once_and_uses_one_run_for_multiple_assets(
         assert {item["run_id"] for item in first["runs"]} == {"run_worker_once"}
         assert duplicate == {"run_id": "run_worker_once", "status": "ignored"}
         assert len(executed) == 2 * len(NGINX_BASIC_COLLECT["commands"])
+        assert len(heartbeats) == 2
+        assert {run_id for run_id, _lease_token in heartbeats} == {"run_worker_once"}
+        assert len({lease_token for _run_id, lease_token in heartbeats}) == 1
 
         stored_run = session.get(CollectionRunModel, "run_worker_once")
         assert stored_run is not None
         assert stored_run.status == "success"
         assert (stored_run.total_assets, stored_run.success_assets, stored_run.failed_assets) == (2, 2, 0)
         assert stored_run.error_summary is None
+        assert stored_run.lease_token is None
 
         stored_events = list(session.scalars(select(LogEventModel).order_by(LogEventModel.asset_id, LogEventModel.source_type)))
         assert {event.asset_id for event in stored_events} == {"asset_worker_1", "asset_worker_2"}
@@ -741,7 +751,7 @@ def test_collection_run_worker_rolls_back_failed_transaction_before_marking_run_
         )
         session.commit()
 
-        def fail_with_broken_transaction(session, run, raw_log_store, executor):
+        def fail_with_broken_transaction(session, run, raw_log_store, executor, heartbeat=None):
             session.expunge(run)
             session.add(
                 CollectionRunModel(
@@ -791,8 +801,8 @@ def test_production_collection_message_factory_passes_real_database_ssh_executor
     initialize_database(engine)
     observed: list[object] = []
 
-    def recording_worker(*, session, run_id, raw_log_store, executor):
-        observed.extend([session, run_id, raw_log_store, executor])
+    def recording_worker(*, session, run_id, raw_log_store, executor, heartbeat):
+        observed.extend([session, run_id, raw_log_store, executor, heartbeat])
         return {"run_id": run_id, "status": "ignored"}
 
     monkeypatch.setattr(collection_worker, "SessionLocal", session_factory)
@@ -806,6 +816,7 @@ def test_production_collection_message_factory_passes_real_database_ssh_executor
     assert observed[1] == "run_factory_real"
     assert isinstance(observed[2], FileRawLogStore)
     assert isinstance(observed[3], DatabaseSSHCommandExecutor)
+    assert observed[4] is collection_worker._heartbeat_collection_run
     assert observed[3].session is observed[0]
     assert isinstance(observed[3].runner, AsyncSSHRemoteRunner)
 

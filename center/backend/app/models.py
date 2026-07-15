@@ -48,6 +48,7 @@ class Asset(Base):
     asset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     hostname: Mapped[str] = mapped_column(String(255), nullable=False)
     ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    ssh_port: Mapped[int] = mapped_column(Integer, default=22, nullable=False)
     asset_type: Mapped[str] = mapped_column(String(64), nullable=False)
     os_type: Mapped[str] = mapped_column(String(64), default="linux")
     credential_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("credentials.credential_id"))
@@ -102,6 +103,8 @@ class CollectionRun(Base):
     failed_assets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error_summary: Mapped[str | None] = mapped_column(Text)
     last_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[str | None] = mapped_column(String(64))
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
 

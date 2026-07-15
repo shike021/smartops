@@ -87,7 +87,7 @@ def resolve_ssh_connection_config(session: Session, asset_id: str) -> SSHConnect
     return SSHConnectionConfig(
         asset_id=asset.asset_id,
         host=asset.ip,
-        port=22,
+        port=asset.ssh_port,
         username=credential.username,
         auth_type=credential.auth_type,
         secret=secret,

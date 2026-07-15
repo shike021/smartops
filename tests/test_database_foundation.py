@@ -70,10 +70,12 @@ def test_new_center_timestamp_columns_compile_with_timezone_on_postgresql() -> N
     assert "next_run_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
     assert "last_run_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
     assert "last_enqueued_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
-    assert postgres_ddl.count("TIMESTAMP WITH TIME ZONE") >= 8
+    assert "heartbeat_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
+    assert postgres_ddl.count("TIMESTAMP WITH TIME ZONE") >= 9
     assert "next_run_at DATETIME" in sqlite_ddl
     assert "last_run_at DATETIME" in sqlite_ddl
     assert "last_enqueued_at DATETIME" in sqlite_ddl
+    assert "heartbeat_at DATETIME" in sqlite_ddl
 
 
 def test_lightweight_migration_timestamp_type_contract_is_dialect_specific() -> None:
@@ -107,7 +109,7 @@ def test_collection_run_active_unique_index_migration_is_idempotent() -> None:
     assert indexes["uq_collection_runs_one_active_per_job"]["unique"] == 1
 
 
-def test_collection_run_last_enqueued_at_migration_is_idempotent() -> None:
+def test_collection_run_lease_columns_migration_is_idempotent() -> None:
     engine, _ = create_center_session_factory()
     with engine.begin() as connection:
         connection.execute(
@@ -128,6 +130,9 @@ def test_collection_run_last_enqueued_at_migration_is_idempotent() -> None:
     columns = {column["name"]: column for column in inspect(engine).get_columns("collection_runs")}
     assert "last_enqueued_at" in columns
     assert str(columns["last_enqueued_at"]["type"]).upper() == "DATETIME"
+    assert "heartbeat_at" in columns
+    assert str(columns["heartbeat_at"]["type"]).upper() == "DATETIME"
+    assert "lease_token" in columns
 
 
 def test_collection_run_active_unique_index_migration_reports_existing_conflicts_without_deleting() -> None:
@@ -285,7 +290,50 @@ def test_collection_run_repository_claims_each_queued_run_once() -> None:
         assert claimed_run is not None
         assert claimed_run.status == "running"
         assert claimed_run.started_at is not None
+        assert claimed_run.heartbeat_at is not None
+        assert claimed_run.lease_token is not None
         assert repository.claim(queued_run.run_id) is None
+
+
+def test_collection_run_repository_rejects_stale_lease_heartbeat_and_finish() -> None:
+    engine, session_factory = create_center_session_factory()
+    initialize_center_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            CollectionJob(
+                job_id="job_lease",
+                name="lease collect",
+                asset_ids=[],
+                template_id="linux_basic_collect",
+            )
+        )
+        session.commit()
+
+        repository = CollectionRunRepository(session)
+        queued_run = repository.create_queued("job_lease", "manual")
+        claimed_run = repository.claim(queued_run.run_id)
+
+        assert claimed_run is not None
+        assert claimed_run.lease_token is not None
+        assert repository.heartbeat(claimed_run.run_id, "stale-token") is False
+        assert repository.finish(
+            claimed_run.run_id,
+            "success",
+            total_assets=0,
+            success_assets=0,
+            failed_assets=0,
+            lease_token="stale-token",
+        ) is None
+        assert repository.heartbeat(claimed_run.run_id, claimed_run.lease_token) is True
+        assert repository.finish(
+            claimed_run.run_id,
+            "success",
+            total_assets=0,
+            success_assets=0,
+            failed_assets=0,
+            lease_token=claimed_run.lease_token,
+        ) is not None
 
 
 def test_collection_run_repository_finish_rejects_invalid_terminal_status() -> None:

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import CollectionJob, CollectionRun, SystemAuditLog
@@ -21,8 +21,10 @@ def dispatch_due_collection_jobs(
     enqueue: Callable[[str], None],
     *,
     recovery_after_seconds: int = 120,
+    running_lease_seconds: int = 300,
 ) -> list[str]:
     now_utc = _as_utc(now)
+    _recover_stale_running_runs(session, now_utc, running_lease_seconds)
     recovery_cutoff = now_utc - timedelta(seconds=max(60, recovery_after_seconds))
     pending_publications = [
         (run.run_id, run.job_id, run.trigger_source)
@@ -85,6 +87,41 @@ def dispatch_due_collection_jobs(
 
     session.commit()
     return dispatched_run_ids
+
+
+def _recover_stale_running_runs(session: Session, now: datetime, lease_seconds: int) -> None:
+    cutoff = now - timedelta(seconds=max(60, lease_seconds))
+    stale_predicate = (
+        (CollectionRun.heartbeat_at.is_not(None) & (CollectionRun.heartbeat_at <= cutoff))
+        | (
+            CollectionRun.heartbeat_at.is_(None)
+            & CollectionRun.started_at.is_not(None)
+            & (CollectionRun.started_at <= cutoff)
+        )
+    )
+    recovered = list(
+        session.execute(
+            update(CollectionRun)
+            .where(CollectionRun.status == "running", stale_predicate)
+            .values(
+                status="queued",
+                started_at=None,
+                heartbeat_at=None,
+                lease_token=None,
+                last_enqueued_at=None,
+                error_summary=None,
+            )
+            .returning(CollectionRun.run_id, CollectionRun.job_id)
+        )
+    )
+    for run_id, job_id in recovered:
+        session.add(
+            SystemAuditLog(
+                event_type="collection_running_lease_recovered",
+                payload={"job_id": job_id, "run_id": run_id},
+            )
+        )
+    session.commit()
 
 
 def _due_jobs_statement(

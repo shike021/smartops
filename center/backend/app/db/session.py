@@ -63,6 +63,9 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
     if "credential_id" not in asset_columns:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE assets ADD COLUMN credential_id VARCHAR(64)"))
+    if "ssh_port" not in asset_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE assets ADD COLUMN ssh_port INTEGER NOT NULL DEFAULT 22"))
 
     if "approval_requests" not in inspector.get_table_names():
         return
@@ -133,6 +136,17 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
                         f"{_timestamp_column_type(engine.dialect.name)}"
                     )
                 )
+        if "heartbeat_at" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE collection_runs ADD COLUMN heartbeat_at "
+                        f"{_timestamp_column_type(engine.dialect.name)}"
+                    )
+                )
+        if "lease_token" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_runs ADD COLUMN lease_token VARCHAR(64)"))
 
 
 def _timestamp_column_type(dialect_name: str) -> str:

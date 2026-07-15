@@ -146,10 +146,16 @@ class CollectionRunRepository:
 
     def claim(self, run_id: str) -> CollectionRun | None:
         started_at = datetime.now(timezone.utc)
+        lease_token = uuid4().hex
         result = self.session.execute(
             update(CollectionRun)
             .where(CollectionRun.run_id == run_id, CollectionRun.status == "queued")
-            .values(status="running", started_at=started_at)
+            .values(
+                status="running",
+                started_at=started_at,
+                heartbeat_at=started_at,
+                lease_token=lease_token,
+            )
             .returning(CollectionRun.run_id)
         )
         claimed_run_id = result.scalar_one_or_none()
@@ -158,6 +164,25 @@ class CollectionRunRepository:
             return None
         self.session.commit()
         return self.session.get(CollectionRun, claimed_run_id)
+
+    def heartbeat(self, run_id: str, lease_token: str) -> bool:
+        heartbeat_at = datetime.now(timezone.utc)
+        result = self.session.execute(
+            update(CollectionRun)
+            .where(
+                CollectionRun.run_id == run_id,
+                CollectionRun.status == "running",
+                CollectionRun.lease_token == lease_token,
+            )
+            .values(heartbeat_at=heartbeat_at)
+            .returning(CollectionRun.run_id)
+        )
+        heartbeat_run_id = result.scalar_one_or_none()
+        if heartbeat_run_id is None:
+            self.session.rollback()
+            return False
+        self.session.commit()
+        return True
 
     def mark_enqueued(self, run_id: str, enqueued_at: datetime) -> bool:
         result = self.session.execute(
@@ -178,13 +203,19 @@ class CollectionRunRepository:
         success_assets: int,
         failed_assets: int,
         error_summary: str | None = None,
+        lease_token: str | None = None,
     ) -> CollectionRun | None:
         if status not in TERMINAL_COLLECTION_RUN_STATUSES:
             return None
         ended_at = datetime.now(timezone.utc)
+        statement = update(CollectionRun).where(
+            CollectionRun.run_id == run_id,
+            CollectionRun.status == "running",
+        )
+        if lease_token is not None:
+            statement = statement.where(CollectionRun.lease_token == lease_token)
         result = self.session.execute(
-            update(CollectionRun)
-            .where(CollectionRun.run_id == run_id, CollectionRun.status == "running")
+            statement
             .values(
                 status=status,
                 total_assets=total_assets,
@@ -192,6 +223,8 @@ class CollectionRunRepository:
                 failed_assets=failed_assets,
                 error_summary=error_summary,
                 ended_at=ended_at,
+                heartbeat_at=ended_at,
+                lease_token=None,
             )
             .returning(CollectionRun.run_id)
         )

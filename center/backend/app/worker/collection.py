@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -120,16 +121,26 @@ def run_collection_job_worker(
     raw_log_store: FileRawLogStore,
     executor: SSHCommandExecutor,
     notification_publisher: DeliveryPublisher | None = None,
+    heartbeat: Callable[[str, str], bool] | None = None,
 ) -> dict[str, Any]:
     cleanup_raw_logs_if_due(session, raw_log_store)
     repository = CollectionRunRepository(session)
     claimed_run = repository.claim(run_id)
     if claimed_run is None:
         return {"run_id": run_id, "status": "ignored"}
+    lease_token = claimed_run.lease_token
+    if not lease_token:
+        raise CollectionExecutionError(f"collection run lease missing: {run_id}")
 
     try:
         with defer_collection_result_commits(session):
-            results = execute_claimed_collection_run(session, claimed_run, raw_log_store, executor)
+            results = execute_claimed_collection_run(
+                session,
+                claimed_run,
+                raw_log_store,
+                executor,
+                heartbeat=(lambda: heartbeat(run_id, lease_token)) if heartbeat is not None else None,
+            )
         status = _aggregate_status(results)
         success_assets = sum(1 for result in results if result.status == "success")
         failed_assets = len(results) - success_assets
@@ -140,6 +151,7 @@ def run_collection_job_worker(
             success_assets=success_assets,
             failed_assets=failed_assets,
             error_summary=_error_summary(results),
+            lease_token=lease_token,
         )
         if finished_run is None:
             raise CollectionExecutionError(f"collection run could not be finished: {run_id}")
@@ -153,6 +165,7 @@ def run_collection_job_worker(
             success_assets=0,
             failed_assets=total_assets,
             error_summary=f"{type(exc).__name__}: {exc}",
+            lease_token=lease_token,
         )
         raise
 
@@ -182,7 +195,13 @@ def execute_collection_run_message(run_id: str) -> dict[str, Any]:
             run_id=run_id,
             raw_log_store=get_raw_log_store(),
             executor=get_collection_executor(session),
+            heartbeat=_heartbeat_collection_run,
         )
+
+
+def _heartbeat_collection_run(run_id: str, lease_token: str) -> bool:
+    with SessionLocal() as heartbeat_session:
+        return CollectionRunRepository(heartbeat_session).heartbeat(run_id, lease_token)
 
 
 collection_broker = configure_collection_broker()

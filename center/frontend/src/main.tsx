@@ -11,6 +11,7 @@ import {
   Drawer,
   Form,
   Input,
+  InputNumber,
   Layout,
   Menu,
   Modal,
@@ -92,6 +93,7 @@ type AssetRow = {
   asset_id: string;
   hostname: string;
   ip: string;
+  ssh_port: number;
   asset_type: string;
   os_type: string;
   credential_id?: string | null;
@@ -627,6 +629,7 @@ function App() {
         }}>
           <Form.Item name="hostname" label="主机名" rules={[{ required: true, message: '请输入主机名' }]}><Input placeholder="nginx-prod-01" /></Form.Item>
           <Form.Item name="ip" label="IP 地址" rules={[{ required: true, message: '请输入 IP 地址' }]}><Input placeholder="10.0.0.10" /></Form.Item>
+          <Form.Item name="ssh_port" label="SSH 端口" initialValue={22} rules={[{ required: true, message: '请输入 SSH 端口' }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item>
           <Form.Item name="asset_type" label="资产类型" initialValue="nginx"><Select options={assetOptions()} /></Form.Item>
           <Form.Item name="os_type" label="系统类型" initialValue="linux"><Input /></Form.Item>
           <Form.Item name="credential_id" label="凭据"><Select allowClear options={payload.credentials.map((item) => ({ value: item.credential_id, label: `${item.name} (${item.username})` }))} /></Form.Item>

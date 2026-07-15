@@ -998,6 +998,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
             json={
                 "hostname": "ssh-web-01",
                 "ip": "10.0.0.90",
+                "ssh_port": 28075,
                 "asset_type": "nginx",
                 "os_type": "linux",
                 "credential_id": credential_id,
@@ -1005,6 +1006,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
         )
         assert asset_response.status_code == 201
         assert asset_response.json()["credential_id"] == credential_id
+        assert asset_response.json()["ssh_port"] == 28075
         asset_id = asset_response.json()["asset_id"]
 
         job_response = client.post(
@@ -1023,6 +1025,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
         assert run_response.json()["status"] == "queued"
         assert {call["command"] for call in ssh_runner.calls} == {str(command["command"]) for command in NGINX_BASIC_COLLECT["commands"]}
         assert {call["host"] for call in ssh_runner.calls} == {"10.0.0.90"}
+        assert {call["port"] for call in ssh_runner.calls} == {28075}
         assert {call["username"] for call in ssh_runner.calls} == {"ops"}
         assert {call["secret"] for call in ssh_runner.calls} == {"ssh-password-1"}
         assert {call["auth_type"] for call in ssh_runner.calls} == {"password"}
@@ -1100,6 +1103,7 @@ def test_asset_test_ssh_uses_asset_credential_backed_runner() -> None:
             "username": "ops",
             "auth_type": "password",
             "secret": "test-ssh-password",
+            "port": 22,
             "command": "echo smartops-ssh-ok",
             "timeout": 5,
         }
@@ -2412,6 +2416,7 @@ class _RecordingSSHRunner:
             {
                 "asset_id": config.asset_id,
                 "host": config.host,
+                "port": config.port,
                 "username": config.username,
                 "auth_type": config.auth_type,
                 "secret": config.secret,

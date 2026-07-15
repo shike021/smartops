@@ -73,6 +73,7 @@ def _scheduled_collection() -> None:
                     datetime.now(timezone.utc),
                     enqueue_collection_run,
                     recovery_after_seconds=collection_reenqueue_after_seconds(),
+                    running_lease_seconds=collection_running_lease_seconds(),
                 )
             except Exception as exc:
                 session.rollback()
@@ -154,6 +155,14 @@ def collection_reenqueue_after_seconds() -> int:
         configured = int(os.getenv("SMARTOPS_COLLECTION_REENQUEUE_AFTER_SECONDS", "120"))
     except ValueError:
         return 120
+    return max(60, configured)
+
+
+def collection_running_lease_seconds() -> int:
+    try:
+        configured = int(os.getenv("SMARTOPS_COLLECTION_RUNNING_LEASE_SECONDS", "300"))
+    except ValueError:
+        return 300
     return max(60, configured)
 
 
