@@ -2210,6 +2210,20 @@ def test_collection_run_list_and_detail_api_reads_database_state() -> None:
                 ended_at=None,
             )
         )
+        session.add(
+            CollectionRun(
+                run_id="run_000003",
+                job_id="job_000003",
+                status="success",
+                trigger_source="manual",
+                total_assets=1,
+                success_assets=1,
+                failed_assets=0,
+                error_summary=None,
+                started_at=run_started_at,
+                ended_at=run_ended_at,
+            )
+        )
         session.commit()
 
     app.dependency_overrides[get_session] = override_session
@@ -2223,16 +2237,15 @@ def test_collection_run_list_and_detail_api_reads_database_state() -> None:
         assert listed.status_code == 200
         assert listed.json()["items"] == [
             {
-                "run_id": "run_000001",
-                "job_id": "job_000001",
-                "status": "queued",
+                "run_id": "run_000003",
+                "job_id": "job_000003",
+                "status": "success",
                 "trigger_source": "manual",
-                "total_assets": 0,
-                "success_assets": 0,
+                "total_assets": 1,
+                "success_assets": 1,
                 "failed_assets": 0,
-                "error_summary": None,
-                "started_at": None,
-                "ended_at": None,
+                "started_at": "2026-07-02T08:00:00",
+                "ended_at": "2026-07-02T08:03:00",
             },
             {
                 "run_id": "run_000002",
@@ -2242,15 +2255,29 @@ def test_collection_run_list_and_detail_api_reads_database_state() -> None:
                 "total_assets": 3,
                 "success_assets": 2,
                 "failed_assets": 1,
-                "error_summary": "1 asset timed out",
                 "started_at": "2026-07-02T08:00:00",
                 "ended_at": "2026-07-02T08:03:00",
             },
+            {
+                "run_id": "run_000001",
+                "job_id": "job_000001",
+                "status": "queued",
+                "trigger_source": "manual",
+                "total_assets": 0,
+                "success_assets": 0,
+                "failed_assets": 0,
+                "started_at": None,
+                "ended_at": None,
+            },
         ]
+        assert "error_summary" not in listed.text
+        assert "timed out" not in listed.text
 
         detail = client.get("/api/collection/runs/run_000002")
         assert detail.status_code == 200
         assert detail.json() == listed.json()["items"][1]
+        assert "error_summary" not in detail.text
+        assert "timed out" not in detail.text
 
         missing = client.get("/api/collection/runs/run_missing")
         assert missing.status_code == 404
