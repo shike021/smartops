@@ -39,6 +39,7 @@ from center.backend.app.state import state
 def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
+    enqueue = _RecordingCollectionRunEnqueuer()
 
     def override_session() -> Iterator[Session]:
         with session_factory() as session:
@@ -47,6 +48,7 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_collection_executor] = lambda: _fake_nginx_executor
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: enqueue
     state.assets.clear()
     state.collection_jobs.clear()
     state.license_claims = _active_claims()
@@ -81,12 +83,17 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
 
         run_response = client.post(f"/api/collection/jobs/{job_id}/run")
         assert run_response.status_code == 202
-        run_id = run_response.json()["runs"][0]["run_id"]
+        assert run_response.json() == {
+            "run_id": "run_000001",
+            "status": "queued",
+            "trigger_source": "manual",
+        }
 
         with session_factory() as session:
             assert session.scalar(select(Asset.hostname).where(Asset.asset_id == asset_id)) == "web-gateway-db"
             assert session.scalar(select(CollectionJob.template_id).where(CollectionJob.job_id == job_id)) == "nginx_basic_collect"
-            assert session.scalar(select(CollectionRun.status).where(CollectionRun.run_id == run_id)) == "success"
+            assert session.scalar(select(CollectionRun.status).where(CollectionRun.run_id == "run_000001")) == "queued"
+            assert enqueue.calls == ["run_000001"]
 
         listed_assets = client.get("/api/assets").json()["items"]
         listed_jobs = client.get("/api/collection/jobs").json()["items"]
@@ -651,9 +658,11 @@ def test_collection_job_creation_rejects_invalid_timezone_in_chinese() -> None:
         app.dependency_overrides.clear()
 
 
-def test_collection_job_run_api_executes_worker_path_and_persists_results(tmp_path) -> None:
+def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_execution(tmp_path) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
+    enqueue = _RecordingCollectionRunEnqueuer()
+    ssh_runner = _RecordingSSHRunner()
 
     def override_session() -> Iterator[Session]:
         with session_factory() as session:
@@ -662,6 +671,8 @@ def test_collection_job_run_api_executes_worker_path_and_persists_results(tmp_pa
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_collection_executor] = lambda: _fake_nginx_executor
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -692,21 +703,85 @@ def test_collection_job_run_api_executes_worker_path_and_persists_results(tmp_pa
 
         run_response = client.post(f"/api/collection/jobs/{job_id}/run")
         assert run_response.status_code == 202
-        body = run_response.json()
-        assert body["job_id"] == job_id
-        assert body["status"] == "success"
-        assert body["runs"][0]["asset_id"] == asset_id
-        run_id = body["runs"][0]["run_id"]
+        assert run_response.json() == {
+            "run_id": "run_000001",
+            "status": "queued",
+            "trigger_source": "manual",
+        }
 
         with session_factory() as session:
-            assert session.scalar(select(CollectionRun.status).where(CollectionRun.run_id == run_id)) == "success"
-            assert session.scalar(select(LogEvent.event_id).where(LogEvent.source_type == "nginx_error_log")) is not None
-            assert session.get(Incident, f"inc_nginx_upstream_timeout_{asset_id}") is not None
+            stored_run = session.get(CollectionRun, "run_000001")
+            assert stored_run is not None
+            assert stored_run.job_id == job_id
+            assert stored_run.status == "queued"
+            assert session.scalar(select(LogEvent.event_id).where(LogEvent.source_type == "nginx_error_log")) is None
+            assert session.get(Incident, f"inc_nginx_upstream_timeout_{asset_id}") is None
+
+        assert enqueue.calls == ["run_000001"]
+        assert ssh_runner.calls == []
     finally:
         app.dependency_overrides.clear()
 
 
-def test_collection_run_uses_asset_credential_backed_ssh_executor(tmp_path) -> None:
+def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _FailingCollectionRunEnqueuer("broker unavailable")
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "web-503",
+                "ip": "10.0.0.61",
+                "asset_type": "nginx",
+                "os_type": "linux",
+            },
+        )
+        assert asset_response.status_code == 201
+
+        job_response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "enqueue failing collect",
+                "asset_ids": [asset_response.json()["asset_id"]],
+                "template_id": "nginx_basic_collect",
+            },
+        )
+        assert job_response.status_code == 201
+
+        run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
+
+        assert run_response.status_code == 503
+        assert run_response.json()["detail"] == "broker unavailable"
+
+        with session_factory() as session:
+            stored_run = session.get(CollectionRun, "run_000001")
+            assert stored_run is not None
+            assert stored_run.status == "queued"
+            audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_enqueue_failed"))
+            assert audit is not None
+            assert audit.payload == {
+                "job_id": job_response.json()["job_id"],
+                "run_id": "run_000001",
+                "trigger_source": "manual",
+                "error": "broker unavailable",
+            }
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_path) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     ssh_runner = _RecordingSSHRunner()
@@ -719,6 +794,11 @@ def test_collection_run_uses_asset_credential_backed_ssh_executor(tmp_path) -> N
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     if hasattr(center_main, "get_ssh_runner"):
         app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
+        session_factory=session_factory,
+        raw_log_root=tmp_path,
+        ssh_runner=ssh_runner,
+    )
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -763,7 +843,7 @@ def test_collection_run_uses_asset_credential_backed_ssh_executor(tmp_path) -> N
         run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
 
         assert run_response.status_code == 202
-        assert run_response.json()["status"] == "success"
+        assert run_response.json()["status"] == "queued"
         assert {call["command"] for call in ssh_runner.calls} == {str(command["command"]) for command in NGINX_BASIC_COLLECT["commands"]}
         assert {call["host"] for call in ssh_runner.calls} == {"10.0.0.90"}
         assert {call["username"] for call in ssh_runner.calls} == {"ops"}
@@ -1569,6 +1649,11 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
+        session_factory=session_factory,
+        raw_log_root=tmp_path,
+        ssh_runner=ssh_runner,
+    )
     state.approval_store = InMemoryApprovalTokenStore()
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
@@ -1619,7 +1704,7 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
 
         run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
         assert run_response.status_code == 202
-        assert run_response.json()["status"] == "success"
+        assert run_response.json()["status"] == "queued"
 
         incidents = client.get("/api/incidents").json()["items"]
         incident = next(item for item in incidents if item["title"] == "Nginx 上游超时")
@@ -1890,6 +1975,94 @@ def test_weekly_report_api_generates_and_lists_persisted_report() -> None:
         app.dependency_overrides.clear()
 
 
+def test_collection_run_list_and_detail_api_reads_database_state() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    run_started_at = datetime(2026, 7, 2, 8, 0, tzinfo=timezone.utc)
+    run_ended_at = run_started_at + timedelta(minutes=3)
+    with session_factory() as session:
+        session.add(
+            CollectionRun(
+                run_id="run_000002",
+                job_id="job_000002",
+                status="partial_failure",
+                trigger_source="schedule",
+                total_assets=3,
+                success_assets=2,
+                failed_assets=1,
+                error_summary="1 asset timed out",
+                started_at=run_started_at,
+                ended_at=run_ended_at,
+            )
+        )
+        session.add(
+            CollectionRun(
+                run_id="run_000001",
+                job_id="job_000001",
+                status="queued",
+                trigger_source="manual",
+                total_assets=0,
+                success_assets=0,
+                failed_assets=0,
+                error_summary=None,
+                started_at=None,
+                ended_at=None,
+            )
+        )
+        session.commit()
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        listed = client.get("/api/collection/runs")
+
+        assert listed.status_code == 200
+        assert listed.json()["items"] == [
+            {
+                "run_id": "run_000001",
+                "job_id": "job_000001",
+                "status": "queued",
+                "trigger_source": "manual",
+                "total_assets": 0,
+                "success_assets": 0,
+                "failed_assets": 0,
+                "error_summary": None,
+                "started_at": None,
+                "ended_at": None,
+            },
+            {
+                "run_id": "run_000002",
+                "job_id": "job_000002",
+                "status": "partial_failure",
+                "trigger_source": "schedule",
+                "total_assets": 3,
+                "success_assets": 2,
+                "failed_assets": 1,
+                "error_summary": "1 asset timed out",
+                "started_at": "2026-07-02T08:00:00",
+                "ended_at": "2026-07-02T08:03:00",
+            },
+        ]
+
+        detail = client.get("/api/collection/runs/run_000002")
+        assert detail.status_code == 200
+        assert detail.json() == listed.json()["items"][1]
+
+        missing = client.get("/api/collection/runs/run_missing")
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == "collection run not found"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def _active_claims() -> LicenseClaims:
     now = datetime.now(timezone.utc)
     token = _active_token(now)
@@ -1991,6 +2164,22 @@ class _RecordingCloudHeartbeatClient:
         return CloudHeartbeatResult(status="active", last_heartbeat_at=datetime.now(timezone.utc).isoformat())
 
 
+class _RecordingCollectionRunEnqueuer:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, run_id: str) -> None:
+        self.calls.append(run_id)
+
+
+class _FailingCollectionRunEnqueuer:
+    def __init__(self, message: str) -> None:
+        self.message = message
+
+    def __call__(self, run_id: str) -> None:
+        raise RuntimeError(self.message)
+
+
 class _RecordingSSHRunner:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -2012,3 +2201,21 @@ class _RecordingSSHRunner:
         if "access.log" in command:
             return CommandOutput(stdout='10.0.0.1 - - "GET /api" 502\n', stderr="", exit_code=0)
         return CommandOutput(stdout="active\nnginx: configuration file test is successful\n", stderr="", exit_code=0)
+
+
+class _InlineCollectionRunEnqueuer:
+    def __init__(self, session_factory: Any, raw_log_root: Any, ssh_runner: Any) -> None:
+        self.session_factory = session_factory
+        self.raw_log_root = raw_log_root
+        self.ssh_runner = ssh_runner
+
+    def __call__(self, run_id: str) -> None:
+        from center.backend.app.worker.collection import run_collection_job_worker
+
+        with self.session_factory() as session:
+            run_collection_job_worker(
+                session=session,
+                run_id=run_id,
+                raw_log_store=FileRawLogStore(root=self.raw_log_root),
+                executor=center_main.DatabaseSSHCommandExecutor(session, self.ssh_runner),
+            )

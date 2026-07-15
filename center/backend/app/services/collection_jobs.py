@@ -89,6 +89,12 @@ class CollectionRunRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def list(self) -> list[CollectionRun]:
+        return list(self.session.scalars(select(CollectionRun).order_by(CollectionRun.run_id)))
+
+    def get(self, run_id: str) -> CollectionRun | None:
+        return self.session.get(CollectionRun, run_id)
+
     def create_queued(self, job_id: str, trigger_source: str) -> CollectionRun:
         run = CollectionRun(
             run_id=self._next_run_id(),

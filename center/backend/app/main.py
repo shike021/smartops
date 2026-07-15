@@ -55,7 +55,9 @@ from center.backend.app.schemas import (
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
 from center.backend.app.services.collection_jobs import (
     CollectionJobRepository,
+    CollectionRunRepository,
     collection_job_to_dict,
+    collection_run_to_dict,
 )
 from center.backend.app.services.cloud_heartbeat import (
     CloudHeartbeatClient,
@@ -78,9 +80,8 @@ from center.backend.app.services.reports import WeeklyReportRepository, weekly_r
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner
 from center.backend.app.worker.collection import (
-    CollectionExecutionError,
+    enqueue_collection_run,
     get_raw_log_store,
-    run_collection_job_worker,
 )
 
 
@@ -100,6 +101,10 @@ def get_collection_executor(
     ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> SSHCommandExecutor:
     return DatabaseSSHCommandExecutor(session, ssh_runner)
+
+
+def get_collection_run_enqueuer():
+    return enqueue_collection_run
 
 
 def get_ai_gateway_transport() -> AITransport:
@@ -389,6 +394,19 @@ def list_collection_jobs(session: Session = Depends(get_session)) -> dict[str, l
     return {"items": [collection_job_to_dict(job) for job in CollectionJobRepository(session).list()]}
 
 
+@app.get("/api/collection/runs")
+def list_collection_runs(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    return {"items": [collection_run_to_dict(run) for run in CollectionRunRepository(session).list()]}
+
+
+@app.get("/api/collection/runs/{run_id}")
+def get_collection_run(run_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    run = CollectionRunRepository(session).get(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="collection run not found")
+    return collection_run_to_dict(run)
+
+
 @app.get("/api/collection/templates")
 def list_collection_templates() -> dict[str, list[dict[str, object]]]:
     return {"items": default_collection_templates()}
@@ -413,15 +431,36 @@ def create_collection_job(payload: CollectionJobCreate, session: Session = Depen
 def run_collection_job(
     job_id: str,
     session: Session = Depends(get_session),
-    raw_log_store=Depends(get_raw_log_store),
-    executor=Depends(get_collection_executor),
+    enqueue=Depends(get_collection_run_enqueuer),
 ) -> dict[str, Any]:
     _require_capability("collection", session)
+    jobs = CollectionJobRepository(session)
+    if jobs.get(job_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
+
+    runs = CollectionRunRepository(session)
+    run = runs.create_queued(job_id=job_id, trigger_source="manual")
     try:
-        return run_collection_job_worker(session, job_id=job_id, raw_log_store=raw_log_store, executor=executor)
-    except CollectionExecutionError as exc:
-        status_code = status.HTTP_404_NOT_FOUND if "collection job not found" in str(exc) else status.HTTP_400_BAD_REQUEST
-        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        enqueue(run.run_id)
+    except Exception as exc:
+        session.add(
+            SystemAuditLog(
+                event_type="collection_enqueue_failed",
+                payload={
+                    "job_id": job_id,
+                    "run_id": run.run_id,
+                    "trigger_source": "manual",
+                    "error": str(exc),
+                },
+            )
+        )
+        session.commit()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    return {
+        "run_id": run.run_id,
+        "status": run.status,
+        "trigger_source": run.trigger_source,
+    }
 
 
 @app.get("/api/incidents")
