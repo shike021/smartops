@@ -9,7 +9,11 @@ from center.backend.app.models import CollectionRun, Incident, LogEvent, SystemA
 from center.backend.app.services.incidents import build_incidents_from_log_events
 
 
-def persist_collection_result(session: Session, job_id: str, result: CollectionResult) -> list[Incident]:
+def persist_collection_result(
+    session: Session,
+    job_id: str,
+    result: CollectionResult,
+) -> list[Incident]:
     now = datetime.now(timezone.utc)
     run = session.get(CollectionRun, result.collection_run_id)
     if run is None:
@@ -21,9 +25,6 @@ def persist_collection_result(session: Session, job_id: str, result: CollectionR
             ended_at=now,
         )
         session.add(run)
-    else:
-        run.status = result.status
-        run.ended_at = now
 
     for event in result.events:
         _upsert_log_event(session, event)

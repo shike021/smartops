@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ class CollectionResult:
     events: list[CollectedLogEvent]
     command_count: int
     failed_command_count: int
+    error_summary: str | None = None
 
 
 SSHCommandExecutor = Callable[[str, str, int], CommandOutput]
@@ -52,10 +54,10 @@ class FileRawLogStore:
         stdout: str,
         stderr: str,
     ) -> list[CollectedLogEvent]:
-        run_dir = self.root / collection_run_id
+        run_dir = self.root / _safe_path_segment(collection_run_id) / _safe_path_segment(asset_id)
         run_dir.mkdir(parents=True, exist_ok=True)
-        raw_path = run_dir / f"{source_type}.gz"
-        raw_payload = stdout if stdout else stderr
+        raw_path = run_dir / f"{_safe_path_segment(source_type)}.gz"
+        raw_payload = _combine_output(stdout, stderr)
         with gzip.open(raw_path, "wt", encoding="utf-8") as raw_file:
             raw_file.write(raw_payload)
 
@@ -66,7 +68,7 @@ class FileRawLogStore:
             lines = [""]
         return [
             CollectedLogEvent(
-                event_id=f"{collection_run_id}_{source_type}_{index}",
+                event_id=f"evt_{sha256_hex(f'{collection_run_id}:{asset_id}:{source_type}:{index}')[:60]}",
                 asset_id=asset_id,
                 asset_type=asset_type,
                 source_type=source_type,
@@ -114,7 +116,12 @@ class StaticTemplateCollector:
                 )
             )
 
-        status = "success" if failed_command_count == 0 else "partial_failure"
+        if failed_command_count == 0:
+            status = "success"
+        elif failed_command_count == len(commands):
+            status = "failed"
+        else:
+            status = "partial_failure"
         return CollectionResult(
             collection_run_id=collection_run_id,
             asset_id=asset_id,
@@ -122,7 +129,26 @@ class StaticTemplateCollector:
             events=events,
             command_count=len(commands),
             failed_command_count=failed_command_count,
+            error_summary=(
+                f"{asset_id}: {failed_command_count}/{len(commands)} commands failed"
+                if failed_command_count
+                else None
+            ),
         )
+
+
+def _safe_path_segment(identifier: str) -> str:
+    sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", identifier).strip(".")
+    return sanitized or "unknown"
+
+
+def _combine_output(stdout: str, stderr: str) -> str:
+    if not stdout:
+        return stderr
+    if not stderr:
+        return stdout
+    separator = "" if stdout.endswith("\n") else "\n"
+    return f"{stdout}{separator}{stderr}"
 
 
 def _infer_severity(message: str) -> str:
@@ -132,4 +158,3 @@ def _infer_severity(message: str) -> str:
     if any(token in lower for token in ("warn", "denied")):
         return "warning"
     return "info"
-

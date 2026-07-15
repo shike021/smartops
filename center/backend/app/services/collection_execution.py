@@ -41,6 +41,45 @@ def execute_collection_job(
     return results
 
 
+def execute_claimed_collection_run(
+    session: Session,
+    run: CollectionRun,
+    raw_log_store: FileRawLogStore,
+    executor: SSHCommandExecutor,
+) -> list[CollectionResult]:
+    job = session.get(CollectionJob, run.job_id)
+    if job is None:
+        raise CollectionExecutionError(f"collection job not found: {run.job_id}")
+
+    template = _template_by_id(job.template_id)
+    collector = StaticTemplateCollector(raw_log_store=raw_log_store, executor=executor)
+    results: list[CollectionResult] = []
+    for asset_id in job.asset_ids or []:
+        asset = session.get(Asset, asset_id)
+        if asset is None:
+            results.append(
+                CollectionResult(
+                    collection_run_id=run.run_id,
+                    asset_id=asset_id,
+                    status="failed",
+                    events=[],
+                    command_count=0,
+                    failed_command_count=0,
+                    error_summary=f"{asset_id}: asset not found",
+                )
+            )
+            continue
+        result = collector.run_template(
+            collection_run_id=run.run_id,
+            asset_id=asset.asset_id,
+            asset_type=asset.asset_type,
+            template=template,
+        )
+        persist_collection_result(session, job_id=job.job_id, result=result)
+        results.append(result)
+    return results
+
+
 def _template_by_id(template_id: str) -> dict[str, object]:
     for template in default_collection_templates():
         if template["id"] == template_id:

@@ -849,6 +849,17 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
         assert {call["username"] for call in ssh_runner.calls} == {"ops"}
         assert {call["secret"] for call in ssh_runner.calls} == {"ssh-password-1"}
         assert {call["auth_type"] for call in ssh_runner.calls} == {"password"}
+
+        with session_factory() as session:
+            stored_run = session.get(CollectionRun, run_response.json()["run_id"])
+            assert stored_run is not None
+            assert stored_run.status == "success"
+            assert (stored_run.total_assets, stored_run.success_assets, stored_run.failed_assets) == (1, 1, 0)
+            raw_paths = set(session.scalars(select(LogEvent.raw_block_path).where(LogEvent.asset_id == asset_id)))
+            assert raw_paths == {
+                str(tmp_path / run_response.json()["run_id"] / asset_id / f'{command["source_type"]}.gz')
+                for command in NGINX_BASIC_COLLECT["commands"]
+            }
     finally:
         app.dependency_overrides.clear()
 
