@@ -88,7 +88,7 @@ Expected: the current endpoint runs collection inline and returns asset results 
 
 - [ ] **Step 3: Implement queue publisher dependency and response**
 
-Define a production publisher that calls `run_collection_job_task.send(run_id)`. Preserve dependency injection for deterministic unit tests, but do not provide a production fallback that executes inline when Redis or Dramatiq is unavailable; return HTTP 503 and mark the run failed with an actionable error.
+Define a production publisher that calls `run_collection_job_task.send(run_id)`. Preserve dependency injection for deterministic unit tests, but do not provide a production fallback that executes inline when Redis or Dramatiq is unavailable. Return HTTP 503, leave the run in `queued`, and write a `collection_enqueue_failed` audit record so the scheduler recovery cycle can republish it without violating the run state machine.
 
 - [ ] **Step 4: Add run list and detail APIs**
 
@@ -120,7 +120,7 @@ git commit -m "feat: queue manual collection runs"
 
 - [ ] **Step 1: Write failing scheduler tests**
 
-Cover due-job dispatch, future/manual/disabled job exclusion, next fire calculation, overlap skip when a queued/running run exists, and restart behavior based solely on database state.
+Cover due-job dispatch, future/manual/disabled job exclusion, next fire calculation, overlap skip when a queued/running run exists, restart behavior based solely on database state, and recovery publication of queued runs left behind by a broker outage.
 
 - [ ] **Step 2: Verify failures**
 
@@ -130,7 +130,7 @@ Expected: collection dispatch function is missing.
 
 - [ ] **Step 3: Implement due-job dispatch transaction**
 
-For each due job, check for active runs, create one queued run or write `collection_schedule_skipped`, advance `next_run_at` using the job cron/timezone, commit, then publish the run ID. Queue publication errors mark only that run failed and do not stop other jobs.
+For each due job, check for active runs, create one queued run or write `collection_schedule_skipped`, advance `next_run_at` using the job cron/timezone, commit, then publish the run ID. Queue publication errors keep the run queued, write `collection_enqueue_failed`, and do not stop other jobs. Each cycle also republishes stale queued runs; duplicate broker messages are safe because the Worker atomically claims a run once.
 
 - [ ] **Step 4: Register the 30-second scheduler cycle**
 
