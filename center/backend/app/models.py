@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -75,8 +75,8 @@ class CollectionJob(Base):
     template_id: Mapped[str] = mapped_column(String(128), nullable=False)
     schedule: Mapped[str] = mapped_column(String(128), default="manual")
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
-    next_run_at: Mapped[datetime | None] = mapped_column(DateTime)
-    last_run_at: Mapped[datetime | None] = mapped_column(DateTime)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
@@ -101,6 +101,7 @@ class CollectionRun(Base):
     success_assets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     failed_assets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error_summary: Mapped[str | None] = mapped_column(Text)
+    last_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
 
@@ -182,6 +183,49 @@ class IMChannel(Base):
     webhook_url_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     signing_secret_encrypted: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class NotificationOutboxEvent(Base):
+    __tablename__ = "notification_outbox_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "incident_id",
+            "source_run_id",
+            "event_kind",
+            "severity",
+            name="uq_notification_outbox_event_identity",
+        ),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    incident_id: Mapped[str] = mapped_column(String(64), ForeignKey("incidents.incident_id"), nullable=False)
+    source_run_id: Mapped[str] = mapped_column(String(64), ForeignKey("collection_runs.run_id"), nullable=False)
+    event_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    severity: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
+class NotificationOutboxDelivery(Base):
+    __tablename__ = "notification_outbox_deliveries"
+    __table_args__ = (
+        UniqueConstraint("event_id", "channel_id", name="uq_notification_outbox_delivery_event_channel"),
+        Index("ix_notification_outbox_deliveries_status_updated", "status", "updated_at"),
+    )
+
+    delivery_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("notification_outbox_events.event_id"),
+        nullable=False,
+    )
+    channel_id: Mapped[str] = mapped_column(String(64), ForeignKey("im_channels.channel_id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error_type: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LicenseStatus(Base):

@@ -99,10 +99,14 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
                 connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'"))
         if "next_run_at" not in collection_job_columns:
             with engine.begin() as connection:
-                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN next_run_at DATETIME"))
+                connection.execute(
+                    text(f"ALTER TABLE collection_jobs ADD COLUMN next_run_at {_timestamp_column_type(engine.dialect.name)}")
+                )
         if "last_run_at" not in collection_job_columns:
             with engine.begin() as connection:
-                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN last_run_at DATETIME"))
+                connection.execute(
+                    text(f"ALTER TABLE collection_jobs ADD COLUMN last_run_at {_timestamp_column_type(engine.dialect.name)}")
+                )
 
     if "collection_runs" in inspector.get_table_names():
         collection_run_columns = {column["name"] for column in inspector.get_columns("collection_runs")}
@@ -121,6 +125,18 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
         if "error_summary" not in collection_run_columns:
             with engine.begin() as connection:
                 connection.execute(text("ALTER TABLE collection_runs ADD COLUMN error_summary TEXT"))
+        if "last_enqueued_at" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE collection_runs ADD COLUMN last_enqueued_at "
+                        f"{_timestamp_column_type(engine.dialect.name)}"
+                    )
+                )
+
+
+def _timestamp_column_type(dialect_name: str) -> str:
+    return "TIMESTAMP WITH TIME ZONE" if dialect_name == "postgresql" else "DATETIME"
 
 
 def _ensure_collection_run_active_unique_index(engine: Engine) -> None:

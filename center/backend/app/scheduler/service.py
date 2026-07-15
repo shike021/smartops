@@ -18,7 +18,9 @@ from center.backend.app.services.cloud_heartbeat import (
     HTTPCloudHeartbeatClient,
 )
 from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.services.notification_outbox import dispatch_notification_outbox
 from center.backend.app.worker.collection import enqueue_collection_run
+from center.backend.app.worker.notifications import enqueue_incident_notification
 
 
 class SchedulerHeartbeatError(RuntimeError):
@@ -66,13 +68,44 @@ def _scheduled_collection() -> None:
         with SessionLocal() as session:
             try:
                 initialize_database(engine)
-                dispatch_due_collection_jobs(session, datetime.now(timezone.utc), enqueue_collection_run)
+                dispatch_due_collection_jobs(
+                    session,
+                    datetime.now(timezone.utc),
+                    enqueue_collection_run,
+                    recovery_after_seconds=collection_reenqueue_after_seconds(),
+                )
             except Exception as exc:
                 session.rollback()
                 try:
                     session.add(
                         SystemAuditLog(
                             event_type="collection_schedule_cycle_failed",
+                            payload={"source": "scheduler", "error_type": type(exc).__name__},
+                        )
+                    )
+                    session.commit()
+                except Exception:
+                    session.rollback()
+    except Exception:
+        return
+
+
+def _scheduled_notification_outbox() -> None:
+    try:
+        with SessionLocal() as session:
+            try:
+                initialize_database(engine)
+                dispatch_notification_outbox(
+                    session,
+                    datetime.now(timezone.utc),
+                    enqueue_incident_notification,
+                )
+            except Exception as exc:
+                session.rollback()
+                try:
+                    session.add(
+                        SystemAuditLog(
+                            event_type="notification_outbox_schedule_cycle_failed",
                             payload={"source": "scheduler", "error_type": type(exc).__name__},
                         )
                     )
@@ -104,7 +137,24 @@ def main() -> None:
         coalesce=True,
         next_run_time=datetime.now(timezone.utc),
     )
+    scheduler.add_job(
+        _scheduled_notification_outbox,
+        "interval",
+        seconds=30,
+        id="smartops-notification-outbox",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc),
+    )
     scheduler.start()
+
+
+def collection_reenqueue_after_seconds() -> int:
+    try:
+        configured = int(os.getenv("SMARTOPS_COLLECTION_REENQUEUE_AFTER_SECONDS", "120"))
+    except ValueError:
+        return 120
+    return max(60, configured)
 
 
 def _parse_cloud_time(value: str) -> datetime:

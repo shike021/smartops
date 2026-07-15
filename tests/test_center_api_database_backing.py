@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ from aiops_common.license import LicenseClaims, sign_license_token
 from center.backend.app import main as center_main
 from center.backend.app.action.playbook_executor import CommandResult
 from center.backend.app.collector.templates import NGINX_BASIC_COLLECT
-from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+from center.backend.app.collector.runner import CommandOutput, FileRawLogStore, _safe_path_segment
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
 from center.backend.app.im.webhook import build_webhook_delivery
@@ -719,6 +720,7 @@ def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_e
             assert stored_run is not None
             assert stored_run.job_id == job_id
             assert stored_run.status == "queued"
+            assert stored_run.last_enqueued_at is not None
             assert session.scalar(select(LogEvent.event_id).where(LogEvent.source_type == "nginx_error_log")) is None
             assert session.get(Incident, f"inc_nginx_upstream_timeout_{asset_id}") is None
 
@@ -776,13 +778,14 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
             assert stored_run is not None
             assert re.fullmatch(r"run_[0-9a-f]{32}", stored_run.run_id)
             assert stored_run.status == "queued"
+            assert stored_run.last_enqueued_at is None
             audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_enqueue_failed"))
             assert audit is not None
             assert audit.payload == {
                 "job_id": job_response.json()["job_id"],
                 "run_id": stored_run.run_id,
                 "trigger_source": "manual",
-                "error": "broker unavailable",
+                "error_type": "RuntimeError",
             }
     finally:
         app.dependency_overrides.clear()
@@ -1030,10 +1033,18 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
             assert stored_run.status == "success"
             assert (stored_run.total_assets, stored_run.success_assets, stored_run.failed_assets) == (1, 1, 0)
             raw_paths = set(session.scalars(select(LogEvent.raw_block_path).where(LogEvent.asset_id == asset_id)))
-            assert raw_paths == {
-                str(tmp_path / run_response.json()["run_id"] / asset_id / f'{command["source_type"]}.gz')
+            expected_raw_paths = {
+                str(
+                    tmp_path
+                    / _safe_path_segment(run_response.json()["run_id"])
+                    / _safe_path_segment(asset_id)
+                    / f'{_safe_path_segment(command["source_type"])}.gz'
+                )
                 for command in NGINX_BASIC_COLLECT["commands"]
             }
+            assert len(raw_paths) == len({command["source_type"] for command in NGINX_BASIC_COLLECT["commands"]})
+            assert raw_paths == expected_raw_paths
+            assert all(Path(raw_path).is_file() for raw_path in raw_paths)
     finally:
         app.dependency_overrides.clear()
 

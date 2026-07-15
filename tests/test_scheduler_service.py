@@ -13,12 +13,19 @@ from sqlalchemy.orm import sessionmaker
 
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
-from center.backend.app.models import Asset, CollectionJob, CollectionRun, SystemAuditLog
+from center.backend.app.models import (
+    Asset,
+    CollectionJob,
+    CollectionRun,
+    NotificationOutboxDelivery,
+    SystemAuditLog,
+)
 from center.backend.app.scheduler import service as scheduler_service
 from center.backend.app.scheduler import collection as collection_scheduler
 from center.backend.app.scheduler.service import run_heartbeat_cycle
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.services import notification_outbox
 
 
 def test_scheduler_heartbeat_uses_persisted_installation_token_and_asset_count() -> None:
@@ -77,6 +84,7 @@ def test_due_collection_job_creates_queued_run_and_publishes_run_id() -> None:
         assert runs[0].job_id == "job_due"
         assert runs[0].status == "queued"
         assert runs[0].trigger_source == "schedule"
+        assert runs[0].last_enqueued_at == now.replace(tzinfo=None)
 
 
 def test_dispatch_excludes_future_manual_and_disabled_jobs() -> None:
@@ -173,17 +181,57 @@ def test_new_scheduler_session_recovers_queued_run_after_broker_outage() -> None
         queued_run = session.scalar(select(CollectionRun))
         assert queued_run is not None
         assert queued_run.status == "queued"
+        assert queued_run.last_enqueued_at is None
         failed_audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_enqueue_failed"))
         assert failed_audit is not None
         run_id = queued_run.run_id
 
     recovered_enqueue = _RecordingCollectionRunEnqueuer()
     with session_factory() as restarted_session:
-        dispatched = _dispatch(restarted_session, now + timedelta(seconds=30), recovered_enqueue)
+        recovered_at = now + timedelta(seconds=30)
+        dispatched = _dispatch(restarted_session, recovered_at, recovered_enqueue)
 
         assert dispatched == [run_id]
         assert recovered_enqueue.calls == [run_id]
         assert list(restarted_session.scalars(select(CollectionRun.run_id))) == [run_id]
+        assert restarted_session.get(CollectionRun, run_id).last_enqueued_at == recovered_at.replace(tzinfo=None)
+
+
+def test_dispatch_does_not_republish_fresh_queued_run_but_recovers_stale_run() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    fresh_enqueued_at = now - timedelta(seconds=119)
+    stale_enqueued_at = now - timedelta(seconds=121)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        session.add_all(
+            [
+                CollectionRun(
+                    run_id="run_fresh",
+                    job_id="job_fresh",
+                    status="queued",
+                    trigger_source="manual",
+                    last_enqueued_at=fresh_enqueued_at,
+                ),
+                CollectionRun(
+                    run_id="run_stale",
+                    job_id="job_stale",
+                    status="queued",
+                    trigger_source="manual",
+                    last_enqueued_at=stale_enqueued_at,
+                ),
+            ]
+        )
+        session.commit()
+
+        dispatched = _dispatch(session, now, enqueue)
+
+        assert dispatched == ["run_stale"]
+        assert enqueue.calls == ["run_stale"]
+        assert session.get(CollectionRun, "run_fresh").last_enqueued_at == fresh_enqueued_at.replace(tzinfo=None)
+        assert session.get(CollectionRun, "run_stale").last_enqueued_at == now.replace(tzinfo=None)
 
 
 def test_dispatch_recovers_preexisting_manual_queued_run() -> None:
@@ -281,14 +329,90 @@ def test_one_publish_failure_does_not_block_other_due_jobs() -> None:
         assert all(re.fullmatch(r"run_[0-9a-f]{32}", run_id) for run_id in run_ids)
         assert dispatched == [run_ids[1]]
         assert enqueue.calls == run_ids
+        assert session.get(CollectionRun, run_ids[0]).last_enqueued_at is None
+        assert session.get(CollectionRun, run_ids[1]).last_enqueued_at == now.replace(tzinfo=None)
         failed_audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_enqueue_failed"))
         assert failed_audit is not None
         assert failed_audit.payload == {
             "job_id": "job_first",
             "run_id": run_ids[0],
             "trigger_source": "schedule",
-            "error": "broker unavailable",
+            "error_type": "RuntimeError",
         }
+
+
+def test_scheduler_outbox_recovers_pending_retryable_and_stale_queued_without_collection_run() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        stale_sending = _outbox_delivery("delivery_sending_stale", "sending", now - timedelta(seconds=121))
+        stale_sending.attempts = 1
+        session.add_all(
+            [
+                _outbox_delivery("delivery_pending", "pending", now),
+                _outbox_delivery("delivery_retryable", "retryable", now),
+                _outbox_delivery("delivery_queued_fresh", "queued", now - timedelta(seconds=119)),
+                _outbox_delivery("delivery_queued_stale", "queued", now - timedelta(seconds=121)),
+                stale_sending,
+                _outbox_delivery("delivery_delivered", "delivered", now - timedelta(days=1)),
+                _outbox_delivery("delivery_failed", "failed", now - timedelta(days=1)),
+            ]
+        )
+        session.commit()
+
+        dispatched = notification_outbox.dispatch_notification_outbox(
+            session,
+            now,
+            enqueue,
+            recovery_after_seconds=120,
+        )
+
+        assert dispatched == [
+            "delivery_pending",
+            "delivery_queued_stale",
+            "delivery_retryable",
+            "delivery_sending_stale",
+        ]
+        assert enqueue.calls == dispatched
+        assert session.get(NotificationOutboxDelivery, "delivery_queued_fresh").updated_at == (
+            now - timedelta(seconds=119)
+        ).replace(tzinfo=None)
+        for delivery_id in dispatched:
+            delivery = session.get(NotificationOutboxDelivery, delivery_id)
+            assert delivery.status == "queued"
+            assert delivery.updated_at.replace(tzinfo=timezone.utc) == now
+
+
+def test_scheduler_outbox_enqueue_failure_does_not_block_other_deliveries_or_leak_secret() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    enqueue = _FailFirstCollectionRunEnqueuer("redis://user:outbox-secret@redis")
+
+    with session_factory() as session:
+        session.add_all(
+            [
+                _outbox_delivery("delivery_a", "pending", now),
+                _outbox_delivery("delivery_b", "retryable", now),
+            ]
+        )
+        session.commit()
+
+        dispatched = notification_outbox.dispatch_notification_outbox(session, now, enqueue)
+
+        assert dispatched == ["delivery_b"]
+        assert enqueue.calls == ["delivery_a", "delivery_b"]
+        assert session.get(NotificationOutboxDelivery, "delivery_a").status == "pending"
+        assert session.get(NotificationOutboxDelivery, "delivery_b").status == "queued"
+        audit = session.scalar(
+            select(SystemAuditLog).where(SystemAuditLog.event_type == "incident_notification_enqueue_failed")
+        )
+        assert audit is not None
+        assert audit.payload["error_type"] == "RuntimeError"
+        assert "outbox-secret" not in str(audit.payload)
 
 
 def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,7 +422,11 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     scheduler_service.main()
 
     jobs = {job["id"]: job for job in scheduler.jobs}
-    assert set(jobs) == {"smartops-cloud-heartbeat", "smartops-collection-dispatch"}
+    assert set(jobs) == {
+        "smartops-cloud-heartbeat",
+        "smartops-collection-dispatch",
+        "smartops-notification-outbox",
+    }
     assert jobs["smartops-cloud-heartbeat"]["func"] is scheduler_service._scheduled_heartbeat
     collection_job = jobs["smartops-collection-dispatch"]
     assert collection_job["func"] is scheduler_service._scheduled_collection
@@ -307,7 +435,23 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert collection_job["max_instances"] == 1
     assert collection_job["coalesce"] is True
     assert collection_job["next_run_time"].tzinfo is timezone.utc
+    outbox_job = jobs["smartops-notification-outbox"]
+    assert outbox_job["func"] is scheduler_service._scheduled_notification_outbox
+    assert outbox_job["trigger"] == "interval"
+    assert outbox_job["seconds"] == 30
+    assert outbox_job["max_instances"] == 1
+    assert outbox_job["coalesce"] is True
     assert scheduler.started is True
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [("15", 60), ("180", 180), ("invalid", 120)],
+)
+def test_collection_reenqueue_interval_has_safe_default_and_minimum(monkeypatch, configured, expected) -> None:
+    monkeypatch.setenv("SMARTOPS_COLLECTION_REENQUEUE_AFTER_SECONDS", configured)
+
+    assert scheduler_service.collection_reenqueue_after_seconds() == expected
 
 
 def test_scheduled_collection_rolls_back_and_audits_sanitized_cycle_failure(
@@ -335,7 +479,7 @@ def test_scheduled_collection_rolls_back_and_audits_sanitized_cycle_failure(
     monkeypatch.setattr(
         scheduler_service,
         "dispatch_due_collection_jobs",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("postgresql://admin:secret@database")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("postgresql://admin:secret@database")),
     )
 
     scheduler_service._scheduled_collection()
@@ -427,3 +571,13 @@ def _add_collection_job(
         )
     )
     session.commit()
+
+
+def _outbox_delivery(delivery_id: str, status: str, updated_at: datetime) -> NotificationOutboxDelivery:
+    return NotificationOutboxDelivery(
+        delivery_id=delivery_id,
+        event_id=f"event_{delivery_id}",
+        channel_id=f"channel_{delivery_id}",
+        status=status,
+        updated_at=updated_at,
+    )

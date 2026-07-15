@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import gzip
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,12 @@ class CollectionResult:
     command_count: int
     failed_command_count: int
     error_summary: str | None = None
+
+
+@dataclass(frozen=True)
+class RawLogCleanupResult:
+    deleted_files: int = 0
+    deleted_directories: int = 0
 
 
 SSHCommandExecutor = Callable[[str, str, int], CommandOutput]
@@ -81,6 +88,20 @@ class FileRawLogStore:
             )
             for index, line in enumerate(lines, start=1)
         ]
+
+    def cleanup_expired(self, retention_days: int, now: datetime | None = None) -> RawLogCleanupResult:
+        root = self.root.absolute()
+        if root.is_symlink():
+            raise ValueError("raw log root must not be a symbolic link")
+        if not root.exists():
+            return RawLogCleanupResult()
+
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=retention_days)
+        deleted_files, deleted_directories = _cleanup_raw_directory(root, root, cutoff.timestamp())
+        return RawLogCleanupResult(
+            deleted_files=deleted_files,
+            deleted_directories=deleted_directories,
+        )
 
 
 class StaticTemplateCollector:
@@ -139,14 +160,40 @@ class StaticTemplateCollector:
 
 def _safe_path_segment(identifier: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", identifier).strip(".")
-    changed = sanitized != identifier or not sanitized
     if not sanitized:
         sanitized = "unknown"
     max_length = 80
-    suffix = f"-{sha256_hex(identifier)[:12]}" if changed or len(sanitized) > max_length else ""
-    if suffix:
-        sanitized = sanitized[: max_length - len(suffix)]
+    suffix = f"-{sha256_hex(identifier)[:12]}"
+    sanitized = sanitized[: max_length - len(suffix)]
     return f"{sanitized}{suffix}"
+
+
+def _cleanup_raw_directory(path: Path, root: Path, cutoff_timestamp: float) -> tuple[int, int]:
+    deleted_files = 0
+    deleted_directories = 0
+    with os.scandir(path) as entries:
+        children = list(entries)
+
+    for child in children:
+        child_path = Path(child.path)
+        if not child_path.absolute().is_relative_to(root) or child.is_symlink():
+            continue
+        if child.is_dir(follow_symlinks=False):
+            files, directories = _cleanup_raw_directory(child_path, root, cutoff_timestamp)
+            deleted_files += files
+            deleted_directories += directories
+            try:
+                child_path.rmdir()
+            except OSError:
+                pass
+            else:
+                deleted_directories += 1
+        elif child.name.endswith(".gz") and child.is_file(follow_symlinks=False):
+            if child.stat(follow_symlinks=False).st_mtime < cutoff_timestamp:
+                child_path.unlink()
+                deleted_files += 1
+
+    return deleted_files, deleted_directories
 
 
 def _combine_output(stdout: str, stderr: str) -> str:

@@ -2,20 +2,27 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from aiops_common.crypto import sha256_hex
 from center.backend.app.collector.runner import CollectionResult, FileRawLogStore, SSHCommandExecutor
-from center.backend.app.models import CollectionJob, CollectionRun
+from center.backend.app.models import CollectionJob, CollectionRun, SystemAuditLog
 from center.backend.app.db.session import SessionLocal, engine, initialize_database
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_claimed_collection_run
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 from center.backend.app.services.collection_results import (
     defer_collection_result_commits,
-    discard_pending_incident_notifications,
-    publish_pending_incident_notifications,
+)
+from center.backend.app.services.notification_outbox import (
+    DeliveryPublisher,
+    delivery_ids_for_run,
+    publish_notification_deliveries,
 )
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
 
@@ -25,6 +32,11 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - local unit tests do not require worker deps.
     dramatiq = None
     RedisBroker = None
+
+
+RAW_LOG_CLEANUP_INTERVAL_SECONDS = 3_600
+_raw_log_cleanup_lock = threading.Lock()
+_raw_log_cleanup_times: dict[str, float] = {}
 
 
 def configure_collection_broker(
@@ -51,6 +63,50 @@ def get_collection_executor(session: Session) -> SSHCommandExecutor:
     return DatabaseSSHCommandExecutor(session, AsyncSSHRemoteRunner())
 
 
+def cleanup_raw_logs_if_due(
+    session: Session,
+    raw_log_store: FileRawLogStore,
+    *,
+    now: datetime | None = None,
+    monotonic_seconds: float | None = None,
+) -> None:
+    root_key = str(raw_log_store.root.absolute())
+    current_monotonic = time.monotonic() if monotonic_seconds is None else monotonic_seconds
+    with _raw_log_cleanup_lock:
+        last_cleanup = _raw_log_cleanup_times.get(root_key)
+        if last_cleanup is not None and current_monotonic - last_cleanup < RAW_LOG_CLEANUP_INTERVAL_SECONDS:
+            return
+        _raw_log_cleanup_times[root_key] = current_monotonic
+
+    retention_days = _raw_log_retention_days()
+    try:
+        raw_log_store.cleanup_expired(retention_days=retention_days, now=now)
+    except Exception as exc:
+        session.rollback()
+        try:
+            session.add(
+                SystemAuditLog(
+                    event_type="raw_log_cleanup_failed",
+                    payload={
+                        "error_type": type(exc).__name__,
+                        "retention_days": retention_days,
+                        "root_hash": sha256_hex(root_key),
+                    },
+                )
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+
+
+def _raw_log_retention_days() -> int:
+    try:
+        configured = int(os.getenv("SMARTOPS_RAW_LOG_RETENTION_DAYS", "30"))
+    except ValueError:
+        return 30
+    return configured if configured > 0 else 30
+
+
 def enqueue_collection_run(run_id: str) -> None:
     send = getattr(run_collection_job_task, "send", None)
     if send is None:
@@ -63,7 +119,9 @@ def run_collection_job_worker(
     run_id: str,
     raw_log_store: FileRawLogStore,
     executor: SSHCommandExecutor,
+    notification_publisher: DeliveryPublisher | None = None,
 ) -> dict[str, Any]:
+    cleanup_raw_logs_if_due(session, raw_log_store)
     repository = CollectionRunRepository(session)
     claimed_run = repository.claim(run_id)
     if claimed_run is None:
@@ -85,10 +143,8 @@ def run_collection_job_worker(
         )
         if finished_run is None:
             raise CollectionExecutionError(f"collection run could not be finished: {run_id}")
-        publish_pending_incident_notifications(session)
     except Exception as exc:
         session.rollback()
-        discard_pending_incident_notifications(session)
         total_assets = _run_asset_count(session, run_id)
         repository.finish(
             run_id=run_id,
@@ -99,6 +155,12 @@ def run_collection_job_worker(
             error_summary=f"{type(exc).__name__}: {exc}",
         )
         raise
+
+    publish_notification_deliveries(
+        session,
+        delivery_ids_for_run(session, run_id),
+        publish=notification_publisher,
+    )
 
     return {
         "run_id": run_id,
@@ -178,6 +240,7 @@ def _collection_result_to_dict(result: CollectionResult) -> dict[str, Any]:
 __all__ = [
     "CollectionExecutionError",
     "configure_collection_broker",
+    "cleanup_raw_logs_if_due",
     "execute_collection_run_message",
     "get_collection_executor",
     "enqueue_collection_run",

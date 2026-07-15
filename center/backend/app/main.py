@@ -459,7 +459,9 @@ def run_collection_job(
         ) from exc
     try:
         enqueue(run.run_id)
+        runs.mark_enqueued(run.run_id, datetime.now(timezone.utc))
     except Exception as exc:
+        session.rollback()
         session.add(
             SystemAuditLog(
                 event_type="collection_enqueue_failed",
@@ -467,7 +469,7 @@ def run_collection_job(
                     "job_id": job_id,
                     "run_id": run.run_id,
                     "trigger_source": "manual",
-                    "error": str(exc),
+                    "error_type": type(exc).__name__,
                 },
             )
         )

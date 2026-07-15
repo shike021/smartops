@@ -10,7 +10,9 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.schema import CreateIndex
+from sqlalchemy.schema import CreateIndex, CreateTable
+
+from center.backend.app.db import session as center_db_session
 
 from center.backend.app.db.session import (
     CollectionRunActiveConflictMigrationError,
@@ -41,9 +43,42 @@ def test_center_database_metadata_contains_commercial_v1_core_tables() -> None:
         "im_channels",
         "license_status",
         "system_audit_logs",
+        "notification_outbox_events",
+        "notification_outbox_deliveries",
     }
 
     assert expected_tables.issubset(set(CenterBase.metadata.tables))
+
+
+def test_new_center_timestamp_columns_compile_with_timezone_on_postgresql() -> None:
+    table_names = (
+        "collection_jobs",
+        "collection_runs",
+        "notification_outbox_events",
+        "notification_outbox_deliveries",
+    )
+
+    postgres_ddl = "\n".join(
+        str(CreateTable(CenterBase.metadata.tables[name]).compile(dialect=postgresql.dialect()))
+        for name in table_names
+    )
+    sqlite_ddl = "\n".join(
+        str(CreateTable(CenterBase.metadata.tables[name]).compile(dialect=sqlite.dialect()))
+        for name in table_names
+    )
+
+    assert "next_run_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
+    assert "last_run_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
+    assert "last_enqueued_at TIMESTAMP WITH TIME ZONE" in postgres_ddl
+    assert postgres_ddl.count("TIMESTAMP WITH TIME ZONE") >= 8
+    assert "next_run_at DATETIME" in sqlite_ddl
+    assert "last_run_at DATETIME" in sqlite_ddl
+    assert "last_enqueued_at DATETIME" in sqlite_ddl
+
+
+def test_lightweight_migration_timestamp_type_contract_is_dialect_specific() -> None:
+    assert center_db_session._timestamp_column_type("postgresql") == "TIMESTAMP WITH TIME ZONE"
+    assert center_db_session._timestamp_column_type("sqlite") == "DATETIME"
 
 
 def test_collection_run_active_unique_index_has_postgresql_and_sqlite_predicates() -> None:
@@ -70,6 +105,29 @@ def test_collection_run_active_unique_index_migration_is_idempotent() -> None:
 
     indexes = {index["name"]: index for index in inspect(engine).get_indexes("collection_runs")}
     assert indexes["uq_collection_runs_one_active_per_job"]["unique"] == 1
+
+
+def test_collection_run_last_enqueued_at_migration_is_idempotent() -> None:
+    engine, _ = create_center_session_factory()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE collection_runs (
+                    run_id VARCHAR(64) PRIMARY KEY,
+                    job_id VARCHAR(64) NOT NULL,
+                    status VARCHAR(32) NOT NULL
+                )
+                """
+            )
+        )
+
+    initialize_center_database(engine)
+    initialize_center_database(engine)
+
+    columns = {column["name"]: column for column in inspect(engine).get_columns("collection_runs")}
+    assert "last_enqueued_at" in columns
+    assert str(columns["last_enqueued_at"]["type"]).upper() == "DATETIME"
 
 
 def test_collection_run_active_unique_index_migration_reports_existing_conflicts_without_deleting() -> None:

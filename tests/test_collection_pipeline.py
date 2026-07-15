@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import gzip
 import logging
+import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from inspect import signature
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -13,17 +16,26 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from aiops_common.rules import Incident
+from aiops_common.crypto import sha256_hex
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
-from center.backend.app.models import Asset, CollectionJob, IMChannel, SystemAuditLog
+from center.backend.app.models import (
+    Asset,
+    CollectionJob,
+    IMChannel,
+    NotificationOutboxDelivery,
+    NotificationOutboxEvent,
+    SystemAuditLog,
+)
 from center.backend.app.models import CollectionRun as CollectionRunModel
 from center.backend.app.models import Incident as IncidentModel
 from center.backend.app.models import LogEvent as LogEventModel
-from center.backend.app.collector.runner import CommandOutput, FileRawLogStore, StaticTemplateCollector
+from center.backend.app.collector.runner import CommandOutput, FileRawLogStore, StaticTemplateCollector, _safe_path_segment
 from center.backend.app.collector.templates import CADDY_BASIC_COLLECT, NGINX_BASIC_COLLECT, default_collection_templates
 from center.backend.app.services.collection_execution import execute_collection_job
 from center.backend.app.services.collection_results import persist_collection_result
 from center.backend.app.services.im_channels import seal_webhook_url
 from center.backend.app.services.incidents import build_incidents_from_log_events
+from center.backend.app.services.notification_outbox import publish_notification_deliveries
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
 from center.backend.app.worker import collection as collection_worker
 
@@ -47,8 +59,12 @@ def test_file_raw_log_store_writes_gzip_block_and_indexes_lines(tmp_path) -> Non
     assert events[0].fingerprint == events[1].fingerprint
     assert all(len(event.event_id or "") <= 64 for event in events)
 
-    raw_path = tmp_path / "run_001" / "nginx-01" / "nginx_error_log.gz"
-    assert events[0].raw_block_path == str(raw_path)
+    raw_path = Path(events[0].raw_block_path)
+    relative_parts = raw_path.relative_to(tmp_path).parts
+    assert len(relative_parts) == 3
+    assert re.fullmatch(r"run_001-[0-9a-f]{12}", relative_parts[0])
+    assert re.fullmatch(r"nginx-01-[0-9a-f]{12}", relative_parts[1])
+    assert re.fullmatch(r"nginx_error_log-[0-9a-f]{12}\.gz", relative_parts[2])
     with gzip.open(raw_path, "rt", encoding="utf-8") as raw_file:
         assert "upstream timed out" in raw_file.read()
 
@@ -85,6 +101,141 @@ def test_file_raw_log_store_uses_stable_collision_free_sanitized_paths(tmp_path)
     assert first[0].raw_block_path == repeated[0].raw_block_path
     assert "asset_a-" in first[0].raw_block_path
     assert "asset_a-" in second[0].raw_block_path
+
+
+def test_file_raw_log_store_clean_segment_cannot_collide_with_unsafe_encoding(tmp_path) -> None:
+    store = FileRawLogStore(root=tmp_path)
+    unsafe_asset_id = "asset/a"
+    old_unsafe_encoding = f"asset_a-{sha256_hex(unsafe_asset_id)[:12]}"
+
+    unsafe = store.write_command_output(
+        collection_run_id="run-clean-collision",
+        asset_id=unsafe_asset_id,
+        asset_type="nginx",
+        source_type="status",
+        stdout="unsafe\n",
+        stderr="",
+    )
+    clean = store.write_command_output(
+        collection_run_id="run-clean-collision",
+        asset_id=old_unsafe_encoding,
+        asset_type="nginx",
+        source_type="status",
+        stdout="clean\n",
+        stderr="",
+    )
+
+    assert unsafe[0].raw_block_path != clean[0].raw_block_path
+    with gzip.open(unsafe[0].raw_block_path, "rt", encoding="utf-8") as raw_file:
+        assert raw_file.read() == "unsafe\n"
+    with gzip.open(clean[0].raw_block_path, "rt", encoding="utf-8") as raw_file:
+        assert raw_file.read() == "clean\n"
+
+
+def test_raw_log_cleanup_deletes_only_expired_gzip_and_empty_directories_without_following_symlinks(tmp_path) -> None:
+    root = tmp_path / "raw"
+    outside = tmp_path / "outside"
+    expired_at = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 16, tzinfo=timezone.utc)
+    expired_file = root / "old-run" / "asset" / "expired.gz"
+    fresh_file = root / "fresh-run" / "asset" / "fresh.gz"
+    outside_file = outside / "outside.gz"
+    expired_file.parent.mkdir(parents=True)
+    fresh_file.parent.mkdir(parents=True)
+    outside.mkdir()
+    expired_file.write_bytes(b"old")
+    fresh_file.write_bytes(b"fresh")
+    outside_file.write_bytes(b"outside")
+    os.utime(expired_file, (expired_at.timestamp(), expired_at.timestamp()))
+    os.utime(outside_file, (expired_at.timestamp(), expired_at.timestamp()))
+    (root / "linked-file.gz").symlink_to(outside_file)
+    (root / "linked-dir").symlink_to(outside, target_is_directory=True)
+
+    result = FileRawLogStore(root).cleanup_expired(retention_days=30, now=now)
+
+    assert result.deleted_files == 1
+    assert result.deleted_directories == 2
+    assert not expired_file.exists()
+    assert fresh_file.exists()
+    assert outside_file.exists()
+    assert (root / "linked-file.gz").is_symlink()
+    assert (root / "linked-dir").is_symlink()
+
+
+@pytest.mark.parametrize("configured_value", ["invalid", "0", "-7"])
+def test_worker_raw_log_cleanup_uses_default_retention_and_throttles_by_root(
+    tmp_path,
+    monkeypatch,
+    configured_value,
+) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    root = tmp_path / configured_value
+    store = FileRawLogStore(root)
+    now = datetime(2026, 7, 16, tzinfo=timezone.utc)
+    first_expired = root / "first" / "expired.gz"
+    first_expired.parent.mkdir(parents=True)
+    first_expired.write_bytes(b"old")
+    expired_at = now - timedelta(days=31)
+    os.utime(first_expired, (expired_at.timestamp(), expired_at.timestamp()))
+    monkeypatch.setenv("SMARTOPS_RAW_LOG_RETENTION_DAYS", configured_value)
+
+    with session_factory() as session:
+        collection_worker.cleanup_raw_logs_if_due(
+            session,
+            store,
+            now=now,
+            monotonic_seconds=100.0,
+        )
+        assert not first_expired.exists()
+
+        second_expired = root / "second" / "expired.gz"
+        second_expired.parent.mkdir(parents=True)
+        second_expired.write_bytes(b"old")
+        os.utime(second_expired, (expired_at.timestamp(), expired_at.timestamp()))
+        collection_worker.cleanup_raw_logs_if_due(
+            session,
+            store,
+            now=now,
+            monotonic_seconds=101.0,
+        )
+        assert second_expired.exists()
+
+        collection_worker.cleanup_raw_logs_if_due(
+            session,
+            store,
+            now=now,
+            monotonic_seconds=3_701.0,
+        )
+        assert not second_expired.exists()
+
+
+def test_worker_raw_log_cleanup_failure_is_safely_audited_and_does_not_block_run(tmp_path, monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    secret_root = tmp_path / "raw-secret-token"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret_root.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("SMARTOPS_RAW_LOG_RETENTION_DAYS", "30")
+
+    with session_factory() as session:
+        response = collection_worker.run_collection_job_worker(
+            session=session,
+            run_id="missing-run",
+            raw_log_store=FileRawLogStore(secret_root),
+            executor=lambda *_args: CommandOutput(stdout="", stderr="", exit_code=0),
+        )
+
+        assert response == {"run_id": "missing-run", "status": "ignored"}
+        audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "raw_log_cleanup_failed"))
+        assert audit is not None
+        assert audit.payload == {
+            "error_type": "ValueError",
+            "retention_days": 30,
+            "root_hash": sha256_hex(str(secret_root.absolute())),
+        }
+        assert "raw-secret-token" not in str(audit.payload)
 
 
 def test_template_collector_executes_commands_and_builds_nginx_incident(tmp_path) -> None:
@@ -156,7 +307,13 @@ def test_template_collector_executes_commands_and_builds_caddy_incidents(tmp_pat
         "caddy_service_status",
         "caddy_config_status",
     }
-    with gzip.open(tmp_path / "run_caddy_001" / "caddy-01" / "caddy_access_5xx.gz", "rt", encoding="utf-8") as raw_file:
+    caddy_access_path = (
+        tmp_path
+        / _safe_path_segment("run_caddy_001")
+        / _safe_path_segment("caddy-01")
+        / f'{_safe_path_segment("caddy_access_5xx")}.gz'
+    )
+    with gzip.open(caddy_access_path, "rt", encoding="utf-8") as raw_file:
         assert '"status":502' in raw_file.read()
 
     incidents: list[Incident] = build_incidents_from_log_events(result.events)
@@ -361,9 +518,70 @@ def test_collection_run_worker_claims_once_and_uses_one_run_for_multiple_assets(
 
         stored_events = list(session.scalars(select(LogEventModel).order_by(LogEventModel.asset_id, LogEventModel.source_type)))
         assert {event.asset_id for event in stored_events} == {"asset_worker_1", "asset_worker_2"}
-        assert all(f"/{event.asset_id}/" in str(event.raw_block_path) for event in stored_events)
-        assert (tmp_path / "run_worker_once" / "asset_worker_1" / "nginx_error_log.gz").is_file()
-        assert (tmp_path / "run_worker_once" / "asset_worker_2" / "nginx_error_log.gz").is_file()
+        expected_paths = {
+            str(
+                tmp_path
+                / _safe_path_segment("run_worker_once")
+                / _safe_path_segment(event.asset_id)
+                / f"{_safe_path_segment(event.source_type)}.gz"
+            )
+            for event in stored_events
+        }
+        assert {str(event.raw_block_path) for event in stored_events} == expected_paths
+        assert all(Path(raw_path).is_file() for raw_path in expected_paths)
+
+
+def test_collection_worker_keeps_successful_run_when_one_outbox_publish_fails(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    secret_error = "redis://worker:never-log@redis"
+    published: list[str] = []
+    with session_factory() as session:
+        session.add_all(
+            [
+                Asset(asset_id="asset_fanout", hostname="fanout", ip="10.0.0.87", asset_type="nginx", os_type="linux"),
+                CollectionJob(
+                    job_id="job_fanout",
+                    name="fanout",
+                    asset_ids=["asset_fanout"],
+                    template_id="nginx_basic_collect",
+                    schedule="manual",
+                ),
+                CollectionRunModel(run_id="run_fanout", job_id="job_fanout", status="queued", trigger_source="manual"),
+                IMChannel(channel_id="channel_a", channel_type="feishu", webhook_url_encrypted="sealed", enabled=True),
+                IMChannel(channel_id="channel_b", channel_type="wecom", webhook_url_encrypted="sealed", enabled=True),
+            ]
+        )
+        session.commit()
+
+        def publish(delivery_id: str) -> None:
+            published.append(delivery_id)
+            if len(published) == 1:
+                raise RuntimeError(secret_error)
+
+        response = collection_worker.run_collection_job_worker(
+            session=session,
+            run_id="run_fanout",
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset, command, _timeout: (
+                CommandOutput(stdout='10.0.0.1 - - "GET /api" 502\n', stderr="", exit_code=0)
+                if "access.log" in command
+                else CommandOutput(stdout="healthy\nSMARTOPS_EXIT_CODE=0\n", stderr="", exit_code=0)
+            ),
+            notification_publisher=publish,
+        )
+
+        assert response["status"] == "success"
+        assert session.get(CollectionRunModel, "run_fanout").status == "success"
+        deliveries = list(session.scalars(select(NotificationOutboxDelivery).order_by(NotificationOutboxDelivery.delivery_id)))
+        assert len(deliveries) == 2
+        assert [delivery.status for delivery in deliveries] == ["pending", "queued"]
+        audit = session.scalar(
+            select(SystemAuditLog).where(SystemAuditLog.event_type == "incident_notification_enqueue_failed")
+        )
+        assert audit is not None
+        assert audit.payload["error_type"] == "RuntimeError"
+        assert secret_error not in str(audit.payload)
 
 
 def test_collection_run_worker_counts_failed_assets_and_summarizes_each_failure(tmp_path) -> None:
@@ -703,10 +921,13 @@ def test_inactive_service_is_not_hidden_by_successful_configuration_check(tmp_pa
     assert {incident.rule_id for incident in build_incidents_from_log_events(result.events)} == {"nginx_service_inactive"}
 
 
-def test_persist_collection_result_publishes_new_incident_after_commit_to_enabled_channels(tmp_path, monkeypatch) -> None:
+def test_persist_collection_result_commits_outbox_before_publishing_enabled_channel_deliveries(
+    tmp_path,
+    monkeypatch,
+) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
-    published: list[tuple[str, str]] = []
+    published: list[str] = []
 
     with session_factory() as session:
         session.add_all(
@@ -727,11 +948,13 @@ def test_persist_collection_result_publishes_new_incident_after_commit_to_enable
 
         monkeypatch.setattr(session, "commit", recording_commit)
 
-        def publish(channel_id: str, incident_id: str) -> None:
+        def publish(delivery_id: str) -> None:
             assert committed is True
             with session_factory() as committed_session:
-                assert committed_session.get(IncidentModel, incident_id) is not None
-            published.append((channel_id, incident_id))
+                delivery = committed_session.get(NotificationOutboxDelivery, delivery_id)
+                assert delivery is not None
+                assert delivery.status == "pending"
+            published.append(delivery_id)
 
         persist_collection_result(
             session,
@@ -740,13 +963,54 @@ def test_persist_collection_result_publishes_new_incident_after_commit_to_enable
             publish_notification=publish,
         )
 
-    assert published == [("enabled", "inc_nginx_5xx_detected_asset_notify")]
+        event = session.scalar(select(NotificationOutboxEvent))
+        delivery = session.scalar(select(NotificationOutboxDelivery))
+        assert event is not None
+        assert event.incident_id == "inc_nginx_5xx_detected_asset_notify"
+        assert event.source_run_id == "run_notify_new"
+        assert event.event_kind == "new"
+        assert event.severity == "high"
+        assert delivery is not None
+        assert delivery.event_id == event.event_id
+        assert delivery.channel_id == "enabled"
+        assert delivery.status == "queued"
+
+    assert published == [delivery.delivery_id]
+
+
+def test_collection_result_rollback_discards_incident_event_and_all_delivery_rows(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.add_all(
+            [
+                Asset(asset_id="asset_rollback", hostname="rollback", ip="10.0.0.86", asset_type="nginx", os_type="linux"),
+                IMChannel(channel_id="first", channel_type="feishu", webhook_url_encrypted="sealed", enabled=True),
+                IMChannel(channel_id="second", channel_type="wecom", webhook_url_encrypted="sealed", enabled=True),
+            ]
+        )
+        session.commit()
+
+        persist_collection_result(
+            session,
+            job_id="job_notify",
+            result=_nginx_5xx_result("run_notify_rollback", "asset_rollback", tmp_path),
+            commit=False,
+        )
+
+        assert session.scalar(select(NotificationOutboxEvent)) is not None
+        assert len(list(session.scalars(select(NotificationOutboxDelivery)))) == 2
+        session.rollback()
+        assert session.scalar(select(IncidentModel)) is None
+        assert session.scalar(select(NotificationOutboxEvent)) is None
+        assert session.scalar(select(NotificationOutboxDelivery)) is None
 
 
 def test_persist_collection_result_notifies_only_on_creation_or_severity_upgrade(tmp_path) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
-    published: list[tuple[str, str]] = []
+    published: list[str] = []
 
     with session_factory() as session:
         session.add_all(
@@ -756,7 +1020,7 @@ def test_persist_collection_result_notifies_only_on_creation_or_severity_upgrade
             ]
         )
         session.commit()
-        publisher = lambda *args: published.append(args)
+        publisher = published.append
 
         persist_collection_result(
             session,
@@ -783,10 +1047,14 @@ def test_persist_collection_result_notifies_only_on_creation_or_severity_upgrade
             publish_notification=publisher,
         )
 
-    assert published == [
-        ("enabled", "inc_nginx_5xx_detected_asset_change"),
-        ("enabled", "inc_nginx_5xx_detected_asset_change"),
-    ]
+        events = list(session.scalars(select(NotificationOutboxEvent).order_by(NotificationOutboxEvent.created_at)))
+        deliveries = list(session.scalars(select(NotificationOutboxDelivery).order_by(NotificationOutboxDelivery.created_at)))
+
+    assert [event.event_kind for event in events] == ["new", "severity_upgrade"]
+    assert [event.source_run_id for event in events] == ["run_notify_first", "run_notify_upgrade"]
+    assert len({event.event_id for event in events}) == 2
+    assert len({delivery.delivery_id for delivery in deliveries}) == 2
+    assert published == [delivery.delivery_id for delivery in deliveries]
 
 
 def test_notification_actor_loads_database_records_and_uses_configured_webhook_adapter(monkeypatch) -> None:
@@ -796,10 +1064,12 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     deliveries: list[dict[str, object]] = []
+    delivery_id = "nod_real"
 
     with session_factory() as session:
         session.add_all(
             [
+                CollectionRunModel(run_id="run_notify_actor", job_id="job_notify", status="success"),
                 IMChannel(
                     channel_id="im_real",
                     channel_type="feishu",
@@ -814,6 +1084,19 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
                     status="open",
                     asset_ids=["nginx-01"],
                     evidence={"source_types": ["nginx_service_status"]},
+                ),
+                NotificationOutboxEvent(
+                    event_id="noe_real",
+                    incident_id="inc_real",
+                    source_run_id="run_notify_actor",
+                    event_kind="new",
+                    severity="high",
+                ),
+                NotificationOutboxDelivery(
+                    delivery_id=delivery_id,
+                    event_id="noe_real",
+                    channel_id="im_real",
+                    status="pending",
                 ),
             ]
         )
@@ -830,13 +1113,12 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
         )
 
     response = notification_worker.send_incident_notification(
-        "im_real",
-        "inc_real",
+        delivery_id,
         session_factory=session_factory,
         adapter=recording_adapter,
     )
 
-    assert response == {"channel_id": "im_real", "incident_id": "inc_real", "status": "sent"}
+    assert response == {"delivery_id": delivery_id, "status": "delivered"}
     assert deliveries == [
         {
             "channel_type": "feishu",
@@ -845,14 +1127,33 @@ def test_notification_actor_loads_database_records_and_uses_configured_webhook_a
                 "title": "SmartOps 事件告警：Nginx service inactive",
                 "risk_level": "high",
                 "approval_url": "/incidents/inc_real",
+                "delivery_id": delivery_id,
             },
             "signing_secret": "signing-secret",
         }
     ]
     with session_factory() as session:
+        stored_delivery = session.get(NotificationOutboxDelivery, delivery_id)
+        assert stored_delivery is not None
+        assert stored_delivery.status == "delivered"
+        assert stored_delivery.attempts == 1
+        assert stored_delivery.delivered_at is not None
         audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "incident_notification_sent"))
         assert audit is not None
-        assert audit.payload == {"channel_id": "im_real", "channel_type": "feishu", "incident_id": "inc_real"}
+        assert audit.payload == {
+            "delivery_id": delivery_id,
+            "channel_id": "im_real",
+            "channel_type": "feishu",
+            "incident_id": "inc_real",
+        }
+
+    duplicate = notification_worker.send_incident_notification(
+        delivery_id,
+        session_factory=session_factory,
+        adapter=recording_adapter,
+    )
+    assert duplicate == {"delivery_id": delivery_id, "status": "ignored"}
+    assert len(deliveries) == 1
 
 
 def test_notification_actor_records_safe_failure_and_has_finite_retries(monkeypatch, caplog) -> None:
@@ -862,9 +1163,11 @@ def test_notification_actor_records_safe_failure_and_has_finite_retries(monkeypa
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     secret_url = "https://im.example.test/hook/never-log-this"
+    delivery_id = "nod_failure"
     with session_factory() as session:
         session.add_all(
             [
+                CollectionRunModel(run_id="run_notify_failure", job_id="job_notify", status="success"),
                 IMChannel(
                     channel_id="im_failure",
                     channel_type="wecom",
@@ -879,6 +1182,19 @@ def test_notification_actor_records_safe_failure_and_has_finite_retries(monkeypa
                     asset_ids=["caddy-01"],
                     evidence={},
                 ),
+                NotificationOutboxEvent(
+                    event_id="noe_failure",
+                    incident_id="inc_failure",
+                    source_run_id="run_notify_failure",
+                    event_kind="new",
+                    severity="medium",
+                ),
+                NotificationOutboxDelivery(
+                    delivery_id=delivery_id,
+                    event_id="noe_failure",
+                    channel_id="im_failure",
+                    status="queued",
+                ),
             ]
         )
         session.commit()
@@ -891,16 +1207,21 @@ def test_notification_actor_records_safe_failure_and_has_finite_retries(monkeypa
         match="incident notification delivery failed",
     ):
         notification_worker.send_incident_notification(
-            "im_failure",
-            "inc_failure",
+            delivery_id,
             session_factory=session_factory,
             adapter=failing_adapter,
         )
 
     with session_factory() as session:
+        stored_delivery = session.get(NotificationOutboxDelivery, delivery_id)
+        assert stored_delivery is not None
+        assert stored_delivery.status == "retryable"
+        assert stored_delivery.attempts == 1
+        assert stored_delivery.last_error_type == "RuntimeError"
         audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "incident_notification_failed"))
         assert audit is not None
         assert audit.payload == {
+            "delivery_id": delivery_id,
             "channel_id": "im_failure",
             "channel_type": "wecom",
             "incident_id": "inc_failure",
@@ -909,6 +1230,164 @@ def test_notification_actor_records_safe_failure_and_has_finite_retries(monkeypa
         assert "never-log-this" not in str(audit.payload)
     assert "never-log-this" not in caplog.text
     assert notification_worker.send_incident_notification_task.options["max_retries"] == 3
+
+    for _ in range(2):
+        with pytest.raises(notification_worker.IncidentNotificationDeliveryError):
+            notification_worker.send_incident_notification(
+                delivery_id,
+                session_factory=session_factory,
+                adapter=failing_adapter,
+            )
+    terminal = notification_worker.send_incident_notification(
+        delivery_id,
+        session_factory=session_factory,
+        adapter=failing_adapter,
+    )
+    assert terminal == {"delivery_id": delivery_id, "status": "failed"}
+    with session_factory() as session:
+        stored_delivery = session.get(NotificationOutboxDelivery, delivery_id)
+        assert stored_delivery.status == "failed"
+        assert stored_delivery.attempts == 4
+
+
+def test_publisher_does_not_overwrite_delivery_consumed_before_queued_mark(monkeypatch) -> None:
+    from center.backend.app.worker import notifications as notification_worker
+
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    adapter_calls: list[str] = []
+    delivery_id = "nod_publish_consume_race"
+    with session_factory() as session:
+        _add_notification_delivery_fixture(
+            session,
+            delivery_id=delivery_id,
+            event_id="noe_publish_consume_race",
+            run_id="run_publish_consume_race",
+            channel_id="im_publish_consume_race",
+            incident_id="inc_publish_consume_race",
+            status="pending",
+        )
+
+        def consume_immediately(published_delivery_id: str) -> None:
+            response = notification_worker.send_incident_notification(
+                published_delivery_id,
+                session_factory=session_factory,
+                adapter=lambda *_args: adapter_calls.append(published_delivery_id),
+            )
+            assert response == {"delivery_id": delivery_id, "status": "delivered"}
+
+        queued = publish_notification_deliveries(session, [delivery_id], publish=consume_immediately)
+
+        session.expire_all()
+        delivery = session.get(NotificationOutboxDelivery, delivery_id)
+        assert queued == []
+        assert delivery.status == "delivered"
+        assert delivery.attempts == 1
+        assert adapter_calls == [delivery_id]
+
+
+def test_two_notification_actors_atomically_claim_one_delivery(monkeypatch, tmp_path) -> None:
+    from center.backend.app.worker import notifications as notification_worker
+
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    database_path = tmp_path / "notification-claim.db"
+    engine = create_engine(
+        f"sqlite+pysqlite:///{database_path}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+        future=True,
+    )
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+    initialize_database(engine)
+    delivery_id = "nod_atomic_claim"
+    with session_factory() as session:
+        _add_notification_delivery_fixture(
+            session,
+            delivery_id=delivery_id,
+            event_id="noe_atomic_claim",
+            run_id="run_atomic_claim",
+            channel_id="im_atomic_claim",
+            incident_id="inc_atomic_claim",
+            status="queued",
+        )
+
+    adapter_started = threading.Event()
+    release_adapter = threading.Event()
+    adapter_calls: list[str] = []
+
+    def blocking_adapter(*_args) -> None:
+        adapter_calls.append(delivery_id)
+        adapter_started.set()
+        assert release_adapter.wait(timeout=5)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            notification_worker.send_incident_notification,
+            delivery_id,
+            session_factory=session_factory,
+            adapter=blocking_adapter,
+        )
+        assert adapter_started.wait(timeout=5)
+        duplicate = pool.submit(
+            notification_worker.send_incident_notification,
+            delivery_id,
+            session_factory=session_factory,
+            adapter=blocking_adapter,
+        )
+        assert duplicate.result(timeout=5) == {"delivery_id": delivery_id, "status": "ignored"}
+        release_adapter.set()
+        assert first.result(timeout=5) == {"delivery_id": delivery_id, "status": "delivered"}
+
+    assert adapter_calls == [delivery_id]
+    with session_factory() as session:
+        delivery = session.get(NotificationOutboxDelivery, delivery_id)
+        assert delivery.status == "delivered"
+        assert delivery.attempts == 1
+
+
+def _add_notification_delivery_fixture(
+    session,
+    *,
+    delivery_id: str,
+    event_id: str,
+    run_id: str,
+    channel_id: str,
+    incident_id: str,
+    status: str,
+) -> None:
+    session.add_all(
+        [
+            CollectionRunModel(run_id=run_id, job_id="job_notify", status="success"),
+            IMChannel(
+                channel_id=channel_id,
+                channel_type="feishu",
+                webhook_url_encrypted=seal_webhook_url(f"https://im.example.test/hook/{channel_id}"),
+                enabled=True,
+            ),
+            IncidentModel(
+                incident_id=incident_id,
+                title="Atomic notification",
+                severity="high",
+                status="open",
+                asset_ids=["asset-01"],
+                evidence={},
+            ),
+            NotificationOutboxEvent(
+                event_id=event_id,
+                incident_id=incident_id,
+                source_run_id=run_id,
+                event_kind="new",
+                severity="high",
+            ),
+            NotificationOutboxDelivery(
+                delivery_id=delivery_id,
+                event_id=event_id,
+                channel_id=channel_id,
+                status=status,
+            ),
+        ]
+    )
+    session.commit()
 
 
 def _nginx_5xx_result(run_id: str, asset_id: str, tmp_path):

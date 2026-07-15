@@ -8,12 +8,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from center.backend.app.collector.runner import CollectionResult, CollectedLogEvent
-from center.backend.app.models import CollectionRun, IMChannel, Incident, LogEvent, SystemAuditLog
+from center.backend.app.models import CollectionRun, Incident, LogEvent, SystemAuditLog
 from center.backend.app.services.incidents import build_incidents_from_log_events
+from center.backend.app.services.notification_outbox import (
+    DeliveryPublisher,
+    create_incident_notification_event,
+    publish_notification_deliveries,
+)
 
 
-NotificationPublisher = Callable[[str, str], None]
-_PENDING_NOTIFICATION_KEY = "pending_incident_notification_ids"
+NotificationPublisher = DeliveryPublisher
 _SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
@@ -41,11 +45,20 @@ def persist_collection_result(
         _upsert_log_event(session, event)
 
     incidents: list[Incident] = []
+    delivery_ids: list[str] = []
     for detected_incident in build_incidents_from_log_events(result.events):
-        incident, should_notify = _upsert_incident(session, detected_incident, result.collection_run_id)
+        incident, event_kind = _upsert_incident(session, detected_incident, result.collection_run_id)
         incidents.append(incident)
-        if should_notify:
-            _mark_incident_for_notification(session, incident.incident_id)
+        if event_kind is not None:
+            delivery_ids.extend(
+                create_incident_notification_event(
+                    session,
+                    incident_id=incident.incident_id,
+                    source_run_id=result.collection_run_id,
+                    event_kind=event_kind,
+                    severity=incident.severity,
+                )
+            )
     session.add(
         SystemAuditLog(
             event_type="collection_result_persisted",
@@ -62,7 +75,7 @@ def persist_collection_result(
         session.commit()
         for incident in incidents:
             session.refresh(incident)
-        publish_pending_incident_notifications(session, publish_notification=publish_notification)
+        publish_notification_deliveries(session, delivery_ids, publish=publish_notification)
     else:
         session.flush()
     return incidents
@@ -79,30 +92,6 @@ def defer_collection_result_commits(session: Session) -> Iterator[None]:
             session.info.pop("defer_collection_result_commits", None)
         else:
             session.info["defer_collection_result_commits"] = previous
-
-
-def publish_pending_incident_notifications(
-    session: Session,
-    *,
-    publish_notification: NotificationPublisher | None = None,
-) -> None:
-    pending_incident_ids = list(session.info.get(_PENDING_NOTIFICATION_KEY) or [])
-    if not pending_incident_ids:
-        return
-    channel_ids = list(
-        session.scalars(
-            select(IMChannel.channel_id).where(IMChannel.enabled.is_(True)).order_by(IMChannel.channel_id)
-        )
-    )
-    publisher = publish_notification or _enqueue_incident_notification
-    for incident_id in pending_incident_ids:
-        for channel_id in channel_ids:
-            publisher(channel_id, incident_id)
-    session.info.pop(_PENDING_NOTIFICATION_KEY, None)
-
-
-def discard_pending_incident_notifications(session: Session) -> None:
-    session.info.pop(_PENDING_NOTIFICATION_KEY, None)
 
 
 def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
@@ -129,7 +118,7 @@ def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
     return record
 
 
-def _upsert_incident(session: Session, incident, collection_run_id: str) -> tuple[Incident, bool]:
+def _upsert_incident(session: Session, incident, collection_run_id: str) -> tuple[Incident, str | None]:
     event_ids = [event.event_id for event in incident.related_events if event.event_id]
     evidence = {
         "collection_run_id": collection_run_id,
@@ -140,7 +129,7 @@ def _upsert_incident(session: Session, incident, collection_run_id: str) -> tupl
     }
     record = session.get(Incident, incident.incident_id)
     if record is None:
-        should_notify = True
+        event_kind = "new"
         record = Incident(
             incident_id=incident.incident_id,
             title=incident.title,
@@ -151,29 +140,21 @@ def _upsert_incident(session: Session, incident, collection_run_id: str) -> tupl
         )
         session.add(record)
     else:
-        should_notify = _severity_rank(incident.severity) > _severity_rank(record.severity)
+        event_kind = (
+            "severity_upgrade"
+            if _severity_rank(incident.severity) > _severity_rank(record.severity)
+            else None
+        )
         record.title = incident.title
         record.severity = incident.severity
         record.status = incident.status
         record.asset_ids = incident.asset_ids
         record.evidence = evidence
-    return record, should_notify
-
-
-def _mark_incident_for_notification(session: Session, incident_id: str) -> None:
-    pending = session.info.setdefault(_PENDING_NOTIFICATION_KEY, [])
-    if incident_id not in pending:
-        pending.append(incident_id)
+    return record, event_kind
 
 
 def _severity_rank(severity: str) -> int:
     return _SEVERITY_RANK.get(severity.lower(), -1)
-
-
-def _enqueue_incident_notification(channel_id: str, incident_id: str) -> None:
-    from center.backend.app.worker.notifications import enqueue_incident_notification
-
-    enqueue_incident_notification(channel_id, incident_id)
 
 
 def _first_event_timestamp(events: list[CollectedLogEvent]) -> datetime | None:

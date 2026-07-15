@@ -19,12 +19,20 @@ def dispatch_due_collection_jobs(
     session: Session,
     now: datetime,
     enqueue: Callable[[str], None],
+    *,
+    recovery_after_seconds: int = 120,
 ) -> list[str]:
     now_utc = _as_utc(now)
+    recovery_cutoff = now_utc - timedelta(seconds=max(60, recovery_after_seconds))
     pending_publications = [
         (run.run_id, run.job_id, run.trigger_source)
         for run in session.scalars(
-            select(CollectionRun).where(CollectionRun.status == "queued").order_by(CollectionRun.run_id)
+            select(CollectionRun)
+            .where(
+                CollectionRun.status == "queued",
+                (CollectionRun.last_enqueued_at.is_(None) | (CollectionRun.last_enqueued_at <= recovery_cutoff)),
+            )
+            .order_by(CollectionRun.run_id)
         )
     ]
     session.commit()
@@ -58,7 +66,9 @@ def dispatch_due_collection_jobs(
     for run_id, job_id, trigger_source in pending_publications:
         try:
             enqueue(run_id)
+            CollectionRunRepository(session).mark_enqueued(run_id, now_utc)
         except Exception as exc:
+            session.rollback()
             session.add(
                 SystemAuditLog(
                     event_type="collection_enqueue_failed",
@@ -66,7 +76,7 @@ def dispatch_due_collection_jobs(
                         "job_id": job_id,
                         "run_id": run_id,
                         "trigger_source": trigger_source,
-                        "error": str(exc),
+                        "error_type": type(exc).__name__,
                     },
                 )
             )
