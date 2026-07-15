@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy import inspect, select, text
 
 from center.backend.app.db.session import create_sqlite_memory_session_factory as create_center_session_factory
@@ -182,6 +183,52 @@ def test_collection_run_repository_finish_rejects_non_running_source_state() -> 
         assert stored_run is not None
         assert stored_run.status == "queued"
         assert stored_run.ended_at is None
+
+
+@pytest.mark.parametrize("terminal_status", ["partial_failure", "failed", "cancelled"])
+def test_collection_run_repository_finishes_running_run_with_each_allowed_terminal_status(
+    terminal_status: str,
+) -> None:
+    engine, session_factory = create_center_session_factory()
+    initialize_center_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            CollectionJob(
+                job_id="job_001",
+                name="nginx collect",
+                asset_ids=[],
+                template_id="nginx_basic_collect",
+            )
+        )
+        session.commit()
+
+    with session_factory() as session:
+        repository = CollectionRunRepository(session)
+        queued_run = repository.create_queued("job_001", "manual")
+        claimed_run = repository.claim(queued_run.run_id)
+
+        assert claimed_run is not None
+        assert claimed_run.status == "running"
+        assert claimed_run.started_at is not None
+
+        finished_run = repository.finish(
+            claimed_run.run_id,
+            terminal_status,
+            total_assets=3,
+            success_assets=1,
+            failed_assets=2,
+            error_summary=f"run ended with {terminal_status}",
+        )
+
+        assert finished_run is not None
+        assert finished_run.status == terminal_status
+        assert finished_run.total_assets == 3
+        assert finished_run.success_assets == 1
+        assert finished_run.failed_assets == 2
+        assert finished_run.error_summary == f"run ended with {terminal_status}"
+        assert finished_run.ended_at is not None
+        assert finished_run.ended_at >= claimed_run.started_at
 
 
 def test_lightweight_migration_backfills_collection_job_timezone_to_asia_shanghai() -> None:

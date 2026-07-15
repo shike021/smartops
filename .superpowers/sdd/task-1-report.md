@@ -83,3 +83,17 @@ Implemented Task 1 in `/Users/shike/work/郑书春/smartops` with strict TDD for
 - Output:
   - `........................................                                 [100%]`
   - `40 passed in 3.20s`
+
+## Remaining Review Fix Verification
+
+- Added parametrized positive coverage for `CollectionRunRepository.finish(...)` from `running` to:
+  - `partial_failure`
+  - `failed`
+  - `cancelled`
+- Each case verifies persisted status, total/success/failed counters, error summary, and `ended_at`.
+- Existing invalid-status and non-running-source rejection tests remain unchanged.
+- Command:
+  - `pytest tests/test_database_foundation.py tests/test_center_api_database_backing.py`
+- Exact output:
+  - `...........................................                              [100%]`
+  - `43 passed in 3.55s`
