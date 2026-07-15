@@ -1,17 +1,31 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-smartops}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartops}
       POSTGRES_DB: ${POSTGRES_DB:-smartops}
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   center-backend:
     image: smartops-center-backend
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: center/backend/Dockerfile
@@ -28,7 +42,7 @@ services:
       SMARTOPS_SECURE_COOKIES: ${SMARTOPS_SECURE_COOKIES:-0}
       SMARTOPS_AUTH_DISABLED: ${SMARTOPS_AUTH_DISABLED:-0}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
       - postgres
       - redis
@@ -36,27 +50,42 @@ services:
       - guard
     ports:
       - "127.0.0.1:${CENTER_BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   center-worker:
     image: smartops-center-worker
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: center/backend/Dockerfile
     command: ["dramatiq", "center.backend.app.worker.collection"]
     environment:
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SMARTOPS_RAW_LOG_ROOT: ${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
+      SMARTOPS_RAW_LOG_RETENTION_DAYS: ${SMARTOPS_RAW_LOG_RETENTION_DAYS:-30}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
     depends_on:
       - postgres
       - redis
       - guard
     volumes:
-      - center-raw-logs:/var/lib/smartops/raw-logs
+      - center-raw-logs:${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; assert b'dramatiq' in Path('/proc/1/cmdline').read_bytes()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   center-scheduler:
     image: smartops-center-scheduler
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: center/backend/Dockerfile
@@ -67,12 +96,21 @@ services:
       SMARTOPS_HEARTBEAT_INTERVAL_SECONDS: ${SMARTOPS_HEARTBEAT_INTERVAL_SECONDS:-900}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
       - postgres
+      - redis
       - cloud-backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; assert b'center.backend.app.scheduler.service' in Path('/proc/1/cmdline').read_bytes()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   cloud-backend:
     image: smartops-cloud-backend
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: cloud/backend/Dockerfile
@@ -94,6 +132,7 @@ services:
 
   guard:
     image: smartops-guard
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: guard/Dockerfile
@@ -102,6 +141,7 @@ services:
 
   center-frontend:
     image: smartops-center-frontend
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: center/frontend/Dockerfile
@@ -112,6 +152,7 @@ services:
 
   cloud-frontend:
     image: smartops-cloud-frontend
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: cloud/frontend/Dockerfile

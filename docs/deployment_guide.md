@@ -26,6 +26,49 @@ Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar
 5. Run `scripts/migrate.sh` after first startup or after an upgrade.
 6. Open the center frontend at `http://localhost:3000` unless ports were changed.
 
+## 自动巡检生产配置
+
+自动巡检由 `center-backend` 创建运行、`center-scheduler` 投递计划任务、`center-worker` 消费并执行 SSH 采集。三项服务必须使用完全相同的 `REDIS_URL`，默认值为 `redis://redis:6379/0`。不要把 API、调度器和 Worker 指向不同 Redis 实例或数据库编号，否则页面会出现长期停留在`排队中`的运行。
+
+在 `deploy/docker-compose/.env` 中确认：
+
+```bash
+REDIS_URL=redis://redis:6379/0
+SMARTOPS_RAW_LOG_ROOT=/var/lib/smartops/raw-logs
+SMARTOPS_RAW_LOG_RETENTION_DAYS=30
+```
+
+原始 gzip 日志保存在 Docker 命名卷 `center-raw-logs` 中，只有 `center-worker` 挂载该卷；Backend 和 Scheduler 不应读取或写入客户原始日志。默认原始日志保留策略为 30 天，结构化事件、事件闭环和审计记录不随原始日志一起删除。调整保留天数后应重建 Worker 容器使环境变量生效，并结合磁盘容量与客户数据策略确认取值。
+
+Compose 为 PostgreSQL、Redis、Backend、Worker 和 Scheduler 配置健康检查，并使用 `restart: unless-stopped`。部署后检查：
+
+```bash
+docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml ps
+docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker
+```
+
+## 自动巡检计划与运行历史
+
+在本地中心打开`采集任务`并新建任务。运行方式支持：
+
+- `手动运行`：保存为 `manual`，不生成下一次运行时间。
+- `常用计划`：选择每 5 分钟、每小时、每天或工作日计划。
+- `自定义 Cron`：填写标准五段 Cron（分、时、日、月、周），例如 `*/15 * * * *`。
+
+计划时区默认 `Asia/Shanghai`，也可选择其他 IANA 时区。启用计划后页面展示`下一次运行`；停用计划后不再调度，仍可点击`立即运行`进入同一 Redis/Worker 队列。
+
+`运行历史`展示 `queued`、`running`、`success`、`partial_failure`、`failed`、`cancelled` 状态。`partial_failure` 表示至少一个资产成功且至少一个资产失败；打开`失败详情`查看资产计数和错误摘要。错误摘要不得包含 SSH 密码、私钥或原始日志全文。
+
+## 自动巡检升级迁移
+
+升级时保留现有 `.env`、PostgreSQL 数据卷和 `center-raw-logs`。执行：
+
+```bash
+scripts/migrate.sh
+```
+
+迁移脚本会先停止 `center-worker` 和 `center-scheduler`，完成中心库、云端库和历史密文迁移后再启动两项服务，避免旧 Worker 在表结构变化期间抢占运行。若脚本失败，不要手动启动 Worker；先查看迁移命令输出并修复数据库或镜像问题，再重新运行脚本。
+
 首次安装会在 `deploy/docker-compose/.env` 生成随机初始密码。客户本地中心只提供`系统管理员`和`只读审计员`两个角色；云授权后台只提供一个 SmartOps 内部管理员身份。使用以下命令在部署机本地查看首次登录配置：
 
 ```bash

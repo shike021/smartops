@@ -77,6 +77,8 @@ SMARTOPS_LICENSE_KEY=演示许可证
 SMARTOPS_PUBLIC_BASE_URL=http://服务器IP:3000
 SMARTOPS_CENTER_VERSION=demo-v1
 SMARTOPS_INSTALL_MODE=images
+REDIS_URL=redis://redis:6379/0
+SMARTOPS_RAW_LOG_RETENTION_DAYS=30
 ```
 
 `scripts/install.sh` 会在首次安装时生成持久本地加密密钥，以及本地中心管理员、只读审计员、云端内部管理员的随机初始密码，并以 `600` 权限写入 `.env`。不要删除或重新生成加密密钥，否则历史 SSH 凭据、IM Webhook 和安装令牌无法解密。
@@ -146,6 +148,24 @@ docker compose -f deploy/docker-compose/docker-compose.yaml ps
 9. 回到`总览`查看`最近闭环记录`，确认“采集 -> 检测 -> AI 分析 -> 审批 -> 执行 -> 验证 -> 审计”链路可见。
 10. 在`报告`中生成周报，确认报告文案为中文。
 
+### 自动巡检演示
+
+1. 在`采集任务`新建任务，先选择`手动运行`并点击`立即运行`，确认`运行历史`出现 `queued`，随后变为 `running` 和终态。
+2. 新建或调整一条计划，选择常用计划，或填写标准五段 Cron，例如 `*/5 * * * *`；时区使用 `Asia/Shanghai`。
+3. 确认任务行展示`下一次运行`，使用启停开关验证停用后下一次运行时间清空、重新启用后重新计算。
+4. 对真实 Linux、Nginx 或 Caddy SSH 资产执行一次巡检，成功结果应为 `success`；混合成功与失败资产时应为 `partial_failure`。
+5. 打开`失败详情`，确认可见资产总数、成功数、失败数和错误摘要，且不出现 SSH 密码、私钥或原始日志全文。
+6. 在部署机确认命名卷 `center-raw-logs` 存在，并确认只有 `center-worker` 挂载该卷。默认保留策略由 `SMARTOPS_RAW_LOG_RETENTION_DAYS=30` 配置。
+
+自动巡检依赖 Backend、Scheduler 和 Worker 使用同一 `REDIS_URL`。查看运行状态：
+
+```bash
+docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml ps
+docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker
+```
+
+升级镜像或数据库结构后必须重新执行 `scripts/migrate.sh`。脚本会暂停 Worker 和 Scheduler，迁移成功后再启动，避免迁移期间产生新的巡检运行。
+
 ## IM 交互接入演示
 
 在本地中心打开`消息接入`：
@@ -206,4 +226,6 @@ scripts/uninstall.sh
 - `GET /api/dashboard` 返回中心端 dashboard 数据。
 - `GET /api/cloud/dashboard` 返回云端 dashboard 数据。
 - 能完成至少一次事件分析、审批、执行和验证结果查看。
+- 自动巡检可使用手动、预设和自定义五段 Cron，并在运行历史查看终态或失败详情。
+- Backend、Scheduler、Worker 使用同一 `REDIS_URL`，原始日志只写入 Worker 挂载的 `center-raw-logs`。
 - 云授权后台能在 15 分钟内看到安装实例自动心跳；测试环境可把 `SMARTOPS_HEARTBEAT_INTERVAL_SECONDS` 临时调小，但不得低于 60 秒。

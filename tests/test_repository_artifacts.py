@@ -245,6 +245,90 @@ def test_compose_runs_center_scheduler_for_automatic_cloud_heartbeat() -> None:
     assert "postgres" in scheduler["depends_on"]
 
 
+def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for api_path in (
+        "/api/collection/runs",
+        "/api/collection/runs/${run.run_id}",
+        "/api/collection/jobs/${row.job_id}/enable",
+        "/api/collection/jobs/${row.job_id}/disable",
+    ):
+        assert api_path in source
+
+    for symbol in (
+        "type CollectionRunRow",
+        "scheduleMode",
+        "collectionSchedulePresets",
+        "validateCronExpression",
+        "timezone",
+        "Asia/Shanghai",
+    ):
+        assert symbol in source
+
+    for customer_copy in (
+        "手动运行",
+        "常用计划",
+        "自定义 Cron",
+        "五段 Cron 表达式格式无效",
+        "下一次运行",
+        "启用计划",
+        "停用计划",
+        "运行历史",
+        "失败详情",
+        "部分失败",
+    ):
+        assert customer_copy in source
+
+
+def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
+    services = compose["services"]
+
+    queue_services = ("center-backend", "center-worker", "center-scheduler")
+    redis_urls = {services[name]["environment"]["REDIS_URL"] for name in queue_services}
+    assert redis_urls == {"${REDIS_URL:-redis://redis:6379/0}"}
+
+    raw_log_consumers = {
+        name
+        for name, service in services.items()
+        if any(str(volume).startswith("center-raw-logs:") for volume in service.get("volumes", []))
+    }
+    assert raw_log_consumers == {"center-worker"}
+    assert services["center-worker"]["environment"]["SMARTOPS_RAW_LOG_RETENTION_DAYS"] == "${SMARTOPS_RAW_LOG_RETENTION_DAYS:-30}"
+
+    for service_name in ("postgres", "redis", "center-backend", "center-worker", "center-scheduler"):
+        assert services[service_name]["restart"] == "unless-stopped"
+        assert "healthcheck" in services[service_name]
+
+    for variable in ("REDIS_URL=redis://redis:6379/0", "SMARTOPS_RAW_LOG_RETENTION_DAYS=30"):
+        assert variable in env_example
+
+
+def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -> None:
+    migrate_script = (ROOT / "scripts/migrate.sh").read_text()
+    deployment_guide = (ROOT / "docs/deployment_guide.md").read_text()
+    demo_guide = (ROOT / "docs/demo_delivery_guide.md").read_text()
+    combined_guides = "\n".join((deployment_guide, demo_guide))
+
+    assert "stop center-worker center-scheduler" in migrate_script
+    assert "up -d center-worker center-scheduler" in migrate_script
+
+    for required in (
+        "自动巡检",
+        "SMARTOPS_RAW_LOG_RETENTION_DAYS",
+        "REDIS_URL",
+        "Asia/Shanghai",
+        "五段 Cron",
+        "运行历史",
+        "partial_failure",
+        "center-raw-logs",
+        "scripts/migrate.sh",
+    ):
+        assert required in combined_guides
+
+
 def test_compose_uses_smartops_prefixed_image_names_for_built_services() -> None:
     compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
 

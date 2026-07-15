@@ -15,11 +15,14 @@ import {
   Menu,
   Modal,
   Progress,
+  Segmented,
   Select,
   Space,
   Statistic,
+  Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -110,8 +113,34 @@ type CollectionJobRow = {
   asset_ids: string[];
   template_id: string;
   schedule: string;
+  timezone: string;
+  next_run_at?: string | null;
+  last_run_at?: string | null;
   enabled: boolean;
   created_at?: string | null;
+};
+
+type CollectionRunRow = {
+  run_id: string;
+  job_id: string;
+  status: string;
+  trigger_source: 'manual' | 'schedule';
+  total_assets: number;
+  success_assets: number;
+  failed_assets: number;
+  error_summary?: string | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+};
+
+type CollectionScheduleFormValues = {
+  name: string;
+  asset_ids: string[];
+  template_id: string;
+  scheduleMode: 'manual' | 'preset' | 'custom';
+  schedulePreset?: string;
+  customCron?: string;
+  timezone: string;
 };
 
 type CollectionTemplate = {
@@ -195,6 +224,7 @@ type CenterPayload = {
   assets: AssetRow[];
   credentials: CredentialRow[];
   collectionJobs: CollectionJobRow[];
+  collectionRuns: CollectionRunRow[];
   collectionTemplates: CollectionTemplate[];
   playbooks: PlaybookOptionRow[];
   incidents: IncidentRow[];
@@ -220,6 +250,7 @@ const emptyPayload: CenterPayload = {
   assets: [],
   credentials: [],
   collectionJobs: [],
+  collectionRuns: [],
   collectionTemplates: [],
   playbooks: [],
   incidents: [],
@@ -244,9 +275,18 @@ const statusText: Record<string, string> = {
   rejected: '已拒绝',
   success: '成功',
   failed: '失败',
+  partial_failure: '部分失败',
   queued: '排队中',
+  running: '运行中',
   cancelled: '已取消',
 };
+
+const collectionSchedulePresets = [
+  { value: '*/5 * * * *', label: '每 5 分钟' },
+  { value: '0 * * * *', label: '每小时' },
+  { value: '0 2 * * *', label: '每天 02:00' },
+  { value: '0 9 * * 1-5', label: '工作日 09:00' },
+];
 
 const severityText: Record<string, string> = {
   critical: '严重',
@@ -335,6 +375,7 @@ function App() {
   const [assetForm] = Form.useForm();
   const [credentialForm] = Form.useForm();
   const [collectionForm] = Form.useForm();
+  const scheduleMode = Form.useWatch('scheduleMode', collectionForm) ?? 'manual';
   const [approvalForm] = Form.useForm();
   const [imForm] = Form.useForm();
   const [licenseForm] = Form.useForm();
@@ -348,6 +389,7 @@ function App() {
         assets,
         credentials,
         collectionJobs,
+        collectionRuns,
         collectionTemplates,
         playbooks,
         incidents,
@@ -361,6 +403,7 @@ function App() {
         fetchItems<AssetRow>('/api/assets'),
         fetchItems<CredentialRow>('/api/credentials'),
         fetchItems<CollectionJobRow>('/api/collection/jobs'),
+        fetchItems<CollectionRunRow>('/api/collection/runs'),
         fetchItems<CollectionTemplate>('/api/collection/templates'),
         fetchItems<PlaybookOptionRow>('/api/playbooks'),
         fetchItems<IncidentRow>('/api/incidents'),
@@ -370,7 +413,7 @@ function App() {
         fetchItems<IMChannelRow>('/api/im/channels'),
         apiJson<AIConfigStatus>('/api/ai/config'),
       ]);
-      setPayload({ overview, assets, credentials, collectionJobs, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, aiConfig });
+      setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, aiConfig });
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -580,15 +623,49 @@ function App() {
 
       <Modal title="新建采集任务" open={modal === 'collection'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => collectionForm.submit()} okText="保存" cancelText="取消">
         <Form form={collectionForm} layout="vertical" onFinish={async (values) => {
-          const result = await runAction('采集任务已创建', () => apiJson('/api/collection/jobs', postBody({ ...values, schedule: values.schedule || 'manual' })));
+          const schedule = resolveCollectionSchedule(values);
+          const result = await runAction('采集任务已创建', () => apiJson('/api/collection/jobs', postBody({
+            name: values.name,
+            asset_ids: values.asset_ids,
+            template_id: values.template_id,
+            schedule,
+            timezone: values.timezone,
+          })));
           if (!result) return;
           collectionForm.resetFields();
           setModal(null);
-        }}>
+        }} initialValues={{ scheduleMode: 'manual', schedulePreset: '0 * * * *', timezone: 'Asia/Shanghai' }}>
           <Form.Item name="name" label="任务名称" rules={[{ required: true, message: '请输入任务名称' }]}><Input placeholder="Nginx 基础采集" /></Form.Item>
           <Form.Item name="asset_ids" label="目标资产" rules={[{ required: true, message: '请选择资产' }]}><Select mode="multiple" options={payload.assets.map((item) => ({ value: item.asset_id, label: `${item.hostname} (${item.ip})` }))} /></Form.Item>
           <Form.Item name="template_id" label="采集模板" rules={[{ required: true, message: '请选择模板' }]}><Select options={payload.collectionTemplates.map((item) => ({ value: item.id, label: `${item.id} / ${item.target_asset_types.join(', ')}` }))} /></Form.Item>
-          <Form.Item name="schedule" label="调度" initialValue="manual"><Input /></Form.Item>
+          <Form.Item name="scheduleMode" label="运行方式">
+            <Segmented block options={[
+              { value: 'manual', label: '手动运行' },
+              { value: 'preset', label: '常用计划' },
+              { value: 'custom', label: '自定义 Cron' },
+            ]} />
+          </Form.Item>
+          {scheduleMode === 'preset' ? (
+            <Form.Item name="schedulePreset" label="执行频率" rules={[{ required: true, message: '请选择常用计划' }]}>
+              <Select options={collectionSchedulePresets} />
+            </Form.Item>
+          ) : null}
+          {scheduleMode === 'custom' ? (
+            <Form.Item name="customCron" label="五段 Cron" rules={[{ validator: validateCronExpression }]}>
+              <Input placeholder="分 时 日 月 周，例如 */15 * * * *" />
+            </Form.Item>
+          ) : null}
+          {scheduleMode !== 'manual' ? (
+            <Form.Item name="timezone" label="时区" rules={[{ required: true, message: '请选择时区' }]}>
+              <Select options={[
+                { value: 'Asia/Shanghai', label: 'Asia/Shanghai（中国标准时间）' },
+                { value: 'UTC', label: 'UTC' },
+                { value: 'Asia/Tokyo', label: 'Asia/Tokyo' },
+                { value: 'Europe/London', label: 'Europe/London' },
+                { value: 'America/New_York', label: 'America/New_York' },
+              ]} />
+            </Form.Item>
+          ) : null}
         </Form>
       </Modal>
 
@@ -1047,8 +1124,9 @@ function renderCollection(ctx: RenderContext) {
       </PageActions>
       <div className="summary-grid">
         <Card size="small" loading={loading}><Statistic title="采集任务" value={payload.collectionJobs.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="采集运行" value={payload.overview?.collection_summary.total_runs ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="失败采集" value={payload.overview?.collection_summary.failed_runs ?? 0} /></Card>
+        <Card size="small" loading={loading}><Statistic title="采集运行" value={payload.collectionRuns.length} /></Card>
+        <Card size="small" loading={loading}><Statistic title="排队/运行" value={payload.collectionRuns.filter((run) => run.status === 'queued' || run.status === 'running').length} /></Card>
+        <Card size="small" loading={loading}><Statistic title="失败采集" value={payload.collectionRuns.filter((run) => run.status === 'failed' || run.status === 'partial_failure').length} /></Card>
         <Card size="small" loading={loading}><Statistic title="采集健康度" value={payload.overview?.collection_summary.health_percent ?? 0} suffix="%" /></Card>
       </div>
       <section className="workbench">
@@ -1062,14 +1140,40 @@ function renderCollection(ctx: RenderContext) {
               { title: '任务', dataIndex: 'name' },
               { title: '模板', dataIndex: 'template_id' },
               { title: '资产数', dataIndex: 'asset_ids', render: (value: string[]) => value.length },
-              { title: '调度', dataIndex: 'schedule' },
+              { title: '调度', dataIndex: 'schedule', render: (value: string) => collectionScheduleLabel(value) },
+              { title: '时区', dataIndex: 'timezone', render: (value: string) => value || '-' },
+              { title: '下一次运行', dataIndex: 'next_run_at', render: formatTime },
+              { title: '最近运行', dataIndex: 'last_run_at', render: formatTime },
+              {
+                title: '计划状态',
+                dataIndex: 'enabled',
+                render: (enabled: boolean, row: CollectionJobRow) => (
+                  <Tooltip title={enabled ? '停用计划' : '启用计划'}>
+                    <Switch
+                      size="small"
+                      checked={enabled}
+                      loading={working}
+                      aria-label={enabled ? '停用计划' : '启用计划'}
+                      onChange={() => {
+                        const endpoint = enabled
+                          ? `/api/collection/jobs/${row.job_id}/disable`
+                          : `/api/collection/jobs/${row.job_id}/enable`;
+                        return ctx.runAction(
+                          enabled ? '采集计划已停用' : '采集计划已启用',
+                          () => apiJson(endpoint, postBody({})),
+                        );
+                      }}
+                    />
+                  </Tooltip>
+                ),
+              },
               {
                 title: '操作',
                 render: (_, row: CollectionJobRow) => (
                   <Space size={6}>
                     <Button size="small" icon={<Play size={14} />} loading={working} onClick={() => ctx.runAction('采集任务已运行', async () => {
                       const result = await apiJson(`/api/collection/jobs/${row.job_id}/run`, postBody({}));
-                      ctx.setDetail({ title: `采集结果：${row.name}`, content: <JsonView data={result} /> });
+                      ctx.setDetail({ title: `运行已入队：${row.name}`, content: <JsonView data={result} /> });
                     })}>立即运行</Button>
                     <Button size="small" onClick={() => ctx.setDetail({ title: `采集任务：${row.name}`, content: <JsonView data={row} /> })}>查看详情</Button>
                   </Space>
@@ -1093,7 +1197,53 @@ function renderCollection(ctx: RenderContext) {
           />
         </Card>
       </section>
+      <section className="single-panel">
+        <Card title="运行历史" size="small" loading={loading}>
+          <Table
+            rowKey="run_id"
+            size="small"
+            pagination={{ pageSize: 10, hideOnSinglePage: true }}
+            dataSource={payload.collectionRuns}
+            columns={[
+              { title: '运行 ID', dataIndex: 'run_id' },
+              { title: '任务 ID', dataIndex: 'job_id' },
+              { title: '触发方式', dataIndex: 'trigger_source', render: (value: string) => value === 'schedule' ? '计划调度' : '手动运行' },
+              { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
+              { title: '资产', render: (_, run: CollectionRunRow) => `${run.success_assets}/${run.total_assets} 成功` },
+              { title: '开始时间', dataIndex: 'started_at', render: formatTime },
+              { title: '结束时间', dataIndex: 'ended_at', render: formatTime },
+              {
+                title: '操作',
+                render: (_, run: CollectionRunRow) => (
+                  <Button size="small" onClick={() => ctx.runAction('运行详情已加载', async () => {
+                    const runDetail = await apiJson<CollectionRunRow>(`/api/collection/runs/${run.run_id}`);
+                    ctx.setDetail({
+                      title: `${run.status === 'failed' || run.status === 'partial_failure' ? '失败详情' : '运行详情'}：${run.run_id}`,
+                      content: <CollectionRunDetail run={runDetail} />,
+                    });
+                  }, false)}>{run.status === 'failed' || run.status === 'partial_failure' ? '失败详情' : '查看详情'}</Button>
+                ),
+              },
+            ]}
+          />
+        </Card>
+      </section>
     </>
+  );
+}
+
+function CollectionRunDetail({ run }: { run: CollectionRunRow }) {
+  return (
+    <Descriptions column={1} bordered size="small">
+      <Descriptions.Item label="运行 ID">{run.run_id}</Descriptions.Item>
+      <Descriptions.Item label="任务 ID">{run.job_id}</Descriptions.Item>
+      <Descriptions.Item label="状态"><Tag color={statusColor(run.status)}>{label(statusText, run.status)}</Tag></Descriptions.Item>
+      <Descriptions.Item label="触发方式">{run.trigger_source === 'schedule' ? '计划调度' : '手动运行'}</Descriptions.Item>
+      <Descriptions.Item label="资产结果">共 {run.total_assets}，成功 {run.success_assets}，失败 {run.failed_assets}</Descriptions.Item>
+      <Descriptions.Item label="开始时间">{formatTime(run.started_at)}</Descriptions.Item>
+      <Descriptions.Item label="结束时间">{formatTime(run.ended_at)}</Descriptions.Item>
+      <Descriptions.Item label="失败详情">{run.error_summary || '无失败信息'}</Descriptions.Item>
+    </Descriptions>
   );
 }
 
@@ -1571,6 +1721,26 @@ function splitTags(value?: string) {
   return String(value).split(/[,，]/).map((item) => item.trim()).filter(Boolean);
 }
 
+function resolveCollectionSchedule(values: CollectionScheduleFormValues) {
+  if (values.scheduleMode === 'manual') return 'manual';
+  if (values.scheduleMode === 'preset') return values.schedulePreset || '0 * * * *';
+  return values.customCron?.trim() || 'manual';
+}
+
+function validateCronExpression(_: unknown, value?: string) {
+  const fields = value?.trim().split(/\s+/) ?? [];
+  const cronField = /^[\dA-Za-z*\/?,#-]+$/;
+  if (fields.length !== 5 || fields.some((field) => !cronField.test(field))) {
+    return Promise.reject(new Error('五段 Cron 表达式格式无效'));
+  }
+  return Promise.resolve();
+}
+
+function collectionScheduleLabel(value: string) {
+  if (value === 'manual') return '手动运行';
+  return collectionSchedulePresets.find((preset) => preset.value === value)?.label ?? value;
+}
+
 function assetOptions() {
   return Object.entries(assetTypeText).map(([value, labelText]) => ({ value, label: labelText }));
 }
@@ -1619,7 +1789,7 @@ function severityColor(value?: string) {
 
 function statusColor(value?: string) {
   if (value === 'success' || value === 'active' || value === 'approved' || value === 'healthy') return 'green';
-  if (value === 'pending' || value === 'warning' || value === 'queued') return 'gold';
+  if (value === 'pending' || value === 'warning' || value === 'queued' || value === 'running' || value === 'partial_failure') return 'gold';
   if (value === 'failed' || value === 'rejected' || value === 'cancelled') return 'red';
   return 'default';
 }
