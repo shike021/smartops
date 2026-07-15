@@ -430,19 +430,22 @@ function App() {
     if (activeSection !== 'collection' || !hasActiveRun) return undefined;
 
     let cancelled = false;
-    const timer = window.setInterval(() => {
-      fetchItems<CollectionRunRow>('/api/collection/runs')
-        .then((collectionRuns) => {
-          if (!cancelled) setPayload((current) => ({ ...current, collectionRuns }));
-        })
-        .catch((err) => {
-          if (!cancelled) setError(errorMessage(err));
-        });
-    }, COLLECTION_RUN_POLL_INTERVAL_MS);
+    let timer: number | undefined;
+    const pollCollectionRuns = async () => {
+      try {
+        const collectionRuns = await fetchItems<CollectionRunRow>('/api/collection/runs');
+        if (!cancelled) setPayload((current) => ({ ...current, collectionRuns }));
+      } catch {
+        if (!cancelled) setError('运行状态刷新失败，请稍后重试');
+      } finally {
+        if (!cancelled) timer = window.setTimeout(pollCollectionRuns, COLLECTION_RUN_POLL_INTERVAL_MS);
+      }
+    };
+    timer = window.setTimeout(pollCollectionRuns, COLLECTION_RUN_POLL_INTERVAL_MS);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [activeSection, payload.collectionRuns]);
 

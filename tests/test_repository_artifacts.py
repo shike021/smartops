@@ -284,8 +284,10 @@ def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() 
 
     assert "const COLLECTION_RUN_POLL_INTERVAL_MS = 5_000" in source
     assert "activeSection !== 'collection'" in source
-    assert "window.setInterval" in source
-    assert "window.clearInterval" in source
+    assert "window.setTimeout" in source
+    assert "window.clearTimeout" in source
+    assert "运行状态刷新失败，请稍后重试" in source
+    assert "window.setInterval" not in source
     assert "run.status === 'queued' || run.status === 'running'" in source
     assert "collectionRunUserMessage(run)" in source
     assert '<Descriptions.Item label="失败详情">{run.error_summary' not in source
