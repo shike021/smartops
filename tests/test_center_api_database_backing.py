@@ -763,7 +763,8 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
         run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
 
         assert run_response.status_code == 503
-        assert run_response.json()["detail"] == "broker unavailable"
+        assert run_response.json()["detail"] == "采集任务暂时无法入队，系统将自动重试"
+        assert "broker" not in run_response.text.lower()
 
         with session_factory() as session:
             stored_run = session.get(CollectionRun, "run_000001")

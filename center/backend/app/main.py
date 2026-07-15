@@ -455,7 +455,10 @@ def run_collection_job(
             )
         )
         session.commit()
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="采集任务暂时无法入队，系统将自动重试",
+        ) from exc
     return {
         "run_id": run.run_id,
         "status": run.status,
