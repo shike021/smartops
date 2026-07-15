@@ -128,7 +128,6 @@ type CollectionRunRow = {
   total_assets: number;
   success_assets: number;
   failed_assets: number;
-  error_summary?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
 };
@@ -288,6 +287,8 @@ const collectionSchedulePresets = [
   { value: '0 9 * * 1-5', label: '工作日 09:00' },
 ];
 
+const COLLECTION_RUN_POLL_INTERVAL_MS = 5_000;
+
 const severityText: Record<string, string> = {
   critical: '严重',
   high: '高',
@@ -421,6 +422,29 @@ function App() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    const hasActiveRun = payload.collectionRuns.some(
+      (run) => run.status === 'queued' || run.status === 'running',
+    );
+    if (activeSection !== 'collection' || !hasActiveRun) return undefined;
+
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      fetchItems<CollectionRunRow>('/api/collection/runs')
+        .then((collectionRuns) => {
+          if (!cancelled) setPayload((current) => ({ ...current, collectionRuns }));
+        })
+        .catch((err) => {
+          if (!cancelled) setError(errorMessage(err));
+        });
+    }, COLLECTION_RUN_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeSection, payload.collectionRuns]);
 
   useEffect(() => {
     apiJson<AuthUser>('/api/auth/me')
@@ -1209,7 +1233,7 @@ function renderCollection(ctx: RenderContext) {
               { title: '任务 ID', dataIndex: 'job_id' },
               { title: '触发方式', dataIndex: 'trigger_source', render: (value: string) => value === 'schedule' ? '计划调度' : '手动运行' },
               { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              { title: '资产', render: (_, run: CollectionRunRow) => `${run.success_assets}/${run.total_assets} 成功` },
+              { title: '资产结果', render: (_, run: CollectionRunRow) => `共 ${run.total_assets}，成功 ${run.success_assets}，失败 ${run.failed_assets}` },
               { title: '开始时间', dataIndex: 'started_at', render: formatTime },
               { title: '结束时间', dataIndex: 'ended_at', render: formatTime },
               {
@@ -1242,9 +1266,28 @@ function CollectionRunDetail({ run }: { run: CollectionRunRow }) {
       <Descriptions.Item label="资产结果">共 {run.total_assets}，成功 {run.success_assets}，失败 {run.failed_assets}</Descriptions.Item>
       <Descriptions.Item label="开始时间">{formatTime(run.started_at)}</Descriptions.Item>
       <Descriptions.Item label="结束时间">{formatTime(run.ended_at)}</Descriptions.Item>
-      <Descriptions.Item label="失败详情">{run.error_summary || '无失败信息'}</Descriptions.Item>
+      <Descriptions.Item label="运行说明">{collectionRunUserMessage(run)}</Descriptions.Item>
     </Descriptions>
   );
+}
+
+function collectionRunUserMessage(run: CollectionRunRow): string {
+  switch (run.status) {
+    case 'queued':
+      return '任务已进入队列，正在等待执行。';
+    case 'running':
+      return '任务正在执行，请稍候查看结果。';
+    case 'success':
+      return '全部资产采集成功。';
+    case 'partial_failure':
+      return '部分资产采集未完成，请检查资产连通性与凭据配置。';
+    case 'failed':
+      return '采集未完成，请检查资产连通性、凭据和任务配置后重试。';
+    case 'cancelled':
+      return '任务已取消，未继续执行。';
+    default:
+      return '运行状态已更新，请刷新后查看。';
+  }
 }
 
 function renderIncidentSection(ctx: RenderContext) {

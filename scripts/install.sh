@@ -57,6 +57,26 @@ fi
 
 echo "Starting SmartOps online Docker Compose install with license key activation path."
 cd "$COMPOSE_DIR"
+
+fail_closed() {
+  status=$?
+  trap - EXIT
+  if [ "$status" -ne 0 ]; then
+    docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler >/dev/null 2>&1 || true
+    echo "SmartOps install or upgrade failed; Worker and Scheduler remain stopped." >&2
+  fi
+  exit "$status"
+}
+
+trap fail_closed EXIT
+
+docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler
+if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then
+  docker compose --env-file "$ENV_FILE" build center-backend cloud-backend
+fi
+docker compose --env-file "$ENV_FILE" up -d postgres redis cloud-backend
+"$ROOT_DIR/scripts/migrate.sh" --no-restart
+
 if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then
   docker compose --env-file "$ENV_FILE" up -d --build
 else
@@ -65,7 +85,6 @@ fi
 echo "SmartOps services are starting."
 echo "Center frontend: http://localhost:${CENTER_FRONTEND_PORT:-3000}"
 echo "Cloud frontend:  http://localhost:${CLOUD_FRONTEND_PORT:-3001}"
-echo "Run scripts/migrate.sh after startup to apply database migrations."
 
 CENTER_API_URL="http://localhost:${CENTER_BACKEND_PORT:-8000}"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -73,8 +92,8 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     break
   fi
   if [ "$attempt" = "10" ]; then
-    echo "Center backend is not ready yet; run license activation manually later." >&2
-    exit 0
+    echo "Center backend did not become healthy after install or upgrade." >&2
+    exit 1
   fi
   sleep 2
 done

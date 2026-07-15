@@ -22,9 +22,8 @@ Commercial v1 deploys the local center, worker, PostgreSQL, Redis, Guard sidecar
    - `SMARTOPS_LICENSE_KEY`
    - `SMARTOPS_PUBLIC_BASE_URL`
    - Cloud deployments only: `SMARTOPS_CLOUD_AI_ENDPOINT`, `SMARTOPS_CLOUD_AI_API_KEY`, `SMARTOPS_CLOUD_AI_MODEL`
-4. Run `scripts/install.sh`.
-5. Run `scripts/migrate.sh` after first startup or after an upgrade.
-6. Open the center frontend at `http://localhost:3000` unless ports were changed.
+4. Run `scripts/install.sh`. The script starts dependencies, applies migrations, and only then starts all services.
+5. Open the center frontend at `http://localhost:3000` unless ports were changed.
 
 ## 自动巡检生产配置
 
@@ -40,7 +39,7 @@ SMARTOPS_RAW_LOG_RETENTION_DAYS=30
 
 原始 gzip 日志保存在 Docker 命名卷 `center-raw-logs` 中，只有 `center-worker` 挂载该卷；Backend 和 Scheduler 不应读取或写入客户原始日志。默认原始日志保留策略为 30 天，结构化事件、事件闭环和审计记录不随原始日志一起删除。调整保留天数后应重建 Worker 容器使环境变量生效，并结合磁盘容量与客户数据策略确认取值。
 
-Compose 为 PostgreSQL、Redis、Backend、Worker 和 Scheduler 配置健康检查，并使用 `restart: unless-stopped`。部署后检查：
+Compose 为 PostgreSQL、Redis、Cloud Backend、Center Backend、Worker 和 Scheduler 配置健康检查，并使用 `restart: unless-stopped`。服务之间通过 `service_healthy` 等待依赖就绪；Worker 和 Scheduler 的健康检查同时验证数据库与 Redis 连通性，不依赖额外端口。部署后检查：
 
 ```bash
 docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml ps
@@ -57,17 +56,17 @@ docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/do
 
 计划时区默认 `Asia/Shanghai`，也可选择其他 IANA 时区。启用计划后页面展示`下一次运行`；停用计划后不再调度，仍可点击`立即运行`进入同一 Redis/Worker 队列。
 
-`运行历史`展示 `queued`、`running`、`success`、`partial_failure`、`failed`、`cancelled` 状态。`partial_failure` 表示至少一个资产成功且至少一个资产失败；打开`失败详情`查看资产计数和错误摘要。错误摘要不得包含 SSH 密码、私钥或原始日志全文。
+`运行历史`按最近开始时间优先展示 `queued`、`running`、`success`、`partial_failure`、`failed`、`cancelled` 状态；同一开始时间按运行 ID 稳定排序。存在排队或运行中的记录时页面每 5 秒更新，进入终态或离开页面后停止。`partial_failure` 表示至少一个资产成功且至少一个资产失败；打开`失败详情`可查看统一中文状态说明和资产总数、成功数、失败数。底层英文异常与技术错误摘要不直接向客户展示，后续仅可在有权限的审计细节中提供。
 
 ## 自动巡检升级迁移
 
-升级时保留现有 `.env`、PostgreSQL 数据卷和 `center-raw-logs`。执行：
+升级时保留现有 `.env`、PostgreSQL 数据卷和 `center-raw-logs`。使用新版本发布包执行：
 
 ```bash
-scripts/migrate.sh
+scripts/install.sh
 ```
 
-迁移脚本会先停止 `center-worker` 和 `center-scheduler`，完成中心库、云端库和历史密文迁移后再启动两项服务，避免旧 Worker 在表结构变化期间抢占运行。若脚本失败，不要手动启动 Worker；先查看迁移命令输出并修复数据库或镜像问题，再重新运行脚本。
+安装脚本同时支持全新安装和升级：它会先停止 `center-worker` 与 `center-scheduler`，启动 PostgreSQL、Redis 和 Cloud Backend，调用 `scripts/migrate.sh --no-restart` 完成中心库、云端库和历史密文迁移，最后才构建或启动全服务。迁移失败或后续健康检查失败时流程会 fail-closed，两项消费者保持停止；不要手动启动 Worker，先修复命令输出中的数据库、Redis、镜像或配置问题，再重新执行 `scripts/install.sh`。仅需独立迁移数据库时可运行 `scripts/migrate.sh`，该脚本同样先暂停消费者，并仅在全部迁移成功后恢复服务。
 
 首次安装会在 `deploy/docker-compose/.env` 生成随机初始密码。客户本地中心只提供`系统管理员`和`只读审计员`两个角色；云授权后台只提供一个 SmartOps 内部管理员身份。使用以下命令在部署机本地查看首次登录配置：
 

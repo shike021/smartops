@@ -112,11 +112,7 @@ SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK=0
 scripts/install.sh
 ```
 
-执行数据库迁移：
-
-```bash
-scripts/migrate.sh
-```
+`scripts/install.sh` 会先启动 PostgreSQL、Redis 和 Cloud Backend，执行 `scripts/migrate.sh --no-restart`，迁移成功后再启动全部服务；无需在首次安装后重复执行迁移脚本。
 
 检查容器：
 
@@ -154,17 +150,17 @@ docker compose -f deploy/docker-compose/docker-compose.yaml ps
 2. 新建或调整一条计划，选择常用计划，或填写标准五段 Cron，例如 `*/5 * * * *`；时区使用 `Asia/Shanghai`。
 3. 确认任务行展示`下一次运行`，使用启停开关验证停用后下一次运行时间清空、重新启用后重新计算。
 4. 对真实 Linux、Nginx 或 Caddy SSH 资产执行一次巡检，成功结果应为 `success`；混合成功与失败资产时应为 `partial_failure`。
-5. 打开`失败详情`，确认可见资产总数、成功数、失败数和错误摘要，且不出现 SSH 密码、私钥或原始日志全文。
+5. 打开`失败详情`，确认可见统一中文状态说明、资产总数、成功数和失败数，且不出现英文异常、技术错误摘要、SSH 密码、私钥或原始日志全文。
 6. 在部署机确认命名卷 `center-raw-logs` 存在，并确认只有 `center-worker` 挂载该卷。默认保留策略由 `SMARTOPS_RAW_LOG_RETENTION_DAYS=30` 配置。
 
-自动巡检依赖 Backend、Scheduler 和 Worker 使用同一 `REDIS_URL`。查看运行状态：
+自动巡检依赖 Backend、Scheduler 和 Worker 使用同一 `REDIS_URL`。Compose 使用 `service_healthy` 等待 PostgreSQL、Redis 与 Cloud Backend，Worker/Scheduler 健康检查会实际连接数据库和 Redis，且不开放额外端口。查看运行状态：
 
 ```bash
 docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml ps
 docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker
 ```
 
-升级镜像或数据库结构后必须重新执行 `scripts/migrate.sh`。脚本会暂停 Worker 和 Scheduler，迁移成功后再启动，避免迁移期间产生新的巡检运行。
+升级镜像或数据库结构时保留现有 `.env` 与数据卷，再执行新版 `scripts/install.sh`。脚本会先暂停 Worker 和 Scheduler，启动依赖并调用 `scripts/migrate.sh --no-restart`；迁移成功后才启动全服务，避免迁移期间产生新的巡检运行。迁移失败时流程 fail-closed，Worker 和 Scheduler 保持停止，修复原因后重新执行安装脚本，不要绕过失败手工启动消费者。
 
 ## IM 交互接入演示
 

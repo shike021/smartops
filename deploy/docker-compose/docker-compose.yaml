@@ -44,10 +44,14 @@ services:
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
-      - postgres
-      - redis
-      - cloud-backend
-      - guard
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      cloud-backend:
+        condition: service_healthy
+      guard:
+        condition: service_started
     ports:
       - "127.0.0.1:${CENTER_BACKEND_PORT:-8000}:8000"
     healthcheck:
@@ -71,13 +75,16 @@ services:
       SMARTOPS_RAW_LOG_RETENTION_DAYS: ${SMARTOPS_RAW_LOG_RETENTION_DAYS:-30}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
     depends_on:
-      - postgres
-      - redis
-      - guard
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      guard:
+        condition: service_started
     volumes:
       - center-raw-logs:${SMARTOPS_RAW_LOG_ROOT:-/var/lib/smartops/raw-logs}
     healthcheck:
-      test: ["CMD", "python", "-c", "from pathlib import Path; assert b'dramatiq' in Path('/proc/1/cmdline').read_bytes()"]
+      test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -98,11 +105,14 @@ services:
       DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
-      - postgres
-      - redis
-      - cloud-backend
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      cloud-backend:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "from pathlib import Path; assert b'center.backend.app.scheduler.service' in Path('/proc/1/cmdline').read_bytes()"]
+      test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -126,9 +136,16 @@ services:
       SMARTOPS_SECURE_COOKIES: ${SMARTOPS_SECURE_COOKIES:-0}
       SMARTOPS_AUTH_DISABLED: ${SMARTOPS_AUTH_DISABLED:-0}
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${CLOUD_BACKEND_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   guard:
     image: smartops-guard
@@ -146,7 +163,8 @@ services:
       context: ../..
       dockerfile: center/frontend/Dockerfile
     depends_on:
-      - center-backend
+      center-backend:
+        condition: service_healthy
     ports:
       - "${CENTER_FRONTEND_PORT:-3000}:80"
 
@@ -157,7 +175,8 @@ services:
       context: ../..
       dockerfile: cloud/frontend/Dockerfile
     depends_on:
-      - cloud-backend
+      cloud-backend:
+        condition: service_healthy
     ports:
       - "${CLOUD_FRONTEND_PORT:-3001}:80"
 

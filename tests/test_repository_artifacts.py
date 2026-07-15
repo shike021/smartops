@@ -277,8 +277,18 @@ def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() 
         "运行历史",
         "失败详情",
         "部分失败",
+        "采集未完成，请检查资产连通性、凭据和任务配置后重试。",
+        "部分资产采集未完成，请检查资产连通性与凭据配置。",
     ):
         assert customer_copy in source
+
+    assert "const COLLECTION_RUN_POLL_INTERVAL_MS = 5_000" in source
+    assert "activeSection !== 'collection'" in source
+    assert "window.setInterval" in source
+    assert "window.clearInterval" in source
+    assert "run.status === 'queued' || run.status === 'running'" in source
+    assert "collectionRunUserMessage(run)" in source
+    assert '<Descriptions.Item label="失败详情">{run.error_summary' not in source
 
 
 def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs() -> None:
@@ -302,11 +312,34 @@ def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs
         assert services[service_name]["restart"] == "unless-stopped"
         assert "healthcheck" in services[service_name]
 
+    healthy_dependencies = {
+        "center-backend": ("postgres", "redis", "cloud-backend"),
+        "center-worker": ("postgres", "redis"),
+        "center-scheduler": ("postgres", "redis", "cloud-backend"),
+        "cloud-backend": ("postgres",),
+        "center-frontend": ("center-backend",),
+        "cloud-frontend": ("cloud-backend",),
+    }
+    for service_name, dependencies in healthy_dependencies.items():
+        for dependency in dependencies:
+            assert services[service_name]["depends_on"][dependency]["condition"] == "service_healthy"
+
+    cloud_healthcheck = " ".join(services["cloud-backend"]["healthcheck"]["test"])
+    assert "localhost:8001/health" in cloud_healthcheck
+    for service_name in ("center-worker", "center-scheduler"):
+        healthcheck = " ".join(services[service_name]["healthcheck"]["test"])
+        assert "SELECT 1" in healthcheck
+        assert "REDIS_URL" in healthcheck
+        assert ".ping()" in healthcheck
+        assert "/proc/1" not in healthcheck
+        assert "ports" not in services[service_name]
+
     for variable in ("REDIS_URL=redis://redis:6379/0", "SMARTOPS_RAW_LOG_RETENTION_DAYS=30"):
         assert variable in env_example
 
 
 def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -> None:
+    install_script = (ROOT / "scripts/install.sh").read_text()
     migrate_script = (ROOT / "scripts/migrate.sh").read_text()
     deployment_guide = (ROOT / "docs/deployment_guide.md").read_text()
     demo_guide = (ROOT / "docs/demo_delivery_guide.md").read_text()
@@ -314,6 +347,16 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
 
     assert "stop center-worker center-scheduler" in migrate_script
     assert "up -d center-worker center-scheduler" in migrate_script
+    assert '"$ROOT_DIR/scripts/migrate.sh" --no-restart' in install_script
+    assert "scripts/install.sh" not in migrate_script
+    assert "trap fail_closed EXIT" in install_script
+    assert 'exit 1' in install_script
+
+    stop_workers = install_script.index("stop center-worker center-scheduler")
+    start_dependencies = install_script.index("up -d postgres redis cloud-backend")
+    run_migrations = install_script.index('"$ROOT_DIR/scripts/migrate.sh" --no-restart')
+    start_all_services = install_script.index("up -d --no-build")
+    assert stop_workers < start_dependencies < run_migrations < start_all_services
 
     for required in (
         "自动巡检",
@@ -325,6 +368,8 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
         "partial_failure",
         "center-raw-logs",
         "scripts/migrate.sh",
+        "service_healthy",
+        "迁移失败",
     ):
         assert required in combined_guides
 

@@ -108,7 +108,14 @@ class CollectionRunRepository:
         self.session = session
 
     def list(self) -> list[CollectionRun]:
-        return list(self.session.scalars(select(CollectionRun).order_by(CollectionRun.run_id)))
+        return list(
+            self.session.scalars(
+                select(CollectionRun).order_by(
+                    CollectionRun.started_at.desc().nullslast(),
+                    CollectionRun.run_id.desc(),
+                )
+            )
+        )
 
     def get(self, run_id: str) -> CollectionRun | None:
         return self.session.get(CollectionRun, run_id)
@@ -151,6 +158,17 @@ class CollectionRunRepository:
             return None
         self.session.commit()
         return self.session.get(CollectionRun, claimed_run_id)
+
+    def mark_enqueued(self, run_id: str, enqueued_at: datetime) -> bool:
+        result = self.session.execute(
+            update(CollectionRun)
+            .where(CollectionRun.run_id == run_id, CollectionRun.status == "queued")
+            .values(last_enqueued_at=enqueued_at)
+            .returning(CollectionRun.run_id)
+        )
+        marked_run_id = result.scalar_one_or_none()
+        self.session.commit()
+        return marked_run_id is not None
 
     def finish(
         self,
@@ -224,7 +242,6 @@ def collection_run_to_dict(run: CollectionRun) -> dict[str, object]:
         "total_assets": run.total_assets,
         "success_assets": run.success_assets,
         "failed_assets": run.failed_assets,
-        "error_summary": run.error_summary,
         "started_at": _iso(run.started_at),
         "ended_at": _iso(run.ended_at),
     }
