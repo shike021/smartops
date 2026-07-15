@@ -5,7 +5,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from center.backend.app.services.collection_jobs import InvalidCollectionScheduleError, InvalidCollectionTimezoneError, validate_collection_schedule
+from center.backend.app.services.collection_jobs import (
+    DEFAULT_COLLECTION_TIMEZONE,
+    InvalidCollectionScheduleError,
+    InvalidCollectionTimezoneError,
+    validate_collection_schedule,
+)
 
 
 class LicenseActivateRequest(BaseModel):
@@ -64,7 +69,7 @@ class CollectionJobCreate(BaseModel):
     asset_ids: list[str]
     template_id: str
     schedule: str = "manual"
-    timezone: str = "UTC"
+    timezone: str = DEFAULT_COLLECTION_TIMEZONE
 
     @field_validator("timezone")
     @classmethod

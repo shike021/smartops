@@ -22,6 +22,10 @@ class InvalidCollectionTimezoneError(ValueError):
     pass
 
 
+DEFAULT_COLLECTION_TIMEZONE = "Asia/Shanghai"
+TERMINAL_COLLECTION_RUN_STATUSES = {"success", "partial_failure", "failed", "cancelled"}
+
+
 def validate_collection_schedule(schedule: str, timezone_name: str) -> datetime | None:
     try:
         zone = ZoneInfo(timezone_name)
@@ -127,18 +131,28 @@ class CollectionRunRepository:
         failed_assets: int,
         error_summary: str | None = None,
     ) -> CollectionRun | None:
-        run = self.session.get(CollectionRun, run_id)
-        if run is None:
+        if status not in TERMINAL_COLLECTION_RUN_STATUSES:
             return None
-        run.status = status
-        run.total_assets = total_assets
-        run.success_assets = success_assets
-        run.failed_assets = failed_assets
-        run.error_summary = error_summary
-        run.ended_at = datetime.now(timezone.utc)
+        ended_at = datetime.now(timezone.utc)
+        result = self.session.execute(
+            update(CollectionRun)
+            .where(CollectionRun.run_id == run_id, CollectionRun.status == "running")
+            .values(
+                status=status,
+                total_assets=total_assets,
+                success_assets=success_assets,
+                failed_assets=failed_assets,
+                error_summary=error_summary,
+                ended_at=ended_at,
+            )
+            .returning(CollectionRun.run_id)
+        )
+        finished_run_id = result.scalar_one_or_none()
+        if finished_run_id is None:
+            self.session.rollback()
+            return None
         self.session.commit()
-        self.session.refresh(run)
-        return run
+        return self.session.get(CollectionRun, finished_run_id)
 
     def _next_run_id(self) -> str:
         count = int(self.session.scalar(select(func.count()).select_from(CollectionRun)) or 0)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 
 from center.backend.app.db.session import create_sqlite_memory_session_factory as create_center_session_factory
 from center.backend.app.db.session import initialize_database as initialize_center_database
@@ -114,6 +114,110 @@ def test_collection_run_repository_claims_each_queued_run_once() -> None:
         assert claimed_run.status == "running"
         assert claimed_run.started_at is not None
         assert repository.claim(queued_run.run_id) is None
+
+
+def test_collection_run_repository_finish_rejects_invalid_terminal_status() -> None:
+    engine, session_factory = create_center_session_factory()
+    initialize_center_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            CollectionJob(
+                job_id="job_001",
+                name="nginx collect",
+                asset_ids=[],
+                template_id="nginx_basic_collect",
+            )
+        )
+        session.commit()
+
+    with session_factory() as session:
+        repository = CollectionRunRepository(session)
+        queued_run = repository.create_queued("job_001", "manual")
+        claimed_run = repository.claim(queued_run.run_id)
+
+        assert claimed_run is not None
+        assert repository.finish(
+            claimed_run.run_id,
+            "queued",
+            total_assets=1,
+            success_assets=1,
+            failed_assets=0,
+        ) is None
+
+        stored_run = session.get(CollectionRun, claimed_run.run_id)
+        assert stored_run is not None
+        assert stored_run.status == "running"
+        assert stored_run.ended_at is None
+
+
+def test_collection_run_repository_finish_rejects_non_running_source_state() -> None:
+    engine, session_factory = create_center_session_factory()
+    initialize_center_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            CollectionJob(
+                job_id="job_001",
+                name="nginx collect",
+                asset_ids=[],
+                template_id="nginx_basic_collect",
+            )
+        )
+        session.commit()
+
+    with session_factory() as session:
+        repository = CollectionRunRepository(session)
+        queued_run = repository.create_queued("job_001", "manual")
+
+        assert repository.finish(
+            queued_run.run_id,
+            "success",
+            total_assets=1,
+            success_assets=1,
+            failed_assets=0,
+        ) is None
+
+        stored_run = session.get(CollectionRun, queued_run.run_id)
+        assert stored_run is not None
+        assert stored_run.status == "queued"
+        assert stored_run.ended_at is None
+
+
+def test_lightweight_migration_backfills_collection_job_timezone_to_asia_shanghai() -> None:
+    engine, session_factory = create_center_session_factory()
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE collection_jobs (
+                    job_id VARCHAR(64) PRIMARY KEY,
+                    name VARCHAR(255) NOT NULL,
+                    asset_ids JSON,
+                    template_id VARCHAR(128) NOT NULL,
+                    schedule VARCHAR(128) DEFAULT 'manual',
+                    enabled BOOLEAN DEFAULT 1,
+                    created_at DATETIME
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO collection_jobs (job_id, name, asset_ids, template_id, schedule, enabled, created_at)
+                VALUES ('job_legacy', 'legacy job', '[]', 'nginx_basic_collect', 'manual', 1, '2026-07-15 00:00:00')
+                """
+            )
+        )
+
+    initialize_center_database(engine)
+
+    with session_factory() as session:
+        stored_job = session.get(CollectionJob, "job_legacy")
+        assert stored_job is not None
+        assert stored_job.timezone == "Asia/Shanghai"
 
 
 def test_cloud_database_metadata_contains_authorization_core_tables() -> None:

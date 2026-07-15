@@ -70,7 +70,7 @@ class CollectionJob(Base):
     asset_ids: Mapped[list] = mapped_column(JSON, default=list)
     template_id: Mapped[str] = mapped_column(String(128), nullable=False)
     schedule: Mapped[str] = mapped_column(String(128), default="manual")
-    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai", nullable=False)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

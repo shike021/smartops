@@ -55,10 +55,31 @@ Implemented Task 1 in `/Users/shike/work/郑书春/smartops` with strict TDD for
 ## Commit
 
 - Commit hash:
-  - `fcb954b`
+  - `e0c0cf6`
 - Commit message:
   - `feat: add durable collection schedules and runs`
 
 ## Concerns
 
 - SQLite persists these datetimes without timezone metadata, so tests verify stored wall-clock values while repository logic normalizes scheduled next-run calculation to UTC before persistence.
+
+## Task 1 Review Fixes
+
+- Fixed the default collection job timezone in the owned Task 1 surfaces from `UTC` to `Asia/Shanghai`:
+  - `center/backend/app/models.py`
+  - `center/backend/app/schemas.py`
+  - `center/backend/app/db/session.py`
+- Added a regression test covering omitted `timezone` on collection job creation so newly created jobs default to `Asia/Shanghai`.
+- Added a lightweight migration regression test proving legacy rows backfill the new `timezone` column as `Asia/Shanghai`.
+- Tightened `CollectionRunRepository.finish(...)` to allow only atomic `running -> success|partial_failure|failed|cancelled` transitions.
+- Added repository regression tests for:
+  - invalid terminal status rejection
+  - rejection when attempting to finish a non-`running` run
+
+## Review Fix Verification
+
+- Command:
+  - `pytest tests/test_database_foundation.py tests/test_center_api_database_backing.py`
+- Output:
+  - `........................................                                 [100%]`
+  - `40 passed in 3.20s`

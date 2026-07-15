@@ -86,7 +86,7 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
         collection_job_columns = {column["name"] for column in inspector.get_columns("collection_jobs")}
         if "timezone" not in collection_job_columns:
             with engine.begin() as connection:
-                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'UTC'"))
+                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'"))
         if "next_run_at" not in collection_job_columns:
             with engine.begin() as connection:
                 connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN next_run_at DATETIME"))
