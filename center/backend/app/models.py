@@ -70,6 +70,9 @@ class CollectionJob(Base):
     asset_ids: Mapped[list] = mapped_column(JSON, default=list)
     template_id: Mapped[str] = mapped_column(String(128), nullable=False)
     schedule: Mapped[str] = mapped_column(String(128), default="manual")
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
@@ -80,6 +83,11 @@ class CollectionRun(Base):
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     job_id: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
+    total_assets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    success_assets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_assets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_summary: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
 

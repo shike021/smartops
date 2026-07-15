@@ -1,12 +1,45 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, select
+from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import Asset, CollectionJob, CollectionRun
-from center.backend.app.schemas import CollectionJobCreate
+
+if TYPE_CHECKING:
+    from center.backend.app.schemas import CollectionJobCreate
+
+
+class InvalidCollectionScheduleError(ValueError):
+    pass
+
+
+class InvalidCollectionTimezoneError(ValueError):
+    pass
+
+
+def validate_collection_schedule(schedule: str, timezone_name: str) -> datetime | None:
+    try:
+        zone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise InvalidCollectionTimezoneError("采集计划时区无效") from exc
+
+    if schedule == "manual":
+        return None
+
+    try:
+        trigger = CronTrigger.from_crontab(schedule, timezone=zone)
+    except ValueError as exc:
+        raise InvalidCollectionScheduleError("采集计划格式无效") from exc
+
+    next_run_at = trigger.get_next_fire_time(None, datetime.now(zone))
+    if next_run_at is None:
+        raise InvalidCollectionScheduleError("采集计划格式无效")
+    return next_run_at.astimezone(timezone.utc)
 
 
 class CollectionJobRepository:
@@ -26,12 +59,16 @@ class CollectionJobRepository:
         return [asset_id for asset_id in asset_ids if asset_id not in existing]
 
     def create(self, payload: CollectionJobCreate) -> CollectionJob:
+        next_run_at = validate_collection_schedule(payload.schedule, payload.timezone)
         job = CollectionJob(
             job_id=self._next_job_id(),
             name=payload.name,
             asset_ids=payload.asset_ids,
             template_id=payload.template_id,
             schedule=payload.schedule,
+            timezone=payload.timezone,
+            next_run_at=next_run_at,
+            last_run_at=None,
             enabled=True,
         )
         self.session.add(job)
@@ -48,15 +85,57 @@ class CollectionRunRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def create_queued(self, job_id: str) -> CollectionRun:
+    def create_queued(self, job_id: str, trigger_source: str) -> CollectionRun:
         run = CollectionRun(
             run_id=self._next_run_id(),
             job_id=job_id,
             status="queued",
-            started_at=datetime.now(timezone.utc),
+            trigger_source=trigger_source,
+            total_assets=0,
+            success_assets=0,
+            failed_assets=0,
+            error_summary=None,
+            started_at=None,
             ended_at=None,
         )
         self.session.add(run)
+        self.session.commit()
+        self.session.refresh(run)
+        return run
+
+    def claim(self, run_id: str) -> CollectionRun | None:
+        started_at = datetime.now(timezone.utc)
+        result = self.session.execute(
+            update(CollectionRun)
+            .where(CollectionRun.run_id == run_id, CollectionRun.status == "queued")
+            .values(status="running", started_at=started_at)
+            .returning(CollectionRun.run_id)
+        )
+        claimed_run_id = result.scalar_one_or_none()
+        if claimed_run_id is None:
+            self.session.rollback()
+            return None
+        self.session.commit()
+        return self.session.get(CollectionRun, claimed_run_id)
+
+    def finish(
+        self,
+        run_id: str,
+        status: str,
+        total_assets: int,
+        success_assets: int,
+        failed_assets: int,
+        error_summary: str | None = None,
+    ) -> CollectionRun | None:
+        run = self.session.get(CollectionRun, run_id)
+        if run is None:
+            return None
+        run.status = status
+        run.total_assets = total_assets
+        run.success_assets = success_assets
+        run.failed_assets = failed_assets
+        run.error_summary = error_summary
+        run.ended_at = datetime.now(timezone.utc)
         self.session.commit()
         self.session.refresh(run)
         return run
@@ -73,6 +152,9 @@ def collection_job_to_dict(job: CollectionJob) -> dict[str, object]:
         "asset_ids": job.asset_ids or [],
         "template_id": job.template_id,
         "schedule": job.schedule,
+        "timezone": job.timezone,
+        "next_run_at": _iso(job.next_run_at),
+        "last_run_at": _iso(job.last_run_at),
         "enabled": job.enabled,
         "created_at": _iso(job.created_at),
     }
@@ -83,6 +165,11 @@ def collection_run_to_dict(run: CollectionRun) -> dict[str, object]:
         "run_id": run.run_id,
         "job_id": run.job_id,
         "status": run.status,
+        "trigger_source": run.trigger_source,
+        "total_assets": run.total_assets,
+        "success_assets": run.success_assets,
+        "failed_assets": run.failed_assets,
+        "error_summary": run.error_summary,
         "started_at": _iso(run.started_at),
         "ended_at": _iso(run.ended_at),
     }

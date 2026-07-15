@@ -457,6 +457,150 @@ def test_collection_job_creation_validates_asset_ids_from_database() -> None:
         app.dependency_overrides.clear()
 
 
+def test_collection_job_creation_persists_schedule_timezone_and_next_run() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.assets.clear()
+    state.collection_jobs.clear()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "scheduled-web-01",
+                "ip": "10.0.0.91",
+                "asset_type": "nginx",
+                "os_type": "linux",
+            },
+        )
+        assert asset_response.status_code == 201
+        asset_id = asset_response.json()["asset_id"]
+
+        response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "scheduled job",
+                "asset_ids": [asset_id],
+                "template_id": "nginx_basic_collect",
+                "schedule": "*/5 * * * *",
+                "timezone": "Asia/Shanghai",
+            },
+        )
+
+        assert response.status_code == 201
+        body = response.json()
+        assert body["schedule"] == "*/5 * * * *"
+        assert body["timezone"] == "Asia/Shanghai"
+        assert body["next_run_at"] is not None
+        assert body["last_run_at"] is None
+
+        with session_factory() as session:
+            job = session.get(CollectionJob, body["job_id"])
+            assert job is not None
+            assert job.timezone == "Asia/Shanghai"
+            assert job.next_run_at is not None
+            assert job.last_run_at is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_job_creation_rejects_invalid_schedule_in_chinese() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.assets.clear()
+    state.collection_jobs.clear()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "invalid-schedule-web-01",
+                "ip": "10.0.0.92",
+                "asset_type": "nginx",
+                "os_type": "linux",
+            },
+        )
+        assert asset_response.status_code == 201
+
+        response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "bad schedule",
+                "asset_ids": [asset_response.json()["asset_id"]],
+                "template_id": "nginx_basic_collect",
+                "schedule": "not-a-cron",
+                "timezone": "Asia/Shanghai",
+            },
+        )
+
+        assert response.status_code == 422
+        assert "采集计划" in str(response.json()["detail"])
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_job_creation_rejects_invalid_timezone_in_chinese() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.assets.clear()
+    state.collection_jobs.clear()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        asset_response = client.post(
+            "/api/assets",
+            json={
+                "hostname": "invalid-timezone-web-01",
+                "ip": "10.0.0.93",
+                "asset_type": "nginx",
+                "os_type": "linux",
+            },
+        )
+        assert asset_response.status_code == 201
+
+        response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "bad timezone",
+                "asset_ids": [asset_response.json()["asset_id"]],
+                "template_id": "nginx_basic_collect",
+                "schedule": "*/5 * * * *",
+                "timezone": "Mars/Olympus",
+            },
+        )
+
+        assert response.status_code == 422
+        assert "时区" in str(response.json()["detail"])
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_collection_job_run_api_executes_worker_path_and_persists_results(tmp_path) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)

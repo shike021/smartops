@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from center.backend.app.services.collection_jobs import InvalidCollectionScheduleError, InvalidCollectionTimezoneError, validate_collection_schedule
 
 
 class LicenseActivateRequest(BaseModel):
@@ -61,6 +64,24 @@ class CollectionJobCreate(BaseModel):
     asset_ids: list[str]
     template_id: str
     schedule: str = "manual"
+    timezone: str = "UTC"
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        try:
+            validate_collection_schedule("manual", value)
+        except InvalidCollectionTimezoneError as exc:
+            raise PydanticCustomError("collection_timezone", str(exc)) from exc
+        return value
+
+    @model_validator(mode="after")
+    def validate_schedule(self) -> CollectionJobCreate:
+        try:
+            validate_collection_schedule(self.schedule, self.timezone)
+        except InvalidCollectionScheduleError as exc:
+            raise PydanticCustomError("collection_schedule", str(exc)) from exc
+        return self
 
 
 class ApprovalRequestCreate(BaseModel):

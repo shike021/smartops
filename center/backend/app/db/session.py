@@ -82,6 +82,36 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE im_channels ADD COLUMN signing_secret_encrypted TEXT"))
 
+    if "collection_jobs" in inspector.get_table_names():
+        collection_job_columns = {column["name"] for column in inspector.get_columns("collection_jobs")}
+        if "timezone" not in collection_job_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'UTC'"))
+        if "next_run_at" not in collection_job_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN next_run_at DATETIME"))
+        if "last_run_at" not in collection_job_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_jobs ADD COLUMN last_run_at DATETIME"))
+
+    if "collection_runs" in inspector.get_table_names():
+        collection_run_columns = {column["name"] for column in inspector.get_columns("collection_runs")}
+        if "trigger_source" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_runs ADD COLUMN trigger_source VARCHAR(32) NOT NULL DEFAULT 'manual'"))
+        if "total_assets" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_runs ADD COLUMN total_assets INTEGER NOT NULL DEFAULT 0"))
+        if "success_assets" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_runs ADD COLUMN success_assets INTEGER NOT NULL DEFAULT 0"))
+        if "failed_assets" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_runs ADD COLUMN failed_assets INTEGER NOT NULL DEFAULT 0"))
+        if "error_summary" not in collection_run_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE collection_runs ADD COLUMN error_summary TEXT"))
+
 
 engine = create_engine_for_url()
 SessionLocal = create_session_factory(engine)

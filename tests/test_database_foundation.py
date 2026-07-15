@@ -6,7 +6,8 @@ from sqlalchemy import inspect, select
 
 from center.backend.app.db.session import create_sqlite_memory_session_factory as create_center_session_factory
 from center.backend.app.db.session import initialize_database as initialize_center_database
-from center.backend.app.models import Asset, Base as CenterBase, CollectionJob
+from center.backend.app.models import Asset, Base as CenterBase, CollectionJob, CollectionRun
+from center.backend.app.services.collection_jobs import CollectionRunRepository
 from cloud.backend.app.db.session import create_sqlite_memory_session_factory as create_cloud_session_factory
 from cloud.backend.app.db.session import initialize_database as initialize_cloud_database
 from cloud.backend.app.models import Base as CloudBase, License, PackageSignature
@@ -38,17 +39,81 @@ def test_center_database_can_initialize_and_persist_asset_and_collection_job() -
     engine, session_factory = create_center_session_factory()
     initialize_center_database(engine)
 
-    assert {"assets", "collection_jobs"}.issubset(set(inspect(engine).get_table_names()))
+    assert {"assets", "collection_jobs", "collection_runs"}.issubset(set(inspect(engine).get_table_names()))
 
     with session_factory() as session:
         asset = Asset(asset_id="asset_001", hostname="web-gateway-01", ip="10.0.0.10", asset_type="nginx")
-        job = CollectionJob(job_id="job_001", name="nginx collect", asset_ids=["asset_001"], template_id="nginx_basic_collect")
-        session.add_all([asset, job])
+        job = CollectionJob(
+            job_id="job_001",
+            name="nginx collect",
+            asset_ids=["asset_001"],
+            template_id="nginx_basic_collect",
+            schedule="*/5 * * * *",
+            timezone="Asia/Shanghai",
+            next_run_at=datetime(2026, 7, 15, 1, 5, tzinfo=timezone.utc),
+            last_run_at=datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc),
+        )
+        run = CollectionRun(
+            run_id="run_001",
+            job_id="job_001",
+            status="failed",
+            trigger_source="scheduler",
+            total_assets=3,
+            success_assets=2,
+            failed_assets=1,
+            error_summary="1 assets failed",
+            started_at=datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc),
+            ended_at=datetime(2026, 7, 15, 1, 1, tzinfo=timezone.utc),
+        )
+        session.add_all([asset, job, run])
         session.commit()
 
     with session_factory() as session:
         assert session.scalar(select(Asset.hostname).where(Asset.asset_id == "asset_001")) == "web-gateway-01"
         assert session.scalar(select(CollectionJob.template_id).where(CollectionJob.job_id == "job_001")) == "nginx_basic_collect"
+        stored_job = session.get(CollectionJob, "job_001")
+        assert stored_job is not None
+        assert stored_job.timezone == "Asia/Shanghai"
+        assert stored_job.next_run_at == datetime(2026, 7, 15, 1, 5)
+        assert stored_job.last_run_at == datetime(2026, 7, 15, 1, 0)
+        stored_run = session.get(CollectionRun, "run_001")
+        assert stored_run is not None
+        assert stored_run.trigger_source == "scheduler"
+        assert stored_run.total_assets == 3
+        assert stored_run.success_assets == 2
+        assert stored_run.failed_assets == 1
+        assert stored_run.error_summary == "1 assets failed"
+
+
+def test_collection_run_repository_claims_each_queued_run_once() -> None:
+    engine, session_factory = create_center_session_factory()
+    initialize_center_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            CollectionJob(
+                job_id="job_001",
+                name="nginx collect",
+                asset_ids=[],
+                template_id="nginx_basic_collect",
+            )
+        )
+        session.commit()
+
+    with session_factory() as session:
+        repository = CollectionRunRepository(session)
+        queued_run = repository.create_queued("job_001", "manual")
+
+        assert queued_run.status == "queued"
+        assert queued_run.trigger_source == "manual"
+        assert queued_run.started_at is None
+
+        claimed_run = repository.claim(queued_run.run_id)
+
+        assert claimed_run is not None
+        assert claimed_run.status == "running"
+        assert claimed_run.started_at is not None
+        assert repository.claim(queued_run.run_id) is None
 
 
 def test_cloud_database_metadata_contains_authorization_core_tables() -> None:
