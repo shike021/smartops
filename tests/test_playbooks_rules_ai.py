@@ -173,6 +173,63 @@ def test_rule_engine_detects_caddy_incidents_without_nginx_cross_match() -> None
     assert all(incident.asset_ids == ["caddy-01"] for incident in incidents)
 
 
+@pytest.mark.parametrize(
+    ("source_type", "message", "expected_rule"),
+    [
+        ("nginx_service_status", "inactive", "nginx_service_inactive"),
+        ("nginx_service_status", "SMARTOPS_EXIT_CODE=3", "nginx_service_inactive"),
+        ("nginx_config_status", "nginx: configuration file /etc/nginx/nginx.conf test failed", "nginx_config_invalid"),
+        ("nginx_config_status", "SMARTOPS_EXIT_CODE=1", "nginx_config_invalid"),
+        ("caddy_service_status", "failed", "caddy_service_inactive"),
+        ("caddy_service_status", "SMARTOPS_EXIT_CODE=3", "caddy_service_inactive"),
+        ("caddy_config_status", "Error: adapting config using caddyfile", "caddy_config_invalid"),
+        ("caddy_config_status", "SMARTOPS_EXIT_CODE=1", "caddy_config_invalid"),
+    ],
+)
+def test_health_rules_require_explicit_source_type_and_failure_evidence(source_type, message, expected_rule) -> None:
+    event = LogEvent(
+        asset_id="proxy-01",
+        source_type=source_type,
+        timestamp=datetime.now(timezone.utc),
+        severity="error",
+        message=message,
+    )
+
+    incidents = RuleEngine(default_rules()).evaluate([event])
+
+    assert [incident.rule_id for incident in incidents] == [expected_rule]
+
+
+@pytest.mark.parametrize(
+    ("source_type", "message"),
+    [
+        ("nginx_service_status", "active\nSMARTOPS_EXIT_CODE=0"),
+        ("nginx_config_status", "syntax is ok\nSMARTOPS_EXIT_CODE=0"),
+        ("caddy_service_status", "active\nSMARTOPS_EXIT_CODE=0"),
+        ("caddy_config_status", "Valid configuration\nSMARTOPS_EXIT_CODE=0"),
+        ("host_status", "inactive\nSMARTOPS_EXIT_CODE=3"),
+        ("nginx_error_log", "SMARTOPS_EXIT_CODE=1"),
+    ],
+)
+def test_health_rules_ignore_success_and_wrong_source_evidence(source_type, message) -> None:
+    event = LogEvent(
+        asset_id="proxy-01",
+        source_type=source_type,
+        timestamp=datetime.now(timezone.utc),
+        severity="info",
+        message=message,
+    )
+
+    incidents = RuleEngine(default_rules()).evaluate([event])
+
+    assert not {incident.rule_id for incident in incidents} & {
+        "nginx_service_inactive",
+        "nginx_config_invalid",
+        "caddy_service_inactive",
+        "caddy_config_invalid",
+    }
+
+
 def test_controlled_raw_ai_context_limits_raw_logs_and_records_audit_metadata() -> None:
     ts = datetime(2026, 7, 2, tzinfo=timezone.utc)
     events = [

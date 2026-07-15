@@ -37,7 +37,18 @@ NGINX_BASIC_COLLECT = {
             "source_type": "nginx_access_5xx",
             "timeout": 20,
         },
-        {"id": "check_nginx_status", "command": "systemctl is-active nginx 2>/dev/null; nginx -t 2>&1", "source_type": "nginx_status", "timeout": 20},
+        {
+            "id": "check_nginx_service_status",
+            "command": "systemctl is-active nginx 2>&1; status=$?; echo SMARTOPS_EXIT_CODE=$status; exit $status",
+            "source_type": "nginx_service_status",
+            "timeout": 10,
+        },
+        {
+            "id": "check_nginx_config_status",
+            "command": "nginx -t 2>&1; status=$?; echo SMARTOPS_EXIT_CODE=$status; exit $status",
+            "source_type": "nginx_config_status",
+            "timeout": 20,
+        },
     ],
 }
 
@@ -65,9 +76,15 @@ CADDY_BASIC_COLLECT = {
             "timeout": 15,
         },
         {
-            "id": "check_caddy_status",
-            "command": "systemctl is-active caddy 2>/dev/null; caddy validate --config /etc/caddy/Caddyfile 2>&1",
-            "source_type": "caddy_status",
+            "id": "check_caddy_service_status",
+            "command": "systemctl is-active caddy 2>&1; status=$?; echo SMARTOPS_EXIT_CODE=$status; exit $status",
+            "source_type": "caddy_service_status",
+            "timeout": 10,
+        },
+        {
+            "id": "check_caddy_config_status",
+            "command": "caddy validate --config /etc/caddy/Caddyfile 2>&1; status=$?; echo SMARTOPS_EXIT_CODE=$status; exit $status",
+            "source_type": "caddy_config_status",
             "timeout": 20,
         },
     ],

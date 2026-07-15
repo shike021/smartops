@@ -139,7 +139,14 @@ class StaticTemplateCollector:
 
 def _safe_path_segment(identifier: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", identifier).strip(".")
-    return sanitized or "unknown"
+    changed = sanitized != identifier or not sanitized
+    if not sanitized:
+        sanitized = "unknown"
+    max_length = 80
+    suffix = f"-{sha256_hex(identifier)[:12]}" if changed or len(sanitized) > max_length else ""
+    if suffix:
+        sanitized = sanitized[: max_length - len(suffix)]
+    return f"{sanitized}{suffix}"
 
 
 def _combine_output(stdout: str, stderr: str) -> str:

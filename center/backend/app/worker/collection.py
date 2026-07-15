@@ -12,6 +12,11 @@ from center.backend.app.models import CollectionJob, CollectionRun
 from center.backend.app.db.session import SessionLocal, engine, initialize_database
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_claimed_collection_run
 from center.backend.app.services.collection_jobs import CollectionRunRepository
+from center.backend.app.services.collection_results import (
+    defer_collection_result_commits,
+    discard_pending_incident_notifications,
+    publish_pending_incident_notifications,
+)
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
 
 try:
@@ -65,7 +70,8 @@ def run_collection_job_worker(
         return {"run_id": run_id, "status": "ignored"}
 
     try:
-        results = execute_claimed_collection_run(session, claimed_run, raw_log_store, executor)
+        with defer_collection_result_commits(session):
+            results = execute_claimed_collection_run(session, claimed_run, raw_log_store, executor)
         status = _aggregate_status(results)
         success_assets = sum(1 for result in results if result.status == "success")
         failed_assets = len(results) - success_assets
@@ -79,8 +85,10 @@ def run_collection_job_worker(
         )
         if finished_run is None:
             raise CollectionExecutionError(f"collection run could not be finished: {run_id}")
+        publish_pending_incident_notifications(session)
     except Exception as exc:
         session.rollback()
+        discard_pending_incident_notifications(session)
         total_assets = _run_asset_count(session, run_id)
         repository.finish(
             run_id=run_id,
@@ -116,6 +124,9 @@ def execute_collection_run_message(run_id: str) -> dict[str, Any]:
 
 
 collection_broker = configure_collection_broker()
+
+# Import after broker configuration so both actors use the configured Redis broker.
+from center.backend.app.worker.notifications import send_incident_notification_task  # noqa: E402
 
 
 if dramatiq is not None:

@@ -75,6 +75,18 @@ def default_rules() -> list[Rule]:
             predicate=lambda event: event.source_type == "nginx_error_log" and "upstream timed out" in event.message.lower(),
         ),
         Rule(
+            id="nginx_service_inactive",
+            title="Nginx 服务未运行",
+            severity="high",
+            predicate=lambda event: _service_check_failed(event, "nginx_service_status"),
+        ),
+        Rule(
+            id="nginx_config_invalid",
+            title="Nginx 配置验证失败",
+            severity="high",
+            predicate=lambda event: _config_check_failed(event, "nginx_config_status"),
+        ),
+        Rule(
             id="caddy_5xx_detected",
             title="Caddy 5xx 响应异常",
             severity="high",
@@ -93,6 +105,18 @@ def default_rules() -> list[Rule]:
             predicate=_caddy_tls_certificate_error,
         ),
         Rule(
+            id="caddy_service_inactive",
+            title="Caddy 服务未运行",
+            severity="high",
+            predicate=lambda event: _service_check_failed(event, "caddy_service_status"),
+        ),
+        Rule(
+            id="caddy_config_invalid",
+            title="Caddy 配置验证失败",
+            severity="high",
+            predicate=lambda event: _config_check_failed(event, "caddy_config_status"),
+        ),
+        Rule(
             id="ssh_failed_password",
             title="SSH 密码登录失败",
             severity="medium",
@@ -103,12 +127,6 @@ def default_rules() -> list[Rule]:
             title="磁盘使用率超过阈值",
             severity="medium",
             predicate=_disk_usage_high,
-        ),
-        Rule(
-            id="service_inactive",
-            title="服务未运行",
-            severity="medium",
-            predicate=lambda event: event.source_type == "host_status" and "inactive" in event.message.lower(),
         ),
     ]
 
@@ -155,3 +173,32 @@ def _disk_usage_high(event: LogEvent) -> bool:
         return False
     percentages = [int(match) for match in re.findall(r"(\d{2,3})%", event.message)]
     return any(percent >= 90 for percent in percentages)
+
+
+def _service_check_failed(event: LogEvent, source_type: str) -> bool:
+    if event.source_type != source_type:
+        return False
+    lower = event.message.lower()
+    return _has_nonzero_exit_code(event.message) or bool(re.search(r"\b(inactive|failed|deactivating|unknown)\b", lower))
+
+
+def _config_check_failed(event: LogEvent, source_type: str) -> bool:
+    if event.source_type != source_type:
+        return False
+    lower = event.message.lower()
+    return _has_nonzero_exit_code(event.message) or any(
+        token in lower
+        for token in (
+            "test failed",
+            "syntax error",
+            "invalid configuration",
+            "adapting config",
+            "validation failed",
+            "emerg",
+        )
+    )
+
+
+def _has_nonzero_exit_code(message: str) -> bool:
+    match = re.search(r"\bSMARTOPS_EXIT_CODE\s*=\s*(-?\d+)\b", message)
+    return match is not None and int(match.group(1)) != 0
