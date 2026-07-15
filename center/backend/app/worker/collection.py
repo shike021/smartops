@@ -221,7 +221,7 @@ def _aggregate_status(results: list[CollectionResult]) -> str:
         return "failed"
     if all(result.status == "success" for result in results):
         return "success"
-    if any(result.status == "success" for result in results):
+    if any(result.status != "failed" for result in results):
         return "partial_failure"
     return "failed"
 

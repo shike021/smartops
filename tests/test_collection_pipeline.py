@@ -29,7 +29,7 @@ from center.backend.app.models import (
 from center.backend.app.models import CollectionRun as CollectionRunModel
 from center.backend.app.models import Incident as IncidentModel
 from center.backend.app.models import LogEvent as LogEventModel
-from center.backend.app.collector.runner import CommandOutput, FileRawLogStore, StaticTemplateCollector, _safe_path_segment
+from center.backend.app.collector.runner import CollectionResult, CommandOutput, FileRawLogStore, StaticTemplateCollector, _safe_path_segment
 from center.backend.app.collector.templates import CADDY_BASIC_COLLECT, NGINX_BASIC_COLLECT, default_collection_templates
 from center.backend.app.services.collection_execution import execute_collection_job
 from center.backend.app.services.collection_results import persist_collection_result
@@ -642,6 +642,20 @@ def test_collection_run_worker_counts_failed_assets_and_summarizes_each_failure(
         assert (stored_run.total_assets, stored_run.success_assets, stored_run.failed_assets) == (2, 1, 1)
         expected_command_count = len(NGINX_BASIC_COLLECT["commands"])
         assert stored_run.error_summary == f"asset_worker_failed: {expected_command_count}/{expected_command_count} commands failed"
+
+
+def test_collection_run_aggregate_keeps_single_partially_collected_asset_partial() -> None:
+    result = CollectionResult(
+        collection_run_id="run_single_partial",
+        asset_id="asset_single_partial",
+        status="partial_failure",
+        events=[],
+        command_count=3,
+        failed_command_count=2,
+        error_summary="2/3 commands failed",
+    )
+
+    assert collection_worker._aggregate_status([result]) == "partial_failure"
 
 
 def test_collection_run_worker_commits_failed_terminal_state_after_unexpected_exception(tmp_path) -> None:
