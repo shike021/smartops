@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Barrier
 
 import pytest
-from sqlalchemy import inspect, select, text
+from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.schema import CreateIndex
 
-from center.backend.app.db.session import create_sqlite_memory_session_factory as create_center_session_factory
-from center.backend.app.db.session import initialize_database as initialize_center_database
+from center.backend.app.db.session import (
+    CollectionRunActiveConflictMigrationError,
+    create_sqlite_memory_session_factory as create_center_session_factory,
+    initialize_database as initialize_center_database,
+)
 from center.backend.app.models import Asset, Base as CenterBase, CollectionJob, CollectionRun
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 from cloud.backend.app.db.session import create_sqlite_memory_session_factory as create_cloud_session_factory
@@ -34,6 +44,109 @@ def test_center_database_metadata_contains_commercial_v1_core_tables() -> None:
     }
 
     assert expected_tables.issubset(set(CenterBase.metadata.tables))
+
+
+def test_collection_run_active_unique_index_has_postgresql_and_sqlite_predicates() -> None:
+    index = next(
+        index
+        for index in CollectionRun.__table__.indexes
+        if index.name == "uq_collection_runs_one_active_per_job"
+    )
+
+    postgres_ddl = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+    sqlite_ddl = str(CreateIndex(index).compile(dialect=sqlite.dialect()))
+
+    assert "UNIQUE INDEX uq_collection_runs_one_active_per_job" in postgres_ddl
+    assert "WHERE status IN ('queued', 'running')" in postgres_ddl
+    assert "UNIQUE INDEX uq_collection_runs_one_active_per_job" in sqlite_ddl
+    assert "WHERE status IN ('queued', 'running')" in sqlite_ddl
+
+
+def test_collection_run_active_unique_index_migration_is_idempotent() -> None:
+    engine, _ = create_center_session_factory()
+
+    initialize_center_database(engine)
+    initialize_center_database(engine)
+
+    indexes = {index["name"]: index for index in inspect(engine).get_indexes("collection_runs")}
+    assert indexes["uq_collection_runs_one_active_per_job"]["unique"] == 1
+
+
+def test_collection_run_active_unique_index_migration_reports_existing_conflicts_without_deleting() -> None:
+    engine, _ = create_center_session_factory()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE collection_runs (
+                    run_id VARCHAR(64) PRIMARY KEY,
+                    job_id VARCHAR(64) NOT NULL,
+                    status VARCHAR(32) NOT NULL
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO collection_runs (run_id, job_id, status)
+                VALUES ('run_conflict_a', 'job_conflict', 'queued'),
+                       ('run_conflict_b', 'job_conflict', 'running')
+                """
+            )
+        )
+
+    with pytest.raises(CollectionRunActiveConflictMigrationError, match=r"job_conflict.*2"):
+        initialize_center_database(engine)
+
+    with engine.connect() as connection:
+        assert list(connection.scalars(text("SELECT run_id FROM collection_runs ORDER BY run_id"))) == [
+            "run_conflict_a",
+            "run_conflict_b",
+        ]
+
+
+def test_collection_run_partial_unique_index_allows_terminal_history_but_rejects_second_active_run() -> None:
+    engine, session_factory = create_center_session_factory()
+    initialize_center_database(engine)
+    with session_factory() as session:
+        session.add_all(
+            [
+                CollectionRun(run_id="run_success", job_id="job_unique", status="success"),
+                CollectionRun(run_id="run_failed", job_id="job_unique", status="failed"),
+                CollectionRun(run_id="run_queued", job_id="job_unique", status="queued"),
+            ]
+        )
+        session.commit()
+        session.add(CollectionRun(run_id="run_running", job_id="job_unique", status="running"))
+
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_collection_run_repository_concurrent_sessions_create_only_one_active_run(tmp_path) -> None:
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'active-run-race.db'}", future=True)
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+    initialize_center_database(engine)
+    barrier = Barrier(2)
+
+    def create_run() -> tuple[str, str]:
+        with session_factory() as session:
+            barrier.wait()
+            try:
+                run = CollectionRunRepository(session).create_queued("job_race", "manual")
+            except Exception as exc:
+                return type(exc).__name__, str(exc)
+            return "created", run.run_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result() for future in [pool.submit(create_run), pool.submit(create_run)]]
+
+    assert sorted(result[0] for result in results) == ["ActiveCollectionRunConflict", "created"]
+    created_run_id = next(result[1] for result in results if result[0] == "created")
+    assert re.fullmatch(r"run_[0-9a-f]{32}", created_run_id)
+    with session_factory() as session:
+        assert session.scalar(select(CollectionRun.run_id)) == created_run_id
 
 
 def test_center_database_can_initialize_and_persist_asset_and_collection_job() -> None:

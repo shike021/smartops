@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.orm import sessionmaker
 
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import Asset, CollectionJob, CollectionRun, SystemAuditLog
 from center.backend.app.scheduler import service as scheduler_service
+from center.backend.app.scheduler import collection as collection_scheduler
 from center.backend.app.scheduler.service import run_heartbeat_cycle
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.services.licenses import LicenseStatusRepository
@@ -64,9 +70,10 @@ def test_due_collection_job_creates_queued_run_and_publishes_run_id() -> None:
         dispatched = _dispatch(session, now, enqueue)
 
         runs = list(session.scalars(select(CollectionRun)))
-        assert dispatched == ["run_000001"]
-        assert enqueue.calls == ["run_000001"]
         assert len(runs) == 1
+        assert re.fullmatch(r"run_[0-9a-f]{32}", runs[0].run_id)
+        assert dispatched == [runs[0].run_id]
+        assert enqueue.calls == [runs[0].run_id]
         assert runs[0].job_id == "job_due"
         assert runs[0].status == "queued"
         assert runs[0].trigger_source == "schedule"
@@ -109,6 +116,17 @@ def test_dispatch_advances_next_run_using_cron_timezone() -> None:
         job = session.get(CollectionJob, "job_shanghai")
         assert job is not None
         assert job.next_run_at == datetime(2026, 7, 16, 1, 0)
+
+
+def test_due_job_query_uses_skip_locked_only_for_postgresql() -> None:
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    statement = collection_scheduler._due_jobs_statement(now, set(), dialect_name="postgresql")
+
+    postgres_sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    sqlite_sql = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+
+    assert "FOR UPDATE SKIP LOCKED" in postgres_sql
+    assert "FOR UPDATE" not in sqlite_sql
 
 
 @pytest.mark.parametrize("active_status", ["queued", "running"])
@@ -183,11 +201,74 @@ def test_dispatch_recovers_preexisting_manual_queued_run() -> None:
         assert enqueue.calls == ["run_manual"]
 
 
+def test_bad_cron_job_does_not_rollback_or_block_other_due_job() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_collection_job(session, job_id="job_bad", schedule="not-a-cron", next_run_at=now)
+        _add_collection_job(session, job_id="job_good", schedule="0 9 * * *", next_run_at=now)
+
+        dispatched = _dispatch(session, now, enqueue)
+
+        good_run = session.scalar(select(CollectionRun).where(CollectionRun.job_id == "job_good"))
+        assert good_run is not None
+        assert dispatched == [good_run.run_id]
+        assert enqueue.calls == [good_run.run_id]
+        assert session.scalar(select(CollectionRun).where(CollectionRun.job_id == "job_bad")) is None
+        failure = session.scalar(
+            select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_schedule_job_failed")
+        )
+        assert failure is not None
+        assert failure.payload == {"job_id": "job_bad", "error_type": "ValueError"}
+
+
+def test_two_scheduler_sessions_create_only_one_active_run_for_same_due_job(tmp_path) -> None:
+    engine = create_engine(
+        f"sqlite+pysqlite:///{tmp_path / 'scheduler-race.db'}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+        future=True,
+    )
+    with engine.begin() as connection:
+        connection.execute(text("PRAGMA journal_mode=WAL"))
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    with session_factory() as session:
+        _add_collection_job(session, job_id="job_race", schedule="0 9 * * *", next_run_at=now)
+    barrier = Barrier(2)
+
+    def dispatch() -> list[str]:
+        with session_factory() as session:
+            barrier.wait()
+            return _dispatch(session, now, _RecordingCollectionRunEnqueuer())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result() for future in [pool.submit(dispatch), pool.submit(dispatch)]]
+
+    with session_factory() as session:
+        runs = list(
+            session.scalars(
+                select(CollectionRun).where(
+                    CollectionRun.job_id == "job_race",
+                    CollectionRun.status.in_(("queued", "running")),
+                )
+            )
+        )
+        assert len(runs) == 1
+        assert sum(len(result) for result in results) <= 1
+        job = session.get(CollectionJob, "job_race")
+        assert job is not None
+        assert job.next_run_at == datetime(2026, 7, 16, 1, 0)
+
+
 def test_one_publish_failure_does_not_block_other_due_jobs() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
-    enqueue = _SelectivelyFailingCollectionRunEnqueuer("run_000001", "broker unavailable")
+    enqueue = _FailFirstCollectionRunEnqueuer("broker unavailable")
 
     with session_factory() as session:
         _add_collection_job(session, job_id="job_first", schedule="0 9 * * *", next_run_at=now)
@@ -195,14 +276,16 @@ def test_one_publish_failure_does_not_block_other_due_jobs() -> None:
 
         dispatched = _dispatch(session, now, enqueue)
 
-        assert dispatched == ["run_000002"]
-        assert enqueue.calls == ["run_000001", "run_000002"]
-        assert list(session.scalars(select(CollectionRun.run_id).order_by(CollectionRun.run_id))) == ["run_000001", "run_000002"]
+        run_ids = list(session.scalars(select(CollectionRun.run_id).order_by(CollectionRun.job_id)))
+        assert len(run_ids) == 2
+        assert all(re.fullmatch(r"run_[0-9a-f]{32}", run_id) for run_id in run_ids)
+        assert dispatched == [run_ids[1]]
+        assert enqueue.calls == run_ids
         failed_audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_enqueue_failed"))
         assert failed_audit is not None
         assert failed_audit.payload == {
             "job_id": "job_first",
-            "run_id": "run_000001",
+            "run_id": run_ids[0],
             "trigger_source": "schedule",
             "error": "broker unavailable",
         }
@@ -225,6 +308,46 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert collection_job["coalesce"] is True
     assert collection_job["next_run_time"].tzinfo is timezone.utc
     assert scheduler.started is True
+
+
+def test_scheduled_collection_rolls_back_and_audits_sanitized_cycle_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    events: list[str] = []
+    session = session_factory()
+    original_rollback = session.rollback
+    original_commit = session.commit
+
+    def recording_rollback() -> None:
+        events.append("rollback")
+        original_rollback()
+
+    def recording_commit() -> None:
+        events.append("commit")
+        original_commit()
+
+    session.rollback = recording_rollback  # type: ignore[method-assign]
+    session.commit = recording_commit  # type: ignore[method-assign]
+    monkeypatch.setattr(scheduler_service, "SessionLocal", lambda: session)
+    monkeypatch.setattr(scheduler_service, "initialize_database", lambda _engine: None)
+    monkeypatch.setattr(
+        scheduler_service,
+        "dispatch_due_collection_jobs",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("postgresql://admin:secret@database")),
+    )
+
+    scheduler_service._scheduled_collection()
+
+    assert events[:2] == ["rollback", "commit"]
+    with session_factory() as verification_session:
+        audit = verification_session.scalar(
+            select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_schedule_cycle_failed")
+        )
+        assert audit is not None
+        assert audit.payload == {"source": "scheduler", "error_type": "RuntimeError"}
+        assert "secret" not in str(audit.payload)
 
 
 class _RecordingHeartbeatClient:
@@ -252,15 +375,14 @@ class _FailingCollectionRunEnqueuer:
         raise RuntimeError(self.message)
 
 
-class _SelectivelyFailingCollectionRunEnqueuer:
-    def __init__(self, failing_run_id: str, message: str) -> None:
-        self.failing_run_id = failing_run_id
+class _FailFirstCollectionRunEnqueuer:
+    def __init__(self, message: str) -> None:
         self.message = message
         self.calls: list[str] = []
 
     def __call__(self, run_id: str) -> None:
         self.calls.append(run_id)
-        if run_id == self.failing_run_id:
+        if len(self.calls) == 1:
             raise RuntimeError(self.message)
 
 

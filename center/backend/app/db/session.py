@@ -4,10 +4,19 @@ import os
 from collections.abc import Iterator
 
 from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from center.backend.app.models import Base
+from center.backend.app.models import (
+    ACTIVE_COLLECTION_RUN_INDEX_NAME,
+    ACTIVE_COLLECTION_RUN_INDEX_PREDICATE,
+    Base,
+)
+
+
+class CollectionRunActiveConflictMigrationError(RuntimeError):
+    pass
 
 
 def database_url_from_env(default: str = "sqlite+pysqlite:///./smartops-center.db") -> str:
@@ -37,6 +46,7 @@ def create_sqlite_memory_session_factory() -> tuple[Engine, sessionmaker[Session
 def initialize_database(engine: Engine) -> None:
     Base.metadata.create_all(bind=engine)
     _apply_lightweight_migrations(engine)
+    _ensure_collection_run_active_unique_index(engine)
 
 
 def _apply_lightweight_migrations(engine: Engine) -> None:
@@ -111,6 +121,46 @@ def _apply_lightweight_migrations(engine: Engine) -> None:
         if "error_summary" not in collection_run_columns:
             with engine.begin() as connection:
                 connection.execute(text("ALTER TABLE collection_runs ADD COLUMN error_summary TEXT"))
+
+
+def _ensure_collection_run_active_unique_index(engine: Engine) -> None:
+    if "collection_runs" not in inspect(engine).get_table_names():
+        return
+    conflicts = _active_collection_run_conflicts(engine)
+    if conflicts:
+        raise CollectionRunActiveConflictMigrationError(_active_conflict_message(conflicts))
+
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    f"CREATE UNIQUE INDEX IF NOT EXISTS {ACTIVE_COLLECTION_RUN_INDEX_NAME} "
+                    f"ON collection_runs (job_id) WHERE {ACTIVE_COLLECTION_RUN_INDEX_PREDICATE}"
+                )
+            )
+    except IntegrityError as exc:
+        conflicts = _active_collection_run_conflicts(engine)
+        if conflicts:
+            raise CollectionRunActiveConflictMigrationError(_active_conflict_message(conflicts)) from exc
+        raise
+
+
+def _active_collection_run_conflicts(engine: Engine) -> list[tuple[str, int]]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT job_id, COUNT(*) AS active_count "
+                "FROM collection_runs "
+                f"WHERE {ACTIVE_COLLECTION_RUN_INDEX_PREDICATE} "
+                "GROUP BY job_id HAVING COUNT(*) > 1 ORDER BY job_id"
+            )
+        )
+        return [(str(row.job_id), int(row.active_count)) for row in rows]
+
+
+def _active_conflict_message(conflicts: list[tuple[str, int]]) -> str:
+    details = ", ".join(f"{job_id} ({count} active runs)" for job_id, count in conflicts)
+    return f"cannot create {ACTIVE_COLLECTION_RUN_INDEX_NAME}; resolve existing conflicts: {details}"
 
 
 engine = create_engine_for_url()

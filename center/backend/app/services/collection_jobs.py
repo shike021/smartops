@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import Asset, CollectionJob, CollectionRun
+from center.backend.app.models import ACTIVE_COLLECTION_RUN_INDEX_NAME, Asset, CollectionJob, CollectionRun
 
 if TYPE_CHECKING:
     from center.backend.app.schemas import CollectionJobCreate
@@ -20,6 +22,12 @@ class InvalidCollectionScheduleError(ValueError):
 
 class InvalidCollectionTimezoneError(ValueError):
     pass
+
+
+class ActiveCollectionRunConflict(RuntimeError):
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"collection job already has an active run: {job_id}")
 
 
 DEFAULT_COLLECTION_TIMEZONE = "Asia/Shanghai"
@@ -80,6 +88,16 @@ class CollectionJobRepository:
         self.session.refresh(job)
         return job
 
+    def set_enabled(self, job_id: str, enabled: bool) -> CollectionJob | None:
+        job = self.get(job_id)
+        if job is None:
+            return None
+        job.enabled = enabled
+        job.next_run_at = validate_collection_schedule(job.schedule, job.timezone) if enabled else None
+        self.session.commit()
+        self.session.refresh(job)
+        return job
+
     def _next_job_id(self) -> str:
         count = int(self.session.scalar(select(func.count()).select_from(CollectionJob)) or 0)
         return f"job_{count + 1:06d}"
@@ -109,7 +127,13 @@ class CollectionRunRepository:
             ended_at=None,
         )
         self.session.add(run)
-        self.session.commit()
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            if _is_active_collection_run_conflict(exc):
+                raise ActiveCollectionRunConflict(job_id) from exc
+            raise
         self.session.refresh(run)
         return run
 
@@ -161,8 +185,19 @@ class CollectionRunRepository:
         return self.session.get(CollectionRun, finished_run_id)
 
     def _next_run_id(self) -> str:
-        count = int(self.session.scalar(select(func.count()).select_from(CollectionRun)) or 0)
-        return f"run_{count + 1:06d}"
+        return f"run_{uuid4().hex}"
+
+
+def _is_active_collection_run_conflict(exc: IntegrityError) -> bool:
+    original = getattr(exc, "orig", None)
+    diagnostic = getattr(original, "diag", None)
+    if getattr(diagnostic, "constraint_name", None) == ACTIVE_COLLECTION_RUN_INDEX_NAME:
+        return True
+    message = str(original or exc)
+    return (
+        ACTIVE_COLLECTION_RUN_INDEX_NAME in message
+        or "UNIQUE constraint failed: collection_runs.job_id" in message
+    )
 
 
 def collection_job_to_dict(job: CollectionJob) -> dict[str, object]:

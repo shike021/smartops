@@ -2,12 +2,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class Base(DeclarativeBase):
     pass
+
+
+ACTIVE_COLLECTION_RUN_INDEX_NAME = "uq_collection_runs_one_active_per_job"
+ACTIVE_COLLECTION_RUN_INDEX_PREDICATE = "status IN ('queued', 'running')"
 
 
 class User(Base):
@@ -79,6 +83,15 @@ class CollectionJob(Base):
 
 class CollectionRun(Base):
     __tablename__ = "collection_runs"
+    __table_args__ = (
+        Index(
+            ACTIVE_COLLECTION_RUN_INDEX_NAME,
+            "job_id",
+            unique=True,
+            postgresql_where=text(ACTIVE_COLLECTION_RUN_INDEX_PREDICATE),
+            sqlite_where=text(ACTIVE_COLLECTION_RUN_INDEX_PREDICATE),
+        ),
+    )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     job_id: Mapped[str] = mapped_column(String(64), nullable=False)

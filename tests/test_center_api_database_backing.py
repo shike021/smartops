@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -83,8 +84,10 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
 
         run_response = client.post(f"/api/collection/jobs/{job_id}/run")
         assert run_response.status_code == 202
+        run_id = run_response.json()["run_id"]
+        assert re.fullmatch(r"run_[0-9a-f]{32}", run_id)
         assert run_response.json() == {
-            "run_id": "run_000001",
+            "run_id": run_id,
             "status": "queued",
             "trigger_source": "manual",
         }
@@ -92,8 +95,8 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
         with session_factory() as session:
             assert session.scalar(select(Asset.hostname).where(Asset.asset_id == asset_id)) == "web-gateway-db"
             assert session.scalar(select(CollectionJob.template_id).where(CollectionJob.job_id == job_id)) == "nginx_basic_collect"
-            assert session.scalar(select(CollectionRun.status).where(CollectionRun.run_id == "run_000001")) == "queued"
-            assert enqueue.calls == ["run_000001"]
+            assert session.scalar(select(CollectionRun.status).where(CollectionRun.run_id == run_id)) == "queued"
+            assert enqueue.calls == [run_id]
 
         listed_assets = client.get("/api/assets").json()["items"]
         listed_jobs = client.get("/api/collection/jobs").json()["items"]
@@ -703,21 +706,23 @@ def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_e
 
         run_response = client.post(f"/api/collection/jobs/{job_id}/run")
         assert run_response.status_code == 202
+        run_id = run_response.json()["run_id"]
+        assert re.fullmatch(r"run_[0-9a-f]{32}", run_id)
         assert run_response.json() == {
-            "run_id": "run_000001",
+            "run_id": run_id,
             "status": "queued",
             "trigger_source": "manual",
         }
 
         with session_factory() as session:
-            stored_run = session.get(CollectionRun, "run_000001")
+            stored_run = session.get(CollectionRun, run_id)
             assert stored_run is not None
             assert stored_run.job_id == job_id
             assert stored_run.status == "queued"
             assert session.scalar(select(LogEvent.event_id).where(LogEvent.source_type == "nginx_error_log")) is None
             assert session.get(Incident, f"inc_nginx_upstream_timeout_{asset_id}") is None
 
-        assert enqueue.calls == ["run_000001"]
+        assert enqueue.calls == [run_id]
         assert ssh_runner.calls == []
     finally:
         app.dependency_overrides.clear()
@@ -767,17 +772,185 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
         assert "broker" not in run_response.text.lower()
 
         with session_factory() as session:
-            stored_run = session.get(CollectionRun, "run_000001")
+            stored_run = session.scalar(select(CollectionRun))
             assert stored_run is not None
+            assert re.fullmatch(r"run_[0-9a-f]{32}", stored_run.run_id)
             assert stored_run.status == "queued"
             audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "collection_enqueue_failed"))
             assert audit is not None
             assert audit.payload == {
                 "job_id": job_response.json()["job_id"],
-                "run_id": "run_000001",
+                "run_id": stored_run.run_id,
                 "trigger_source": "manual",
                 "error": "broker unavailable",
             }
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_job_run_returns_chinese_409_when_job_already_has_active_run() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: enqueue
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        job_response = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "single active run",
+                "asset_ids": [],
+                "template_id": "linux_basic_collect",
+            },
+        )
+        assert job_response.status_code == 201
+        job_id = job_response.json()["job_id"]
+
+        first = client.post(f"/api/collection/jobs/{job_id}/run")
+        second = client.post(f"/api/collection/jobs/{job_id}/run")
+
+        assert first.status_code == 202
+        assert second.status_code == 409
+        assert second.json()["detail"] == "该采集任务已有排队或运行中的执行记录"
+        with session_factory() as session:
+            runs = list(session.scalars(select(CollectionRun).where(CollectionRun.job_id == job_id)))
+            assert [run.run_id for run in runs] == [first.json()["run_id"]]
+        assert enqueue.calls == [first.json()["run_id"]]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_job_disable_and_enable_persist_and_recompute_cron_next_run() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        created = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "toggle cron job",
+                "asset_ids": [],
+                "template_id": "linux_basic_collect",
+                "schedule": "*/5 * * * *",
+                "timezone": "Asia/Shanghai",
+            },
+        )
+        assert created.status_code == 201
+        job_id = created.json()["job_id"]
+        assert created.json()["next_run_at"] is not None
+
+        disabled = client.post(f"/api/collection/jobs/{job_id}/disable")
+        assert disabled.status_code == 200
+        assert disabled.json()["enabled"] is False
+        assert disabled.json()["next_run_at"] is None
+        with session_factory() as session:
+            stored = session.get(CollectionJob, job_id)
+            assert stored is not None
+            assert stored.enabled is False
+            assert stored.next_run_at is None
+
+        enabled = client.post(f"/api/collection/jobs/{job_id}/enable")
+        assert enabled.status_code == 200
+        assert enabled.json()["enabled"] is True
+        assert enabled.json()["next_run_at"] is not None
+        with session_factory() as session:
+            stored = session.get(CollectionJob, job_id)
+            assert stored is not None
+            assert stored.enabled is True
+            assert stored.next_run_at is not None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_job_enable_keeps_manual_next_run_none_and_toggle_returns_404() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        created = client.post(
+            "/api/collection/jobs",
+            json={
+                "name": "toggle manual job",
+                "asset_ids": [],
+                "template_id": "linux_basic_collect",
+                "schedule": "manual",
+            },
+        )
+        job_id = created.json()["job_id"]
+
+        assert client.post(f"/api/collection/jobs/{job_id}/disable").status_code == 200
+        enabled = client.post(f"/api/collection/jobs/{job_id}/enable")
+
+        assert enabled.status_code == 200
+        assert enabled.json()["enabled"] is True
+        assert enabled.json()["next_run_at"] is None
+        for action in ("enable", "disable"):
+            missing = client.post(f"/api/collection/jobs/job_missing/{action}")
+            assert missing.status_code == 404
+            assert missing.json()["detail"] == "collection job not found: job_missing"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_collection_job_toggle_requires_collection_capability() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session.add(
+            CollectionJob(
+                job_id="job_capability",
+                name="capability job",
+                asset_ids=[],
+                template_id="linux_basic_collect",
+            )
+        )
+        session.commit()
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    claims = _active_claims()
+    claims.enabled_features.remove("collection")
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = claims
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        response = TestClient(app).post("/api/collection/jobs/job_capability/disable")
+
+        assert response.status_code == 403
+        with session_factory() as session:
+            stored = session.get(CollectionJob, "job_capability")
+            assert stored is not None
+            assert stored.enabled is True
     finally:
         app.dependency_overrides.clear()
 

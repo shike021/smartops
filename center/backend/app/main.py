@@ -54,6 +54,7 @@ from center.backend.app.schemas import (
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
 from center.backend.app.services.collection_jobs import (
+    ActiveCollectionRunConflict,
     CollectionJobRepository,
     CollectionRunRepository,
     collection_job_to_dict,
@@ -427,6 +428,16 @@ def create_collection_job(payload: CollectionJobCreate, session: Session = Depen
     return collection_job_to_dict(repository.create(payload))
 
 
+@app.post("/api/collection/jobs/{job_id}/enable")
+def enable_collection_job(job_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    return _set_collection_job_enabled(job_id, True, session)
+
+
+@app.post("/api/collection/jobs/{job_id}/disable")
+def disable_collection_job(job_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    return _set_collection_job_enabled(job_id, False, session)
+
+
 @app.post("/api/collection/jobs/{job_id}/run", status_code=status.HTTP_202_ACCEPTED)
 def run_collection_job(
     job_id: str,
@@ -439,7 +450,13 @@ def run_collection_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
 
     runs = CollectionRunRepository(session)
-    run = runs.create_queued(job_id=job_id, trigger_source="manual")
+    try:
+        run = runs.create_queued(job_id=job_id, trigger_source="manual")
+    except ActiveCollectionRunConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该采集任务已有排队或运行中的执行记录",
+        ) from exc
     try:
         enqueue(run.run_id)
     except Exception as exc:
@@ -464,6 +481,14 @@ def run_collection_job(
         "status": run.status,
         "trigger_source": run.trigger_source,
     }
+
+
+def _set_collection_job_enabled(job_id: str, enabled: bool, session: Session) -> dict[str, object]:
+    _require_capability("collection", session)
+    job = CollectionJobRepository(session).set_enabled(job_id, enabled)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
+    return collection_job_to_dict(job)
 
 
 @app.get("/api/incidents")

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import CollectionJob, CollectionRun, SystemAuditLog
+from center.backend.app.services.collection_jobs import ActiveCollectionRunConflict, CollectionRunRepository
 
 
 ACTIVE_RUN_STATUSES = ("queued", "running")
@@ -26,60 +27,32 @@ def dispatch_due_collection_jobs(
             select(CollectionRun).where(CollectionRun.status == "queued").order_by(CollectionRun.run_id)
         )
     ]
-    due_jobs = list(
-        session.scalars(
-            select(CollectionJob)
-            .where(
-                CollectionJob.enabled.is_(True),
-                CollectionJob.schedule != "manual",
-                CollectionJob.next_run_at.is_not(None),
-                CollectionJob.next_run_at <= now_utc,
-            )
-            .order_by(CollectionJob.next_run_at, CollectionJob.job_id)
-        )
-    )
-    existing_run_ids = set(session.scalars(select(CollectionRun.run_id)))
-    next_run_number = len(existing_run_ids) + 1
-
-    for job in due_jobs:
-        active_run = session.scalar(
-            select(CollectionRun)
-            .where(CollectionRun.job_id == job.job_id, CollectionRun.status.in_(ACTIVE_RUN_STATUSES))
-            .order_by(CollectionRun.run_id)
-            .limit(1)
-        )
-        job.next_run_at = _next_run_at(job, now_utc)
-        if active_run is not None:
-            session.add(
-                SystemAuditLog(
-                    event_type="collection_schedule_skipped",
-                    payload={
-                        "job_id": job.job_id,
-                        "active_run_id": active_run.run_id,
-                        "active_status": active_run.status,
-                        "reason": "active_collection_run",
-                    },
-                )
-            )
-            continue
-
-        run_id, next_run_number = _next_run_id(existing_run_ids, next_run_number)
-        run = CollectionRun(
-            run_id=run_id,
-            job_id=job.job_id,
-            status="queued",
-            trigger_source="schedule",
-            total_assets=0,
-            success_assets=0,
-            failed_assets=0,
-            error_summary=None,
-            started_at=None,
-            ended_at=None,
-        )
-        session.add(run)
-        pending_publications.append((run.run_id, run.job_id, run.trigger_source))
-
     session.commit()
+
+    processed_job_ids: set[str] = set()
+    while True:
+        statement = _due_jobs_statement(
+            now_utc,
+            processed_job_ids,
+            dialect_name=session.get_bind().dialect.name,
+        )
+        job = session.scalar(statement)
+        if job is None:
+            session.rollback()
+            break
+        job_id = job.job_id
+        processed_job_ids.add(job_id)
+        try:
+            next_run_at = _next_run_at(job, now_utc)
+            job.next_run_at = next_run_at
+            run = CollectionRunRepository(session).create_queued(job_id, "schedule")
+        except ActiveCollectionRunConflict:
+            _record_schedule_skip(session, job_id, next_run_at)
+        except Exception as exc:
+            session.rollback()
+            _record_job_failure(session, job_id, exc)
+        else:
+            pending_publications.append((run.run_id, run.job_id, run.trigger_source))
 
     dispatched_run_ids: list[str] = []
     for run_id, job_id, trigger_source in pending_publications:
@@ -104,6 +77,60 @@ def dispatch_due_collection_jobs(
     return dispatched_run_ids
 
 
+def _due_jobs_statement(
+    now: datetime,
+    processed_job_ids: set[str],
+    *,
+    dialect_name: str,
+):
+    statement = (
+        select(CollectionJob)
+        .where(
+            CollectionJob.enabled.is_(True),
+            CollectionJob.schedule != "manual",
+            CollectionJob.next_run_at.is_not(None),
+            CollectionJob.next_run_at <= now,
+        )
+        .order_by(CollectionJob.next_run_at, CollectionJob.job_id)
+        .limit(1)
+    )
+    if processed_job_ids:
+        statement = statement.where(CollectionJob.job_id.not_in(sorted(processed_job_ids)))
+    if dialect_name == "postgresql":
+        statement = statement.with_for_update(skip_locked=True)
+    return statement
+
+
+def _record_schedule_skip(session: Session, job_id: str, next_run_at: datetime) -> None:
+    job = session.get(CollectionJob, job_id)
+    if job is not None:
+        job.next_run_at = next_run_at
+    active_run = session.scalar(
+        select(CollectionRun)
+        .where(CollectionRun.job_id == job_id, CollectionRun.status.in_(ACTIVE_RUN_STATUSES))
+        .order_by(CollectionRun.run_id)
+        .limit(1)
+    )
+    payload: dict[str, str] = {
+        "job_id": job_id,
+        "reason": "active_collection_run",
+    }
+    if active_run is not None:
+        payload.update(active_run_id=active_run.run_id, active_status=active_run.status)
+    session.add(SystemAuditLog(event_type="collection_schedule_skipped", payload=payload))
+    session.commit()
+
+
+def _record_job_failure(session: Session, job_id: str, exc: Exception) -> None:
+    session.add(
+        SystemAuditLog(
+            event_type="collection_schedule_job_failed",
+            payload={"job_id": job_id, "error_type": type(exc).__name__},
+        )
+    )
+    session.commit()
+
+
 def _next_run_at(job: CollectionJob, now: datetime) -> datetime:
     zone = ZoneInfo(job.timezone)
     trigger = CronTrigger.from_crontab(job.schedule, timezone=zone)
@@ -112,15 +139,6 @@ def _next_run_at(job: CollectionJob, now: datetime) -> datetime:
     if next_fire is None:
         raise ValueError(f"collection schedule has no next fire time: {job.job_id}")
     return next_fire.astimezone(timezone.utc)
-
-
-def _next_run_id(existing_run_ids: set[str], next_run_number: int) -> tuple[str, int]:
-    while True:
-        run_id = f"run_{next_run_number:06d}"
-        next_run_number += 1
-        if run_id not in existing_run_ids:
-            existing_run_ids.add(run_id)
-            return run_id, next_run_number
 
 
 def _as_utc(value: datetime) -> datetime:

@@ -62,9 +62,25 @@ def _scheduled_heartbeat() -> None:
 
 
 def _scheduled_collection() -> None:
-    initialize_database(engine)
-    with SessionLocal() as session:
-        dispatch_due_collection_jobs(session, datetime.now(timezone.utc), enqueue_collection_run)
+    try:
+        with SessionLocal() as session:
+            try:
+                initialize_database(engine)
+                dispatch_due_collection_jobs(session, datetime.now(timezone.utc), enqueue_collection_run)
+            except Exception as exc:
+                session.rollback()
+                try:
+                    session.add(
+                        SystemAuditLog(
+                            event_type="collection_schedule_cycle_failed",
+                            payload={"source": "scheduler", "error_type": type(exc).__name__},
+                        )
+                    )
+                    session.commit()
+                except Exception:
+                    session.rollback()
+    except Exception:
+        return
 
 
 def main() -> None:
