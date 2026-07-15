@@ -97,3 +97,18 @@ Implemented Task 1 in `/Users/shike/work/郑书春/smartops` with strict TDD for
 - Exact output:
   - `...........................................                              [100%]`
   - `43 passed in 3.55s`
+
+## Final Task 1 Review Gap Verification
+
+- Updated the direct `CollectionRunRepository.finish(...)` positive parametrized test to cover all four allowed terminal statuses:
+  - `success`
+  - `partial_failure`
+  - `failed`
+  - `cancelled`
+- Command:
+  - `pytest tests/test_database_foundation.py tests/test_center_api_database_backing.py`
+- Exit code:
+  - `0`
+- Exact output:
+  - `............................................                             [100%]`
+  - `44 passed in 3.47s`

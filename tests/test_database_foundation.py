@@ -185,7 +185,10 @@ def test_collection_run_repository_finish_rejects_non_running_source_state() -> 
         assert stored_run.ended_at is None
 
 
-@pytest.mark.parametrize("terminal_status", ["partial_failure", "failed", "cancelled"])
+@pytest.mark.parametrize(
+    "terminal_status",
+    ["success", "partial_failure", "failed", "cancelled"],
+)
 def test_collection_run_repository_finishes_running_run_with_each_allowed_terminal_status(
     terminal_status: str,
 ) -> None:
