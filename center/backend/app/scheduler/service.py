@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import SessionLocal, engine, initialize_database
 from center.backend.app.models import SystemAuditLog
+from center.backend.app.scheduler.collection import dispatch_due_collection_jobs
 from center.backend.app.services.assets import AssetRepository
 from center.backend.app.services.cloud_heartbeat import (
     CloudHeartbeatClient,
@@ -17,6 +18,7 @@ from center.backend.app.services.cloud_heartbeat import (
     HTTPCloudHeartbeatClient,
 )
 from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.worker.collection import enqueue_collection_run
 
 
 class SchedulerHeartbeatError(RuntimeError):
@@ -59,6 +61,12 @@ def _scheduled_heartbeat() -> None:
             session.commit()
 
 
+def _scheduled_collection() -> None:
+    initialize_database(engine)
+    with SessionLocal() as session:
+        dispatch_due_collection_jobs(session, datetime.now(timezone.utc), enqueue_collection_run)
+
+
 def main() -> None:
     interval_seconds = max(60, int(os.getenv("SMARTOPS_HEARTBEAT_INTERVAL_SECONDS", "900")))
     scheduler = BlockingScheduler(timezone="UTC")
@@ -67,6 +75,15 @@ def main() -> None:
         "interval",
         seconds=interval_seconds,
         id="smartops-cloud-heartbeat",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        _scheduled_collection,
+        "interval",
+        seconds=30,
+        id="smartops-collection-dispatch",
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(timezone.utc),
