@@ -98,6 +98,38 @@ def test_demo_install_uses_preloaded_images_and_keeps_datastores_internal() -> N
     assert "up -d --build" in install_script
 
 
+def test_split_cloud_compose_only_runs_company_side_services() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.cloud.yaml").read_text())
+
+    assert set(compose["services"]) == {"postgres", "cloud-backend", "cloud-frontend"}
+    assert compose["services"]["cloud-backend"]["ports"] == [
+        "${CLOUD_BACKEND_BIND_IP:-127.0.0.1}:${CLOUD_BACKEND_PORT:-8001}:8001"
+    ]
+    assert "SMARTOPS_CLOUD_AI_API_KEY" in compose["services"]["cloud-backend"]["environment"]
+    assert "cloud-postgres-data" in compose["volumes"]
+
+
+def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None:
+    compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.center.yaml").read_text())
+
+    assert set(compose["services"]) == {
+        "postgres",
+        "redis",
+        "guard",
+        "center-backend",
+        "center-worker",
+        "center-scheduler",
+        "center-frontend",
+    }
+    assert compose["services"]["center-backend"]["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
+    assert compose["services"]["center-scheduler"]["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
+    assert "cloud-backend" not in compose["services"]["center-backend"].get("depends_on", {})
+    assert "cloud-backend" not in compose["services"]["center-scheduler"].get("depends_on", {})
+    assert "SMARTOPS_CLOUD_AI_API_KEY" not in str(compose)
+    assert "center-postgres-data" in compose["volumes"]
+    assert "center-raw-logs" in compose["volumes"]
+
+
 def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
     manifest_path = ROOT / "deploy/release/manifest.yaml"
     manifest = yaml.safe_load(manifest_path.read_text())
@@ -108,6 +140,8 @@ def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
 
     required_paths = {
         "deploy/docker-compose/docker-compose.yaml",
+        "deploy/docker-compose/docker-compose.cloud.yaml",
+        "deploy/docker-compose/docker-compose.center.yaml",
         "deploy/docker-compose/.env.example",
         "scripts/install.sh",
         "scripts/uninstall.sh",
@@ -126,6 +160,7 @@ def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
         "deploy/release/license_public_key.pem",
         "docs/deployment_guide.md",
         "docs/demo_delivery_guide.md",
+        "docs/split_deployment_guide.md",
         "docs/upgrade_guide.md",
         "docs/commercial_v1_spec.md",
         "docs/ai_credential_security.md",
@@ -152,6 +187,8 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
 
     expected_members = {
         "smartops-commercial-v1/deploy/docker-compose/docker-compose.yaml",
+        "smartops-commercial-v1/deploy/docker-compose/docker-compose.cloud.yaml",
+        "smartops-commercial-v1/deploy/docker-compose/docker-compose.center.yaml",
         "smartops-commercial-v1/deploy/docker-compose/.env.example",
         "smartops-commercial-v1/scripts/install.sh",
         "smartops-commercial-v1/scripts/uninstall.sh",
@@ -170,6 +207,7 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
         "smartops-commercial-v1/deploy/release/license_public_key.pem",
         "smartops-commercial-v1/docs/deployment_guide.md",
         "smartops-commercial-v1/docs/demo_delivery_guide.md",
+        "smartops-commercial-v1/docs/split_deployment_guide.md",
         "smartops-commercial-v1/docs/upgrade_guide.md",
         "smartops-commercial-v1/docs/ai_credential_security.md",
     }

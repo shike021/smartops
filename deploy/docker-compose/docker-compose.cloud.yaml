@@ -1,0 +1,55 @@
+name: smartops-cloud
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smartops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartops}
+      POSTGRES_DB: ${POSTGRES_DB:-smartops}
+    volumes:
+      - cloud-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  cloud-backend:
+    image: smartops-cloud-backend:latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
+      SMARTOPS_CLOUD_AI_ENDPOINT: ${SMARTOPS_CLOUD_AI_ENDPOINT:-}
+      SMARTOPS_CLOUD_AI_API_KEY: ${SMARTOPS_CLOUD_AI_API_KEY:-}
+      SMARTOPS_CLOUD_AI_MODEL: ${SMARTOPS_CLOUD_AI_MODEL:-default}
+      SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK: ${SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK:-0}
+      SMARTOPS_CLOUD_ADMIN_USERNAME: ${SMARTOPS_CLOUD_ADMIN_USERNAME:-cloud-admin}
+      SMARTOPS_CLOUD_ADMIN_PASSWORD: ${SMARTOPS_CLOUD_ADMIN_PASSWORD}
+      SMARTOPS_SESSION_TTL_HOURS: ${SMARTOPS_SESSION_TTL_HOURS:-8}
+      SMARTOPS_SECURE_COOKIES: ${SMARTOPS_SECURE_COOKIES:-0}
+      SMARTOPS_AUTH_DISABLED: ${SMARTOPS_AUTH_DISABLED:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${CLOUD_BACKEND_BIND_IP:-127.0.0.1}:${CLOUD_BACKEND_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  cloud-frontend:
+    image: smartops-cloud-frontend:latest
+    restart: unless-stopped
+    depends_on:
+      cloud-backend:
+        condition: service_healthy
+    ports:
+      - "${CLOUD_FRONTEND_BIND_IP:-0.0.0.0}:${CLOUD_FRONTEND_PORT:-3001}:80"
+
+volumes:
+  cloud-postgres-data:

@@ -5,6 +5,8 @@ requires_online_access: true
 description: Online Docker Compose release package for SmartOps commercial v1.
 include:
   - deploy/docker-compose/docker-compose.yaml
+  - deploy/docker-compose/docker-compose.cloud.yaml
+  - deploy/docker-compose/docker-compose.center.yaml
   - deploy/docker-compose/.env.example
   - scripts/install.sh
   - scripts/uninstall.sh
@@ -23,6 +25,7 @@ include:
   - deploy/release/license_public_key.pem
   - docs/deployment_guide.md
   - docs/demo_delivery_guide.md
+  - docs/split_deployment_guide.md
   - docs/SmartOps_Demo_v0.1.0_部署手册.md
   - docs/upgrade_guide.md
   - docs/commercial_v1_spec.md

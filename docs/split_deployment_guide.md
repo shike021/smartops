@@ -1,0 +1,80 @@
+# SmartOps 云端与本地中心分离部署
+
+## 架构
+
+分离部署适用于 SmartOps 公司统一运行云授权后台、客户独立运行本地中心的场景：
+
+- 公司侧使用 `docker-compose.cloud.yaml`，只运行 PostgreSQL、云后端和云前端。
+- 客户侧使用 `docker-compose.center.yaml`，只运行本地 PostgreSQL、Redis、Guard、中心后端、Worker、Scheduler 和中心前端。
+- 客户中心的 `SMARTOPS_CLOUD_URL` 指向公司云后端的内网地址或专用网络地址。
+- AI 供应商 API Key 只配置在公司侧 `.env.cloud`，绝不配置到客户侧。
+
+## 网络边界
+
+建议只允许客户中心访问公司云 API 端口，不将云 API 暴露到公网。例如：
+
+```text
+公司云 API：192.168.88.97:8001
+客户本地中心：192.168.88.98:3000
+SMARTOPS_CLOUD_URL=http://192.168.88.97:8001
+```
+
+通过公网跳板机访问页面时，只转发两个前端端口：
+
+```text
+公网云后台端口 -> 公司机器:3001
+公网本地中心端口 -> 客户机器:3000
+```
+
+不要向公网转发 PostgreSQL、Redis、中心 API `8000` 或云 API `8001`。客户侧 `SMARTOPS_PUBLIC_BASE_URL` 应填写最终可被审批人访问的公网转发地址；它只影响审批链接，不影响中心到云端的内网通信。
+
+## 公司侧启动
+
+在公司机器部署目录准备 `.env.cloud`，至少配置：
+
+```bash
+POSTGRES_PASSWORD=随机强密码
+SMARTOPS_CLOUD_ADMIN_PASSWORD=随机强密码
+SMARTOPS_CLOUD_AI_ENDPOINT=https://模型服务地址/v1
+SMARTOPS_CLOUD_AI_API_KEY=供应商APIKey
+SMARTOPS_CLOUD_AI_MODEL=模型名称
+CLOUD_BACKEND_BIND_IP=192.168.88.97
+CLOUD_BACKEND_PORT=8001
+CLOUD_FRONTEND_BIND_IP=0.0.0.0
+CLOUD_FRONTEND_PORT=3001
+```
+
+启动并迁移：
+
+```bash
+docker compose --env-file .env.cloud -f docker-compose.cloud.yaml up -d postgres
+docker compose --env-file .env.cloud -f docker-compose.cloud.yaml run --rm \
+  cloud-backend python -c \
+  'from cloud.backend.app.db.session import engine, initialize_database; initialize_database(engine)'
+docker compose --env-file .env.cloud -f docker-compose.cloud.yaml up -d --no-build
+```
+
+## 客户侧启动
+
+在客户机器部署目录准备 `.env.center`，至少配置：
+
+```bash
+POSTGRES_PASSWORD=随机强密码
+SMARTOPS_CLOUD_URL=http://192.168.88.97:8001
+SMARTOPS_PUBLIC_BASE_URL=http://最终可访问地址
+SMARTOPS_LICENSE_KEY=云端创建的许可证密钥
+SMARTOPS_CENTER_ENCRYPTION_KEY=持久随机密钥
+SMARTOPS_CENTER_ADMIN_PASSWORD=随机强密码
+SMARTOPS_CENTER_AUDITOR_PASSWORD=随机强密码
+CENTER_FRONTEND_PORT=3000
+```
+
+启动 PostgreSQL、Redis 与 Guard，执行中心库迁移和许可证激活后，再启动全部中心服务。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
+
+## 验收
+
+1. 客户机器执行 `curl http://公司云内网IP:8001/health` 返回云端健康状态。
+2. 云授权后台显示客户安装实例和活跃心跳。
+3. 本地中心许可证状态为`有效`，AI 服务状态为`已就绪`。
+4. 公司侧容器不包含中心服务，客户侧容器不包含云服务。
+5. 客户浏览器和 API 响应不显示 AI API Key。
