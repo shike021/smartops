@@ -86,7 +86,7 @@ docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler
 if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then
   docker compose --env-file "$ENV_FILE" build center-backend cloud-backend
 fi
-docker compose --env-file "$ENV_FILE" up -d postgres redis cloud-backend
+docker compose --env-file "$ENV_FILE" up -d postgres redis
 "$ROOT_DIR/scripts/migrate.sh" --no-restart
 
 if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then

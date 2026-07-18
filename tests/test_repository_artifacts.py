@@ -55,6 +55,18 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "docker compose down" in uninstall_script
 
 
+def test_install_migrates_before_starting_cloud_backend() -> None:
+    install_script = (ROOT / "scripts/install.sh").read_text()
+    datastore_start = 'up -d postgres redis\n'
+    migrate = '"$ROOT_DIR/scripts/migrate.sh" --no-restart'
+    service_start = 'up -d --no-build'
+
+    assert datastore_start in install_script
+    assert install_script.index(datastore_start) < install_script.index(migrate)
+    assert install_script.index(migrate) < install_script.index(service_start)
+    assert "up -d postgres redis cloud-backend" not in install_script
+
+
 def test_encryption_keys_are_generated_and_passed_to_their_own_backend_services() -> None:
     compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
     env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
