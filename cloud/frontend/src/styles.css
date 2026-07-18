@@ -213,6 +213,101 @@ body {
   margin-bottom: 14px;
 }
 
+.model-page-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+
+.model-panel + .model-panel {
+  margin-top: 16px;
+}
+
+.model-panel .ant-card-body {
+  overflow: hidden;
+}
+
+.health-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.health-ok {
+  color: var(--cloud-success);
+}
+
+.health-failed {
+  color: var(--cloud-danger);
+}
+
+.health-unknown {
+  color: var(--cloud-muted);
+}
+
+.license-model-access {
+  display: grid;
+  gap: 14px;
+}
+
+.license-model-access .ant-typography {
+  margin: 0;
+}
+
+.license-model-summary {
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--cloud-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.license-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--cloud-divider);
+  background: #111b24;
+}
+
+.license-model-row:last-child {
+  border-bottom: 0;
+}
+
+.license-model-row > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.license-model-row strong {
+  color: var(--cloud-ink);
+}
+
+.license-model-row span {
+  color: var(--cloud-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.license-model-label {
+  color: var(--cloud-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.license-model-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .toolbar-search {
   width: 280px;
 }
@@ -744,5 +839,49 @@ body {
   .metric-card,
   .hero-status-row {
     min-height: 92px;
+  }
+
+  .page-actions,
+  .model-page-actions {
+    justify-content: flex-start;
+  }
+
+  .page-actions .ant-space,
+  .model-page-actions .ant-space {
+    width: 100%;
+  }
+
+  .model-page-actions .ant-btn {
+    flex: 1 1 auto;
+  }
+
+  .license-model-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .license-model-actions .ant-btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 390px) {
+  html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .content {
+    padding-inline: 10px;
+  }
+
+  .model-page-actions .ant-space-item {
+    flex: 1 1 calc(50% - 4px);
+  }
+
+  .model-page-actions .ant-space-item:first-child {
+    flex-basis: 100%;
   }
 }
