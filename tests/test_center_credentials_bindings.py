@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
-from aiops_common.secret_envelope import open_secret
+from aiops_common.secret_envelope import open_secret, seal_secret
 from center.backend.app import main as center_main
 from center.backend.app.collector.runner import CommandOutput
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
@@ -75,6 +75,7 @@ def test_typed_credentials_are_versioned_encrypted_and_only_return_safe_fields(c
     assert set(body) == {"credential_id", "name", "username", "auth_type", "is_active", "is_configured", "secret_mask", "created_at", "updated_at", "binding_count"}
     assert body["auth_type"] == auth_type
     assert body["is_configured"] is True
+    assert body["secret_mask"] == "********"
     assert all(value not in json.dumps(body) for value in secret.values())
     with session_factory() as session:
         encrypted = session.scalar(select(Credential.encrypted_secret).where(Credential.credential_id == body["credential_id"]))
@@ -108,6 +109,35 @@ def test_legacy_secret_rotation_rewrites_versioned_payload_without_leaking_secre
         audit_payloads = "\n".join(json.dumps(payload) for payload in session.scalars(select(SystemAuditLog.payload)))
         assert "legacy-password" not in audit_payloads
         assert "rotated-password" not in audit_payloads
+
+
+def test_metadata_update_rewrites_legacy_scalar_secret_as_versioned_payload(center_client) -> None:
+    client, session_factory = center_client
+    with session_factory() as session:
+        session.add(
+            Credential(
+                credential_id="cred_scalar_legacy",
+                name="legacy scalar",
+                username="ops",
+                auth_type="password",
+                encrypted_secret=seal_secret("legacy-scalar-password"),
+                is_active=True,
+            )
+        )
+        session.commit()
+
+    updated = client.patch("/api/credentials/cred_scalar_legacy", json={"name": "upgraded scalar"})
+
+    assert updated.status_code == 200
+    assert "legacy-scalar-password" not in updated.text
+    with session_factory() as session:
+        credential = session.get(Credential, "cred_scalar_legacy")
+        assert credential is not None
+        assert json.loads(open_secret(credential.encrypted_secret)) == {
+            "version": 2,
+            "credential_type": "password",
+            "secret": {"password": "legacy-scalar-password"},
+        }
 
 
 def test_default_ssh_binding_syncs_legacy_credential_and_blocks_credential_delete(center_client) -> None:
@@ -210,6 +240,62 @@ def test_existing_binding_can_be_promoted_to_default(center_client) -> None:
         assert session.get(Asset, asset_id).credential_id == second_id
 
 
+def test_legacy_asset_credential_writes_keep_default_binding_synchronized(center_client) -> None:
+    client, _ = center_client
+    first_id = client.post(
+        "/api/credentials",
+        json={"name": "first legacy", "username": "first", "auth_type": "password", "secret": {"password": "first-legacy-secret"}},
+    ).json()["credential_id"]
+    second_id = client.post(
+        "/api/credentials",
+        json={"name": "second legacy", "username": "second", "auth_type": "password", "secret": {"password": "second-legacy-secret"}},
+    ).json()["credential_id"]
+
+    created = client.post(
+        "/api/assets",
+        json={"hostname": "legacy-sync", "ip": "10.0.0.34", "platform_id": "host_linux", "credential_id": first_id},
+    )
+    asset_id = created.json()["asset_id"]
+    initial = client.get(f"/api/assets/{asset_id}/credential-bindings").json()["items"]
+
+    assert len(initial) == 1
+    assert initial[0]["credential_id"] == first_id
+    assert initial[0]["is_default"] is True
+
+    updated = client.patch(f"/api/assets/{asset_id}", json={"credential_id": second_id})
+    bindings = client.get(f"/api/assets/{asset_id}/credential-bindings").json()["items"]
+
+    assert updated.status_code == 200
+    assert updated.json()["credential_id"] == second_id
+    assert len([item for item in bindings if item["is_default"]]) == 1
+    assert next(item for item in bindings if item["is_default"])["credential_id"] == second_id
+
+
+def test_platform_without_declared_protocol_rejects_credential_binding(center_client) -> None:
+    client, _ = center_client
+    platform = client.post(
+        "/api/asset-platforms",
+        json={"platform_id": "inventory_only", "name": "仅纳管平台", "category": "host", "protocols": [], "capability_level": "inventory"},
+    )
+    assert platform.status_code == 201
+    asset_id = client.post(
+        "/api/assets",
+        json={"hostname": "inventory-only", "ip": "10.0.0.35", "platform_id": "inventory_only"},
+    ).json()["asset_id"]
+    credential_id = client.post(
+        "/api/credentials",
+        json={"name": "ssh unsupported", "username": "ops", "auth_type": "password", "secret": {"password": "unsupported-secret"}},
+    ).json()["credential_id"]
+
+    bound = client.post(
+        f"/api/assets/{asset_id}/credential-bindings",
+        json={"credential_id": credential_id, "protocol": "ssh", "purpose": "default", "is_default": True},
+    )
+
+    assert bound.status_code == 422
+    assert "不支持该协议" in bound.json()["detail"]
+
+
 def test_asset_delete_is_rejected_when_any_credential_binding_exists(center_client) -> None:
     client, _ = center_client
     credential_id = client.post(
@@ -261,6 +347,30 @@ def test_connection_test_uses_default_ssh_binding_and_rejects_unsupported_protoc
     unsupported = client.post("/api/assets/asset_connection/connection-tests", json={"binding_id": binding_id, "protocol": "winrm"})
     assert unsupported.status_code == 422
     assert "ssh-password" not in json.dumps(unsupported.json())
+
+
+def test_legacy_test_ssh_endpoint_redacts_runner_output(center_client) -> None:
+    client, session_factory = center_client
+    runner = _LeakingRunner()
+    app.dependency_overrides[center_main.get_ssh_runner] = lambda: runner
+    credential_id = client.post(
+        "/api/credentials",
+        json={"name": "legacy route", "username": "ops", "auth_type": "password", "secret": {"password": "route-secret"}},
+    ).json()["credential_id"]
+    with session_factory() as session:
+        session.add(Asset(asset_id="asset_legacy_route", hostname="legacy-route", ip="10.0.0.36", ssh_port=22, asset_type="host_linux", platform_id="host_linux", os_type="linux"))
+        session.commit()
+    client.post(
+        "/api/assets/asset_legacy_route/credential-bindings",
+        json={"credential_id": credential_id, "protocol": "ssh", "purpose": "default", "is_default": True},
+    )
+
+    tested = client.post("/api/assets/asset_legacy_route/test-ssh")
+
+    assert tested.status_code == 200
+    assert "route-secret" not in tested.text
+    assert "***" in tested.json()["stdout"]
+    assert "***" in tested.json()["stderr"]
 
 
 def test_ssh_resolution_prefers_active_default_binding_and_only_falls_back_when_unbound() -> None:
@@ -373,3 +483,12 @@ class _RecordingRunner:
             }
         )
         return CommandOutput(stdout="smartops-connection-ok\n", stderr="", exit_code=0)
+
+
+class _LeakingRunner:
+    def run(self, config, command: str, timeout: int) -> CommandOutput:
+        return CommandOutput(
+            stdout=f"connected with {config.secret}\n",
+            stderr=f"debug secret={config.secret}\n",
+            exit_code=0,
+        )

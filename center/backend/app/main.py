@@ -509,7 +509,13 @@ def test_ssh(
 ) -> dict[str, Any]:
     if AssetRepository(session).get(asset_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
-    output = DatabaseSSHCommandExecutor(session, ssh_runner)(asset_id, "echo smartops-ssh-ok", 5)
+    config_or_error = resolve_ssh_connection_config(session, asset_id)
+    if isinstance(config_or_error, CommandOutput):
+        output = config_or_error
+        secrets: list[str | None] = []
+    else:
+        output = ssh_runner.run(config_or_error, "echo smartops-ssh-ok", 5)
+        secrets = [config_or_error.secret, config_or_error.passphrase]
     ssh_status = "success" if output.exit_code == 0 else "failed"
     record_audit(
         session,
@@ -521,8 +527,8 @@ def test_ssh(
     return {
         "asset_id": asset_id,
         "ssh_status": ssh_status,
-        "stdout": output.stdout,
-        "stderr": output.stderr,
+        "stdout": _safe_connection_output(output.stdout, secrets),
+        "stderr": _safe_connection_output(output.stderr, secrets),
         "exit_code": output.exit_code,
     }
 

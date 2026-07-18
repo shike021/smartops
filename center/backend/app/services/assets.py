@@ -16,6 +16,7 @@ from center.backend.app.services.asset_catalog import (
     ensure_asset_catalog,
     record_asset_audit,
 )
+from center.backend.app.services.credentials import AssetCredentialBindingRepository, CredentialServiceError
 
 
 class AssetRepository:
@@ -45,17 +46,25 @@ class AssetRepository:
                 platform_id=platform.platform_id,
                 node_id=node.node_id,
                 os_type=payload.os_type,
-                credential_id=payload.credential_id,
+                credential_id=None,
                 tags=payload.tags,
                 health_status="unknown",
             )
             self.session.add(asset)
+            self.session.flush()
+            if payload.credential_id:
+                AssetCredentialBindingRepository(self.session).ensure_default_ssh_binding_in_transaction(
+                    asset.asset_id,
+                    payload.credential_id,
+                )
             record_asset_audit(self.session, "asset_created", {"asset_id": asset.asset_id, "platform_id": platform.platform_id, "node_id": node.node_id})
             self.session.commit()
             self.session.refresh(asset)
             return asset
         except AssetCatalogError as exc:
             self._reject("asset_create_rejected", {"asset_type": payload.asset_type, "platform_id": payload.platform_id, "reason": exc.detail}, exc.status_code, exc.detail)
+        except CredentialServiceError as exc:
+            self._reject_after_rollback("asset_create_rejected", {"asset_type": payload.asset_type, "platform_id": payload.platform_id, "reason": exc.detail}, exc.status_code, exc.detail)
         raise AssertionError("unreachable")
 
     def update(self, asset_id: str, payload: AssetUpdate) -> Asset | None:
@@ -65,6 +74,8 @@ class AssetRepository:
             self._reject("asset_update_rejected", {"asset_id": asset_id, "reason": "not_found"}, 404, "资产不存在")
         assert asset is not None
         values = payload.model_dump(exclude_unset=True)
+        credential_supplied = "credential_id" in values
+        credential_id = values.pop("credential_id", None)
         try:
             if "asset_type" in values or "platform_id" in values or "node_id" in values:
                 target_platform_id = values.get("platform_id") or values.get("asset_type") or asset.platform_id or asset.asset_type
@@ -77,15 +88,23 @@ class AssetRepository:
                 asset.asset_type = platform.platform_id
                 asset.platform_id = platform.platform_id
                 asset.node_id = node.node_id
-            for field in ("hostname", "ip", "ssh_port", "os_type", "credential_id", "tags"):
+            for field in ("hostname", "ip", "ssh_port", "os_type", "tags"):
                 if field in values:
                     setattr(asset, field, values[field])
+            if credential_supplied:
+                bindings = AssetCredentialBindingRepository(self.session)
+                if credential_id:
+                    bindings.ensure_default_ssh_binding_in_transaction(asset_id, credential_id)
+                else:
+                    bindings.clear_default_ssh_binding_in_transaction(asset_id)
             record_asset_audit(self.session, "asset_updated", {"asset_id": asset_id, "fields": sorted(values)})
             self.session.commit()
             self.session.refresh(asset)
             return asset
         except AssetCatalogError as exc:
             self._reject("asset_update_rejected", {"asset_id": asset_id, "reason": exc.detail}, exc.status_code, exc.detail)
+        except CredentialServiceError as exc:
+            self._reject_after_rollback("asset_update_rejected", {"asset_id": asset_id, "reason": exc.detail}, exc.status_code, exc.detail)
         raise AssertionError("unreachable")
 
     def delete(self, asset_id: str) -> None:
@@ -131,6 +150,12 @@ class AssetRepository:
         return platform, node
 
     def _reject(self, event_type: str, payload: dict[str, object], status_code: int, detail: str) -> None:
+        record_asset_audit(self.session, event_type, payload)
+        self.session.commit()
+        raise AssetCatalogError(detail, status_code)
+
+    def _reject_after_rollback(self, event_type: str, payload: dict[str, object], status_code: int, detail: str) -> None:
+        self.session.rollback()
         record_asset_audit(self.session, event_type, payload)
         self.session.commit()
         raise AssetCatalogError(detail, status_code)

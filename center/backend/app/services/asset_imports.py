@@ -338,6 +338,8 @@ def validate_normalized_row(session: Session, asset: dict[str, Any], mode: str) 
             errors.append("凭据不存在或已停用")
         elif not credential_supports_protocol(credential, "ssh"):
             errors.append("SSH 仅支持密码或私钥凭据")
+        elif platform is not None and "ssh" not in {item.lower() for item in (platform.protocols or [])}:
+            errors.append("资产平台不支持 SSH 协议")
     if asset["hostname"] and asset["ip"]:
         duplicate_query = select(Asset.asset_id).where((Asset.hostname == asset["hostname"]) | (Asset.ip == asset["ip"]))
         if mode == "update" and asset["asset_id"]:

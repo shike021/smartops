@@ -68,15 +68,25 @@ class CredentialRepository:
             credential.username = values["username"]
         if "is_active" in values:
             credential.is_active = values["is_active"]
+        secret_upgraded = False
         if payload.secret is not None:
             validate_credential_secret(credential.auth_type, payload.secret)
             credential.encrypted_secret = encrypt_credential_secret(credential.auth_type, payload.secret)
+        else:
+            current_secret = open_credential_secret(credential)
+            if current_secret.get("version") == 1:
+                credential.encrypted_secret = encrypt_credential_secret(
+                    credential.auth_type,
+                    current_secret["secret"],
+                )
+                secret_upgraded = True
         self._audit(
             "credential_updated",
             {
                 "credential_id": credential_id,
                 "fields": sorted(field for field in values if field != "secret"),
                 "secret_rotated": payload.secret is not None,
+                "secret_upgraded": secret_upgraded,
                 "is_active": credential.is_active,
             },
         )
@@ -186,6 +196,21 @@ class AssetCredentialBindingRepository:
         asset.credential_id = credential_id
         return binding
 
+    def clear_default_ssh_binding_in_transaction(self, asset_id: str) -> None:
+        asset = self._asset_or_error(asset_id)
+        current_default = self._default_binding(asset_id, "ssh")
+        if current_default is not None:
+            current_default.is_default = False
+        asset.credential_id = None
+        self._audit(
+            "asset_credential_default_cleared",
+            {
+                "asset_id": asset_id,
+                "binding_id": current_default.binding_id if current_default else None,
+                "protocol": "ssh",
+            },
+        )
+
     def delete(self, asset_id: str, binding_id: str) -> None:
         asset = self._asset_or_error(asset_id)
         binding = self.session.get(AssetCredentialBinding, binding_id)
@@ -273,7 +298,7 @@ class AssetCredentialBindingRepository:
         if not credential_supports_protocol(credential, protocol):
             raise CredentialServiceError("SSH 仅支持 password 或 private_key 凭据", 422)
         platform = self.session.get(AssetPlatform, asset.platform_id) if asset.platform_id else None
-        if platform is not None and platform.protocols and protocol not in {item.lower() for item in platform.protocols}:
+        if platform is not None and protocol not in {item.lower() for item in (platform.protocols or [])}:
             raise CredentialServiceError("资产平台不支持该协议", 422)
 
     def _audit(self, event_type: str, payload: dict[str, object]) -> None:
@@ -288,7 +313,7 @@ def credential_to_dict(credential: Credential, *, binding_count: int = 0) -> dic
         "auth_type": credential.auth_type,
         "is_active": credential.is_active,
         "is_configured": bool(credential.encrypted_secret),
-        "secret_mask": "configured" if credential.encrypted_secret else "not_configured",
+        "secret_mask": "********" if credential.encrypted_secret else "",
         "created_at": _iso(credential.created_at),
         "updated_at": _iso(credential.updated_at),
         "binding_count": binding_count,

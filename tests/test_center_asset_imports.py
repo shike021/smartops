@@ -380,3 +380,23 @@ def test_preview_rejects_credentials_that_cannot_be_used_for_ssh(import_client) 
     assert preview["summary"]["valid"] == 0
     assert preview["rows"][0]["status"] == "invalid"
     assert "SSH 仅支持密码或私钥凭据" in preview["rows"][0]["errors"]
+
+
+def test_preview_rejects_credential_for_platform_without_ssh_protocol(import_client) -> None:
+    client, _ = import_client
+    platform = client.post(
+        "/api/asset-platforms",
+        json={"platform_id": "inventory_import", "name": "仅导入纳管", "category": "host", "protocols": [], "capability_level": "inventory"},
+    )
+    assert platform.status_code == 201
+    credential_id = client.post(
+        "/api/credentials",
+        json={"name": "ssh", "username": "ops", "auth_type": "password", "secret": {"password": "not-in-import"}},
+    ).json()["credential_id"]
+
+    preview = _preview(client, _csv_bytes([
+        ["", "inventory-import", "192.0.2.73", "22", "inventory_import", "默认组织", "linux", "", credential_id],
+    ]))
+
+    assert preview["rows"][0]["status"] == "invalid"
+    assert "资产平台不支持 SSH 协议" in preview["rows"][0]["errors"]
