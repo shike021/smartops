@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from time import monotonic
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,7 +35,7 @@ from center.backend.app.analyzer.provider import (
     SmartOpsManagedAIProvider,
     default_ai_transport,
 )
-from center.backend.app.collector.runner import SSHCommandExecutor
+from center.backend.app.collector.runner import CommandOutput, SSHCommandExecutor
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import get_session
 from center.backend.app.im.webhook import IMWebhookError, build_approval_message, send_webhook
@@ -48,8 +49,11 @@ from center.backend.app.schemas import (
     AssetPlatformCreate,
     AssetPlatformUpdate,
     AssetUpdate,
+    AssetCredentialBindingCreate,
     CollectionJobCreate,
     CredentialCreate,
+    CredentialUpdate,
+    ConnectionTestRequest,
     IMChannelCreate,
     IMCommandRequest,
     LicenseActivateRequest,
@@ -77,7 +81,13 @@ from center.backend.app.services.cloud_heartbeat import (
     HTTPCloudHeartbeatClient,
 )
 from center.backend.app.services.dashboard import build_center_dashboard
-from center.backend.app.services.credentials import CredentialRepository, credential_to_dict
+from center.backend.app.services.credentials import (
+    AssetCredentialBindingRepository,
+    CredentialRepository,
+    CredentialServiceError,
+    binding_to_dict,
+    credential_to_dict,
+)
 from center.backend.app.services.incidents import (
     ApprovalRepository,
     IncidentRepository,
@@ -90,7 +100,7 @@ from center.backend.app.services.im_commands import handle_im_command
 from center.backend.app.services.licenses import CloudLicenseActivationError, CloudLicenseActivator, HTTPCloudLicenseActivator, LicenseStatusRepository
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
-from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner
+from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner, resolve_ssh_connection_config
 from center.backend.app.worker.collection import (
     enqueue_collection_run,
     get_raw_log_store,
@@ -443,12 +453,113 @@ def test_ssh(
 
 @app.get("/api/credentials")
 def list_credentials(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
-    return {"items": [credential_to_dict(item) for item in CredentialRepository(session).list()]}
+    repository = CredentialRepository(session)
+    return {"items": [credential_to_dict(item, binding_count=repository.binding_count(item.credential_id)) for item in repository.list()]}
 
 
 @app.post("/api/credentials", status_code=status.HTTP_201_CREATED)
 def create_credential(payload: CredentialCreate, session: Session = Depends(get_session)) -> dict[str, Any]:
-    return credential_to_dict(CredentialRepository(session).create(payload))
+    repository = CredentialRepository(session)
+    credential = repository.create(payload)
+    return credential_to_dict(credential, binding_count=0)
+
+
+@app.get("/api/credentials/{credential_id}")
+def get_credential(credential_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+    repository = CredentialRepository(session)
+    credential = repository.get(credential_id)
+    if credential is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="凭据不存在")
+    return credential_to_dict(credential, binding_count=repository.binding_count(credential_id))
+
+
+@app.patch("/api/credentials/{credential_id}")
+def update_credential(credential_id: str, payload: CredentialUpdate, session: Session = Depends(get_session)) -> dict[str, Any]:
+    repository = CredentialRepository(session)
+    try:
+        credential = repository.update(credential_id, payload)
+    except CredentialServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return credential_to_dict(credential, binding_count=repository.binding_count(credential_id))
+
+
+@app.delete("/api/credentials/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_credential(credential_id: str, session: Session = Depends(get_session)) -> Response:
+    try:
+        CredentialRepository(session).delete(credential_id)
+    except CredentialServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/assets/{asset_id}/credential-bindings")
+def list_asset_credential_bindings(asset_id: str, session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    try:
+        return {"items": [binding_to_dict(item) for item in AssetCredentialBindingRepository(session).list(asset_id)]}
+    except CredentialServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.post("/api/assets/{asset_id}/credential-bindings", status_code=status.HTTP_201_CREATED)
+def create_asset_credential_binding(
+    asset_id: str,
+    payload: AssetCredentialBindingCreate,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    try:
+        return binding_to_dict(AssetCredentialBindingRepository(session).create(asset_id, payload))
+    except CredentialServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.delete("/api/assets/{asset_id}/credential-bindings/{binding_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset_credential_binding(asset_id: str, binding_id: str, session: Session = Depends(get_session)) -> Response:
+    try:
+        AssetCredentialBindingRepository(session).delete(asset_id, binding_id)
+    except CredentialServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/assets/{asset_id}/connection-tests")
+def connection_test(
+    asset_id: str,
+    payload: ConnectionTestRequest,
+    session: Session = Depends(get_session),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
+) -> dict[str, object]:
+    if AssetRepository(session).get(asset_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="资产不存在")
+    if payload.protocol != "ssh":
+        _record_connection_test_audit(session, asset_id, payload.binding_id, payload.protocol, "unsupported", None, "unsupported_protocol")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="该协议尚不支持认证连接测试")
+    started_at = monotonic()
+    config_or_error = resolve_ssh_connection_config(session, asset_id, payload.binding_id)
+    if isinstance(config_or_error, CommandOutput):
+        _record_connection_test_audit(session, asset_id, payload.binding_id, "ssh", "failed", config_or_error.exit_code, "credential_unavailable")
+        return {
+            "asset_id": asset_id,
+            "binding_id": payload.binding_id,
+            "protocol": "ssh",
+            "status": "failed",
+            "exit_code": config_or_error.exit_code,
+            "duration_ms": int((monotonic() - started_at) * 1000),
+            "stdout": "",
+            "stderr": _safe_connection_output(config_or_error.stderr, []),
+        }
+    output = ssh_runner.run(config_or_error, "echo smartops-connection-ok", payload.timeout)
+    test_status = "success" if output.exit_code == 0 else "failed"
+    _record_connection_test_audit(session, asset_id, payload.binding_id, "ssh", test_status, output.exit_code, None if test_status == "success" else "runner_failed")
+    return {
+        "asset_id": asset_id,
+        "binding_id": payload.binding_id,
+        "protocol": "ssh",
+        "status": test_status,
+        "exit_code": output.exit_code,
+        "duration_ms": int((monotonic() - started_at) * 1000),
+        "stdout": _safe_connection_output(output.stdout, [config_or_error.secret, config_or_error.passphrase]),
+        "stderr": _safe_connection_output(output.stderr, [config_or_error.secret, config_or_error.passphrase]),
+    }
 
 
 @app.get("/api/im/channels")
@@ -800,6 +911,38 @@ def _require_capability(capability: str, session: Session | None = None) -> None
     license_state = state.license_state()
     if not license_state.can(capability):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"license does not allow {capability}: {license_state.reason}")
+
+
+def _record_connection_test_audit(
+    session: Session,
+    asset_id: str,
+    binding_id: str | None,
+    protocol: str,
+    test_status: str,
+    exit_code: int | None,
+    error_category: str | None,
+) -> None:
+    session.add(
+        SystemAuditLog(
+            event_type="asset_connection_tested",
+            payload={
+                "asset_id": asset_id,
+                "binding_id": binding_id,
+                "protocol": protocol,
+                "status": test_status,
+                "exit_code": exit_code,
+                "error_category": error_category,
+            },
+        )
+    )
+    session.commit()
+
+
+def _safe_connection_output(value: str, secrets: list[str | None], limit: int = 4096) -> str:
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, "***")
+    return value[:limit]
 
 
 def _ai_config_status(session: Session) -> dict[str, Any]:

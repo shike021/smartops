@@ -4,11 +4,12 @@ import asyncio
 from dataclasses import dataclass
 from typing import Protocol
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from center.backend.app.collector.runner import CommandOutput
-from center.backend.app.models import Asset, Credential
-from center.backend.app.services.credentials import decrypt_secret_ref
+from center.backend.app.models import Asset, AssetCredentialBinding, Credential
+from center.backend.app.services.credentials import open_credential_secret
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class SSHConnectionConfig:
     username: str
     auth_type: str
     secret: str
+    passphrase: str | None = None
 
 
 class SSHRemoteRunner(Protocol):
@@ -59,7 +61,7 @@ class AsyncSSHRemoteRunner:
         if config.auth_type == "password":
             connection_kwargs["password"] = config.secret
         elif config.auth_type == "private_key":
-            connection_kwargs["client_keys"] = [asyncssh.import_private_key(config.secret)]
+            connection_kwargs["client_keys"] = [asyncssh.import_private_key(config.secret, passphrase=config.passphrase)]
         else:
             return CommandOutput(stdout="", stderr=f"unsupported SSH auth type: {config.auth_type}", exit_code=1)
 
@@ -68,19 +70,42 @@ class AsyncSSHRemoteRunner:
         return CommandOutput(stdout=result.stdout or "", stderr=result.stderr or "", exit_code=int(result.exit_status or 0))
 
 
-def resolve_ssh_connection_config(session: Session, asset_id: str) -> SSHConnectionConfig | CommandOutput:
+def resolve_ssh_connection_config(session: Session, asset_id: str, binding_id: str | None = None) -> SSHConnectionConfig | CommandOutput:
     asset = session.get(Asset, asset_id)
     if asset is None:
         return CommandOutput(stdout="", stderr=f"asset not found for SSH execution: {asset_id}", exit_code=1)
-    if not asset.credential_id:
+    bindings = list(session.scalars(select(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id)))
+    binding: AssetCredentialBinding | None = None
+    if binding_id is not None:
+        binding = next((item for item in bindings if item.binding_id == binding_id), None)
+        if binding is None or binding.protocol != "ssh":
+            return CommandOutput(stdout="", stderr="SSH credential binding not found", exit_code=1)
+    elif bindings:
+        binding = next((item for item in bindings if item.protocol == "ssh" and item.is_default), None)
+        if binding is None:
+            return CommandOutput(stdout="", stderr=f"asset has no default SSH credential binding: {asset_id}", exit_code=1)
+    elif not asset.credential_id:
         return CommandOutput(stdout="", stderr=f"asset has no SSH credential: {asset_id}", exit_code=1)
 
-    credential = session.get(Credential, asset.credential_id)
+    credential_id = binding.credential_id if binding is not None else asset.credential_id
+    credential = session.get(Credential, credential_id)
     if credential is None:
-        return CommandOutput(stdout="", stderr=f"SSH credential not found: {asset.credential_id}", exit_code=1)
+        return CommandOutput(stdout="", stderr="SSH credential not found", exit_code=1)
+    if not credential.is_active:
+        return CommandOutput(stdout="", stderr="SSH credential is inactive", exit_code=1)
 
     try:
-        secret = decrypt_secret_ref(credential.encrypted_secret)
+        envelope = open_credential_secret(credential)
+        secret_fields = envelope["secret"]
+        if not isinstance(secret_fields, dict):
+            raise ValueError("credential secret is invalid")
+        secret_key = "password" if credential.auth_type == "password" else "private_key"
+        secret = secret_fields.get(secret_key)
+        if not isinstance(secret, str):
+            raise ValueError("credential secret is missing")
+        passphrase = secret_fields.get("passphrase")
+        if passphrase is not None and not isinstance(passphrase, str):
+            raise ValueError("credential passphrase is invalid")
     except ValueError as exc:
         return CommandOutput(stdout="", stderr=f"SSH credential cannot be opened: {exc}", exit_code=1)
 
@@ -88,7 +113,8 @@ def resolve_ssh_connection_config(session: Session, asset_id: str) -> SSHConnect
         asset_id=asset.asset_id,
         host=asset.ip,
         port=asset.ssh_port,
-        username=credential.username,
+        username=binding.username_override if binding is not None and binding.username_override is not None else credential.username,
         auth_type=credential.auth_type,
         secret=secret,
+        passphrase=passphrase,
     )

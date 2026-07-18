@@ -1147,7 +1147,17 @@ def test_credential_api_writes_encrypted_secret_to_database_without_leaking_it()
             assert encrypted_secret.startswith("enc:v2:")
 
         listed = client.get("/api/credentials").json()["items"]
-        assert listed == [{"credential_id": credential_id, "name": "prod ssh", "username": "ops", "auth_type": "private_key"}]
+        assert len(listed) == 1
+        assert listed[0]["credential_id"] == credential_id
+        assert listed[0]["name"] == "prod ssh"
+        assert listed[0]["username"] == "ops"
+        assert listed[0]["auth_type"] == "private_key"
+        assert listed[0]["is_active"] is True
+        assert listed[0]["is_configured"] is True
+        assert listed[0]["secret_mask"] == "configured"
+        assert listed[0]["binding_count"] == 0
+        assert "secret_ref" not in listed[0]
+        assert "encrypted_secret" not in listed[0]
     finally:
         app.dependency_overrides.clear()
 

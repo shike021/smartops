@@ -119,11 +119,89 @@ class AssetUpdate(BaseModel):
         return self
 
 
+CredentialType = Literal["password", "private_key", "token", "api_key", "database", "cloud_access_key"]
+
+
 class CredentialCreate(BaseModel):
     name: str
-    username: str
-    auth_type: Literal["password", "private_key"]
-    secret_ref: str
+    username: str = ""
+    auth_type: CredentialType
+    secret_ref: str | None = None
+    secret: dict[str, str] | None = None
+
+    @model_validator(mode="after")
+    def validate_secret(self) -> CredentialCreate:
+        if (self.secret_ref is None) == (self.secret is None):
+            raise PydanticCustomError("credential_secret", "必须提供 secret 或兼容的 secret_ref")
+        if self.secret_ref is not None:
+            if self.auth_type not in {"password", "private_key"}:
+                raise PydanticCustomError("credential_secret", "secret_ref 仅支持 password 和 private_key")
+            if not self.secret_ref:
+                raise PydanticCustomError("credential_secret", "secret_ref 不能为空")
+        if self.secret is not None:
+            validate_credential_secret(self.auth_type, self.secret)
+        return self
+
+
+class CredentialUpdate(BaseModel):
+    name: str | None = None
+    username: str | None = None
+    is_active: bool | None = None
+    secret: dict[str, str] | None = None
+
+
+class AssetCredentialBindingCreate(BaseModel):
+    credential_id: str
+    protocol: str
+    purpose: str = "default"
+    username_override: str | None = None
+    is_default: bool = False
+
+    @field_validator("protocol", "purpose")
+    @classmethod
+    def normalize_binding_value(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not value:
+            raise PydanticCustomError("credential_binding", "协议和用途不能为空")
+        return value
+
+
+class ConnectionTestRequest(BaseModel):
+    binding_id: str | None = None
+    protocol: str = "ssh"
+    timeout: int = Field(default=10, ge=1, le=60)
+
+    @field_validator("protocol")
+    @classmethod
+    def normalize_protocol(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not value:
+            raise PydanticCustomError("connection_protocol", "协议不能为空")
+        return value
+
+
+def validate_credential_secret(credential_type: CredentialType, secret: dict[str, str]) -> None:
+    required_keys = {
+        "password": {"password"},
+        "private_key": {"private_key"},
+        "token": {"token"},
+        "api_key": {"api_key"},
+        "database": {"password"},
+        "cloud_access_key": {"access_key_id", "secret_access_key"},
+    }[credential_type]
+    optional_keys = {
+        "password": set(),
+        "private_key": {"passphrase"},
+        "token": set(),
+        "api_key": set(),
+        "database": {"database"},
+        "cloud_access_key": {"session_token"},
+    }[credential_type]
+    keys = set(secret)
+    if not required_keys.issubset(keys) or not keys.issubset(required_keys | optional_keys):
+        raise PydanticCustomError("credential_secret", "凭据密钥字段与凭据类型不匹配")
+    if any(not value for value in secret.values()):
+        raise PydanticCustomError("credential_secret", "凭据密钥字段不能为空")
 
 
 class IMChannelCreate(BaseModel):

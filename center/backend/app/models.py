@@ -94,6 +94,34 @@ class Credential(Base):
     username: Mapped[str] = mapped_column(String(255), nullable=False)
     auth_type: Mapped[str] = mapped_column(String(32), nullable=False)
     encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class AssetCredentialBinding(Base):
+    __tablename__ = "asset_credential_bindings"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "credential_id", "protocol", "purpose", name="uq_asset_credential_binding"),
+        Index(
+            "uq_asset_credential_binding_default",
+            "asset_id",
+            "protocol",
+            unique=True,
+            postgresql_where=text("is_default"),
+            sqlite_where=text("is_default = 1"),
+        ),
+    )
+
+    binding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_id"), nullable=False)
+    credential_id: Mapped[str] = mapped_column(String(64), ForeignKey("credentials.credential_id"), nullable=False)
+    protocol: Mapped[str] = mapped_column(String(32), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(64), nullable=False, default="default")
+    username_override: Mapped[str | None] = mapped_column(String(255))
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class CollectionJob(Base):
