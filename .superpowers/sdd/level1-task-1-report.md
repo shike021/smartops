@@ -54,6 +54,7 @@ DONE
 - `1e6a91a` - initial formal center/cloud migrations and upgrade tooling.
 - `827d632` - immutable revision IDs, legacy-floor normalization, and non-SQLite initialization guards.
 - `2d3a9bf` - complete immutable schema signatures, assets credential foreign key normalization, and container migration artifacts.
+- `99abfe2` - timezone-aware type validation and exact partial-index predicate validation.
 
 ## Second Review Remediation
 
@@ -69,3 +70,15 @@ DONE
 - RED: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py tests/test_database_foundation.py tests/test_repository_artifacts.py -q` exited 1 (`2 failed, 85 passed`) when a concurrent future Alembic revision advanced center head beyond the fixed baseline and exposed hardcoded final-head assertions.
 - PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py tests/test_database_foundation.py tests/test_repository_artifacts.py -q` exited 0 (`87 passed`).
 - PASS: `git diff --check` exited 0 before the Task 1 code commit.
+
+## Final Review Remediation
+
+- Immutable datetime signatures now distinguish timezone-aware and naive columns on dialects that preserve timezone metadata. The fixed center/cloud contracts record exact baseline intent, while SQLite comparison deliberately collapses both forms because SQLite reflection cannot preserve the distinction.
+- Partial-index predicates now use full-expression matching and exact membership-value canonicalization. Equivalent SQLite `IN` and PostgreSQL `ANY(ARRAY...)` forms compare equally, while additional values or altered logic fail closed.
+
+### Final Review Test Evidence
+
+- RED: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_timezone_aware_baseline_column_rejects_naive_postgresql_timestamp tests/test_alembic_migrations.py::test_partial_index_contract_rejects_logically_broader_status_predicate -q` exited 1 (`2 failed`).
+- RED: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_partial_index_contract_accepts_equivalent_postgresql_any_predicate -q` exited 1 (`1 failed`) before non-greedy PostgreSQL array parsing was implemented.
+- PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_timezone_aware_baseline_column_rejects_naive_postgresql_timestamp tests/test_alembic_migrations.py::test_partial_index_contract_rejects_logically_broader_status_predicate tests/test_alembic_migrations.py::test_partial_index_contract_accepts_equivalent_postgresql_any_predicate tests/test_alembic_migrations.py::test_immutable_contracts_cover_every_baseline_table_and_signature -q` exited 0 (`5 passed`).
+- PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py -q` exited 0 (`20 passed`).
