@@ -45,6 +45,8 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
+import { AssetManagement } from './assets/AssetManagement';
+import type { AssetRow, CredentialRow } from './assets/AssetManagement';
 import './styles.css';
 
 type CountMap = Record<string, number>;
@@ -87,26 +89,6 @@ type OverviewData = {
     audit_events: number;
   };
   recent_items: RecentItem[];
-};
-
-type AssetRow = {
-  asset_id: string;
-  hostname: string;
-  ip: string;
-  ssh_port: number;
-  asset_type: string;
-  os_type: string;
-  credential_id?: string | null;
-  tags: string[];
-  health_status: string;
-  created_at?: string | null;
-};
-
-type CredentialRow = {
-  credential_id: string;
-  name: string;
-  username: string;
-  auth_type: string;
 };
 
 type CollectionJobRow = {
@@ -611,6 +593,7 @@ function App() {
               copyText,
               runAction,
               openApprovalModal,
+              role: currentUser.role,
             })}
           </Layout.Content>
         </Layout>
@@ -774,6 +757,7 @@ type RenderContext = {
   copyText: (text: string, labelText?: string) => Promise<void>;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
   openApprovalModal: (incident: IncidentRow) => void;
+  role: AuthUser['role'];
 };
 
 type MetricTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger';
@@ -977,65 +961,17 @@ function renderCenterSection(ctx: RenderContext) {
 }
 
 function renderAssetSection(ctx: RenderContext) {
-  const { payload, loading, working } = ctx;
-  return (
-    <>
-      <PageActions>
-        <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setModal('asset')}>新增资产</Button>
-        <Button icon={<Plus size={16} />} onClick={() => ctx.setModal('credential')}>新增凭据</Button>
-      </PageActions>
-      <div className="summary-grid">
-        <Card size="small" loading={loading}><Statistic title="资产总数" value={payload.assets.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="凭据数量" value={payload.credentials.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="未知健康" value={payload.overview?.asset_summary.by_health.unknown ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="采集失败" value={payload.overview?.collection_summary.failed_runs ?? 0} /></Card>
-      </div>
-      <section className="workbench">
-        <Card title="资产列表" size="small" loading={loading}>
-          <Table
-            rowKey="asset_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.assets}
-            columns={[
-              { title: '主机名', dataIndex: 'hostname' },
-              { title: 'IP', dataIndex: 'ip' },
-              { title: '类型', dataIndex: 'asset_type', render: (value: string) => label(assetTypeText, value) },
-              { title: '健康', dataIndex: 'health_status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              { title: '凭据', dataIndex: 'credential_id', render: (value: string) => value || '-' },
-              {
-                title: '操作',
-                render: (_, row: AssetRow) => (
-                  <Space size={6} wrap>
-                    <Button size="small" onClick={() => ctx.setDetail({ title: `资产详情：${row.hostname}`, content: <JsonView data={row} /> })}>查看详情</Button>
-                    <Button size="small" loading={working} onClick={() => ctx.runAction('SSH 测试完成', async () => {
-                      const result = await apiJson(`/api/assets/${row.asset_id}/test-ssh`, postBody({}));
-                      ctx.setDetail({ title: `SSH 测试：${row.hostname}`, content: <JsonView data={result} /> });
-                    })}>测试 SSH</Button>
-                    <Button size="small" icon={<ClipboardCopy size={14} />} onClick={() => ctx.copyText(row.asset_id, '资产 ID')}>复制</Button>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        </Card>
-        <Card title="凭据列表" size="small" loading={loading}>
-          <Table
-            rowKey="credential_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.credentials}
-            columns={[
-              { title: '名称', dataIndex: 'name' },
-              { title: '用户名', dataIndex: 'username' },
-              { title: '认证方式', dataIndex: 'auth_type', render: (value: string) => label(authTypeText, value) },
-              { title: '操作', render: (_, row: CredentialRow) => <Button size="small" onClick={() => ctx.copyText(row.credential_id, '凭据 ID')}>复制</Button> },
-            ]}
-          />
-        </Card>
-      </section>
-    </>
-  );
+  return <AssetManagement
+    assets={ctx.payload.assets}
+    credentials={ctx.payload.credentials}
+    role={ctx.role}
+    loading={ctx.loading}
+    working={ctx.working}
+    request={apiJson}
+    runAction={ctx.runAction}
+    copyText={ctx.copyText}
+    openCredentialModal={() => ctx.setModal('credential')}
+  />;
 }
 
 function renderFirstUseWizard(ctx: RenderContext) {
