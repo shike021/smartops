@@ -340,6 +340,7 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
   const assignedById = useMemo(() => new Map(assigned.map((item) => [item.model_id, item])), [assigned]);
   const selectedModels = models.filter((model) => selectedIds.includes(model.model_id));
   const usableModels = selectedModels.filter((model) => isUsable(model, providerById.get(model.provider_id)));
+  const canSave = Boolean(defaultId) && usableModels.some((model) => model.model_id === defaultId);
 
   useEffect(() => {
     if (defaultId && !usableModels.some((model) => model.model_id === defaultId)) setDefaultId(undefined);
@@ -407,7 +408,8 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
         className="full-width"
         options={usableModels.map((model) => ({ value: model.model_id, label: `${model.display_name} | ${providerById.get(model.provider_id)?.name ?? model.provider_id}` }))}
       />
-      <div className="license-model-actions"><Button icon={<RefreshCcw size={16} />} onClick={() => void refresh()}>刷新</Button><Button type="primary" icon={<Upload size={16} />} loading={saving} onClick={() => void save()}>保存授权</Button></div>
+      {!canSave ? <Typography.Text type="warning">请选择已通过健康测试且启用的默认模型后保存。</Typography.Text> : null}
+      <div className="license-model-actions"><Button icon={<RefreshCcw size={16} />} onClick={() => void refresh()}>刷新</Button><Button type="primary" icon={<Upload size={16} />} loading={saving} disabled={saving || !canSave} onClick={() => void save()}>保存授权</Button></div>
     </div>
   );
 }

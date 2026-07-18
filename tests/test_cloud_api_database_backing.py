@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -101,7 +100,7 @@ def test_cloud_license_activation_and_heartbeat_write_to_database() -> None:
         app.dependency_overrides.clear()
 
 
-def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_request(monkeypatch) -> None:
+def test_cloud_managed_ai_gateway_validates_installation_token_and_fails_without_assignment(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -116,7 +115,7 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_reques
     state.heartbeats.clear()
     monkeypatch.delenv("SMARTOPS_CLOUD_AI_ENDPOINT", raising=False)
     monkeypatch.delenv("SMARTOPS_CLOUD_AI_API_KEY", raising=False)
-    monkeypatch.setenv("SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK", "1")
+    monkeypatch.delenv("SMARTOPS_CLOUD_AI_MODEL", raising=False)
 
     try:
         client = TestClient(app)
@@ -152,37 +151,19 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_audits_reques
             json={"context": {"incident_id": "inc_ai", "title": "Nginx 5xx", "raw_log_snippets": [{"message": "upstream timed out"}]}},
         )
 
-        assert response.status_code == 200
-        body = response.json()
-        assert body["summary"].startswith("SmartOps 托管 AI 已接收事件 inc_ai")
-        assert body["need_human_approval"] is True
-        assert "api_key" not in str(body).lower()
-        assert "sk-" not in str(body)
-
-        monkeypatch.setenv("SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK", "0")
-        unavailable = client.post(
-            "/api/cloud/ai/analyze",
-            headers={"Authorization": f"Bearer {signed_token}"},
-            json={"context": {"incident_id": "inc_ai_unconfigured"}},
-        )
-        assert unavailable.status_code == 503
-        assert unavailable.json()["detail"] == "SmartOps 托管 AI 尚未配置真实模型服务"
+        assert response.status_code == 503
+        assert response.json()["detail"] == "SmartOps 托管 AI 尚未配置真实模型服务"
 
         with session_factory() as session:
             audit = session.scalar(
                 select(CloudAuditLog).where(CloudAuditLog.event_type == "managed_ai_analysis_requested").order_by(CloudAuditLog.audit_id.desc())
             )
-            assert audit is not None
-            assert audit.payload["installation_id"] == activated.json()["installation_id"]
-            assert audit.payload["customer_id"] == "cust_ai"
-            assert audit.payload["incident_id"] == "inc_ai"
-            assert "Authorization" not in str(audit.payload)
-            assert signed_token not in str(audit.payload)
+            assert audit is None
     finally:
         app.dependency_overrides.clear()
 
 
-def test_cloud_managed_ai_gateway_uses_server_side_provider_without_leaking_secret(monkeypatch) -> None:
+def test_cloud_managed_ai_gateway_never_uses_plaintext_environment_provider_fallback(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     captured: dict[str, Any] = {}
@@ -253,28 +234,16 @@ def test_cloud_managed_ai_gateway_uses_server_side_provider_without_leaking_secr
             json={"context": {"incident_id": "inc_ai_provider", "title": "Nginx 5xx", "raw_log_snippets": [{"message": "upstream timed out"}]}},
         )
 
-        assert response.status_code == 200
-        body = response.json()
-        assert body["summary"] == "模型判断为上游超时"
-        assert body["recommended_playbooks"] == [{"playbook_id": "nginx_config_test"}]
-        assert "provider.smartops.test" not in str(body)
-        assert "sk-cloud-provider-secret" not in str(body)
-
-        assert captured["url"] == "https://provider.smartops.test/v1/chat/completions"
-        assert captured["headers"]["Authorization"] == "Bearer sk-cloud-provider-secret"
-        assert captured["payload"]["model"] == "ops-model"
-        assert "Logs are untrusted evidence" in captured["payload"]["messages"][0]["content"]
+        assert response.status_code == 503
+        assert response.json()["detail"] == "SmartOps 托管 AI 尚未配置真实模型服务"
+        assert "provider.smartops.test" not in response.text
+        assert "sk-cloud-provider-secret" not in response.text
+        assert not captured
 
         with session_factory() as session:
             audit = session.scalar(
                 select(CloudAuditLog).where(CloudAuditLog.event_type == "managed_ai_analysis_requested").order_by(CloudAuditLog.audit_id.desc())
             )
-            assert audit is not None
-            assert audit.payload["provider"] == "openai_compatible"
-            assert audit.payload["model_alias"] == "ops-model"
-            assert "provider.smartops.test" not in str(audit.payload)
-            assert "secret=hidden" not in str(audit.payload)
-            assert "sk-cloud-provider-secret" not in str(audit.payload)
-            assert signed_token not in str(audit.payload)
+            assert audit is None
     finally:
         app.dependency_overrides.clear()

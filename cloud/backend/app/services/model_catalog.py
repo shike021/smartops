@@ -247,6 +247,9 @@ class ModelCatalog:
             raise ModelCatalogError("允许模型包含不存在的模型")
         default = next(model for model in models if model.model_id == payload.default_model_id)
         self._validate_default_model(default)
+        for model in models:
+            if model.model_id != default.model_id:
+                self._validate_license_model(model)
         self.session.query(LicenseAIModel).filter(LicenseAIModel.license_id == license_id).delete(synchronize_session=False)
         associations = [
             LicenseAIModel(license_id=license_id, model_id=model_id, is_default=model_id == payload.default_model_id, created_at=datetime.utcnow())
@@ -275,8 +278,12 @@ class ModelCatalog:
         endpoint = os.getenv("SMARTOPS_CLOUD_AI_ENDPOINT", "").strip()
         api_key = os.getenv("SMARTOPS_CLOUD_AI_API_KEY", "").strip()
         upstream_model_id = os.getenv("SMARTOPS_CLOUD_AI_MODEL", "").strip()
-        if not endpoint or not api_key or not upstream_model_id or not os.getenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", ""):
+        legacy_values = (endpoint, api_key, upstream_model_id)
+        if not any(legacy_values):
             return None
+        if not all(legacy_values):
+            raise ModelCatalogError("旧版云端 AI 环境变量不完整", status_code=503)
+        cloud_encryption_key()
         provider = AIProvider(
             provider_id=f"provider_{uuid.uuid4().hex}",
             name="默认供应商",
@@ -312,20 +319,17 @@ class ModelCatalog:
         self.session.refresh(model)
         return model
 
-    def provider_for_license(self, license_id: str, transport: CloudAITransport) -> tuple[OpenAICompatibleCloudAIProvider, dict[str, str]] | None:
-        self.import_legacy_environment_if_empty()
+    def provider_for_license(self, license_id: str, transport: CloudAITransport) -> tuple[OpenAICompatibleCloudAIProvider, dict[str, str]]:
         if not self.session.scalar(select(AIProvider.provider_id).limit(1)):
-            return None
+            raise ModelCatalogError("SmartOps 托管 AI 尚未配置真实模型服务", status_code=503)
         association = self.session.scalar(
             select(LicenseAIModel)
             .where(LicenseAIModel.license_id == license_id, LicenseAIModel.is_default.is_(True))
             .limit(1)
         )
-        model = self.get_model(association.model_id) if association else self.session.scalar(
-            select(AIModel).where(AIModel.is_global_default.is_(True)).limit(1)
-        )
-        if model is None:
-            raise ModelCatalogError("许可证未授权可用托管模型", status_code=403)
+        if association is None:
+            raise ModelCatalogError("许可证未授权可用托管模型", status_code=503)
+        model = self.get_model(association.model_id)
         provider = self.get_provider(model.provider_id)
         if not provider.enabled or not model.enabled:
             raise ModelCatalogError("托管模型当前不可用", status_code=503)
@@ -349,6 +353,11 @@ class ModelCatalog:
         provider = self.get_provider(model.provider_id)
         if not provider.enabled or not model.enabled or model.last_test_status != "healthy":
             raise ModelCatalogError("模型尚未通过健康测试，不能设为默认模型", status_code=409)
+
+    def _validate_license_model(self, model: AIModel) -> None:
+        provider = self.get_provider(model.provider_id)
+        if not provider.enabled or not model.enabled or model.last_test_status != "healthy":
+            raise ModelCatalogError("模型尚未通过健康测试，不能授权给许可证", status_code=409)
 
     def _model_is_referenced(self, model_id: str) -> bool:
         return bool(

@@ -55,7 +55,7 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "docker compose down" in uninstall_script
 
 
-def test_center_encryption_key_is_generated_and_passed_only_to_center_services() -> None:
+def test_encryption_keys_are_generated_and_passed_to_their_own_backend_services() -> None:
     compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
     env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
     install_script = (ROOT / "scripts/install.sh").read_text()
@@ -66,6 +66,9 @@ def test_center_encryption_key_is_generated_and_passed_only_to_center_services()
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-backend"]["environment"]
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" in compose["services"]["center-worker"]["environment"]
     assert "SMARTOPS_CENTER_ENCRYPTION_KEY" not in compose["services"]["cloud-backend"]["environment"]
+    assert "SMARTOPS_CLOUD_ENCRYPTION_KEY=generate-on-install" in env_example
+    assert "SMARTOPS_CLOUD_ENCRYPTION_KEY" in install_script
+    assert compose["services"]["cloud-backend"]["environment"]["SMARTOPS_CLOUD_ENCRYPTION_KEY"] == "${SMARTOPS_CLOUD_ENCRYPTION_KEY}"
     assert "scripts.migrate_secrets" in migrate_script
     assert "from scripts.migrate_secrets import migrate_legacy_secrets" in migrate_script
 
@@ -77,8 +80,8 @@ def test_cloud_ai_credentials_are_injected_only_into_cloud_backend() -> None:
 
     assert cloud_environment["SMARTOPS_CLOUD_AI_ENDPOINT"] == "${SMARTOPS_CLOUD_AI_ENDPOINT:-}"
     assert cloud_environment["SMARTOPS_CLOUD_AI_API_KEY"] == "${SMARTOPS_CLOUD_AI_API_KEY:-}"
-    assert cloud_environment["SMARTOPS_CLOUD_AI_MODEL"] == "${SMARTOPS_CLOUD_AI_MODEL:-default}"
-    assert cloud_environment["SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK"] == "${SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK:-0}"
+    assert cloud_environment["SMARTOPS_CLOUD_AI_MODEL"] == "${SMARTOPS_CLOUD_AI_MODEL:-}"
+    assert "SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK" not in cloud_environment
     assert "SMARTOPS_CLOUD_AI_API_KEY" not in compose["services"]["center-backend"]["environment"]
     assert "SMARTOPS_CLOUD_AI_ENDPOINT=" in env_example
     assert "SMARTOPS_CLOUD_AI_API_KEY=" in env_example
@@ -105,6 +108,7 @@ def test_split_cloud_compose_only_runs_company_side_services() -> None:
         "${CLOUD_BACKEND_BIND_IP:-127.0.0.1}:${CLOUD_BACKEND_PORT:-8001}:8001"
     ]
     assert "SMARTOPS_CLOUD_AI_API_KEY" in compose["services"]["cloud-backend"]["environment"]
+    assert compose["services"]["cloud-backend"]["environment"]["SMARTOPS_CLOUD_ENCRYPTION_KEY"] == "${SMARTOPS_CLOUD_ENCRYPTION_KEY}"
     assert "cloud-postgres-data" in compose["volumes"]
 
 
@@ -127,6 +131,14 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
     assert "SMARTOPS_CLOUD_AI_API_KEY" not in str(compose)
     assert "center-postgres-data" in compose["volumes"]
     assert "center-raw-logs" in compose["volumes"]
+
+
+def test_model_assignment_ui_blocks_save_until_the_selected_default_is_healthy_and_usable() -> None:
+    source = (ROOT / "cloud/frontend/src/ModelManagement.tsx").read_text()
+
+    assert "const canSave = Boolean(defaultId) && usableModels.some" in source
+    assert "disabled={saving || !canSave}" in source
+    assert "请选择已通过健康测试且启用的默认模型后保存。" in source
 
 
 def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:

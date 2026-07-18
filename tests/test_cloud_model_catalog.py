@@ -6,6 +6,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
@@ -231,7 +232,7 @@ def test_cloud_model_catalog_revision_creates_relational_constraints(tmp_path: P
     )
 
 
-def test_legacy_env_import_routes_license_to_database_model_and_rotation_wins(monkeypatch) -> None:
+def test_legacy_env_import_runs_at_startup_once_and_only_associates_existing_licenses(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     captured: list[dict[str, object]] = []
@@ -246,6 +247,7 @@ def test_legacy_env_import_routes_license_to_database_model_and_rotation_wins(mo
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[cloud_main.get_cloud_ai_transport] = lambda: transport
+    monkeypatch.setattr(cloud_main, "SessionLocal", session_factory)
     monkeypatch.setenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
     monkeypatch.setenv("SMARTOPS_CLOUD_AI_ENDPOINT", "https://legacy.example/v1")
     monkeypatch.setenv("SMARTOPS_CLOUD_AI_API_KEY", "sk-legacy-key")
@@ -263,69 +265,66 @@ def test_legacy_env_import_routes_license_to_database_model_and_rotation_wins(mo
                 "expires_in_days": 30,
             },
         ).json()
-        activated = client.post(
-            "/api/cloud/installations/activate",
-            json={
-                "license_key": created_license["license_key"],
-                "machine_fingerprint_hash": "fp-import",
-                "center_version": "0.1.0",
-                "asset_count": 1,
-            },
-        ).json()
-
-        response = client.post(
-            "/api/cloud/ai/analyze",
-            headers={"Authorization": f"Bearer {activated['signed_license_token']}"},
-            json={"context": {"incident_id": "inc_import"}},
-        )
-        assert response.status_code == 200
-        assert response.json()["summary"] == "数据库模型响应"
-        assert captured[-1]["url"] == "https://legacy.example/v1/chat/completions"
-        assert captured[-1]["headers"] == {"Authorization": "Bearer sk-legacy-key", "Content-Type": "application/json"}
-        assert captured[-1]["payload"]["model"] == "legacy-ops-model"
-
-        with session_factory() as session:
-            provider = session.scalar(select(AIProvider))
-            model = session.scalar(select(AIModel))
-            association = session.get(LicenseAIModel, {"license_id": created_license["license_id"], "model_id": model.model_id})
-            assert provider is not None and provider.encrypted_api_key != "sk-legacy-key"
-            assert model is not None and model.is_global_default is True
-            assert association is not None and association.is_default is True
-            assert len(list(session.scalars(select(AIProvider)))) == 1
-            assert len(list(session.scalars(select(AIModel)))) == 1
-
-        rotated = client.patch(
-            f"/api/cloud/ai/providers/{provider.provider_id}",
-            json={"api_key": "sk-rotated-key"},
-        )
-        assert rotated.status_code == 200
-        assert "sk-rotated-key" not in rotated.text
-        monkeypatch.setenv("SMARTOPS_CLOUD_AI_API_KEY", "sk-ignored-legacy-key")
-        monkeypatch.setenv("SMARTOPS_CLOUD_AI_MODEL", "ignored-legacy-model")
-
-        routed_again = client.post(
-            "/api/cloud/ai/analyze",
-            headers={"Authorization": f"Bearer {activated['signed_license_token']}"},
-            json={"context": {"incident_id": "inc_database_priority"}},
-        )
-        assert routed_again.status_code == 200
-        assert captured[-1]["headers"]["Authorization"] == "Bearer sk-rotated-key"
-        assert captured[-1]["payload"]["model"] == "legacy-ops-model"
-
-        with session_factory() as session:
-            audit = session.scalar(
-                select(CloudAuditLog).where(CloudAuditLog.event_type == "managed_ai_analysis_requested").order_by(CloudAuditLog.audit_id.desc())
+        with TestClient(app) as started_client:
+            activated = started_client.post(
+                "/api/cloud/installations/activate",
+                json={
+                    "license_key": created_license["license_key"],
+                    "machine_fingerprint_hash": "fp-import",
+                    "center_version": "0.1.0",
+                    "asset_count": 1,
+                },
+            ).json()
+            response = started_client.post(
+                "/api/cloud/ai/analyze",
+                headers={"Authorization": f"Bearer {activated['signed_license_token']}"},
+                json={"context": {"incident_id": "inc_import"}},
             )
-            assert audit is not None
-            assert audit.payload["provider_id"] == provider.provider_id
-            assert audit.payload["model_id"] == model.model_id
-            assert "legacy.example" not in str(audit.payload)
-            assert "sk-" not in str(audit.payload)
+            assert response.status_code == 200
+            assert response.json()["summary"] == "数据库模型响应"
+            assert captured[-1]["url"] == "https://legacy.example/v1/chat/completions"
+            assert captured[-1]["headers"] == {"Authorization": "Bearer sk-legacy-key", "Content-Type": "application/json"}
+            assert captured[-1]["payload"]["model"] == "legacy-ops-model"
+
+            later_license = started_client.post(
+                "/api/cloud/licenses",
+                json={
+                    "customer_id": "cust_after_import",
+                    "partner_id": "partner_import",
+                    "max_assets": 10,
+                    "enabled_features": ["ai_analysis"],
+                    "allowed_modes": ["playbook"],
+                    "expires_in_days": 30,
+                },
+            ).json()
+            rejected_assignment = started_client.put(
+                f"/api/cloud/licenses/{later_license['license_id']}/models",
+                json={"model_ids": ["placeholder"], "default_model_id": "placeholder"},
+            )
+            assert rejected_assignment.status_code == 400
+
+            with session_factory() as session:
+                provider = session.scalar(select(AIProvider))
+                model = session.scalar(select(AIModel))
+                association = session.get(LicenseAIModel, {"license_id": created_license["license_id"], "model_id": model.model_id})
+                assert provider is not None and provider.encrypted_api_key != "sk-legacy-key"
+                assert model is not None and model.is_global_default is True
+                assert association is not None and association.is_default is True
+                assert session.get(LicenseAIModel, {"license_id": later_license["license_id"], "model_id": model.model_id}) is None
+                assert len(list(session.scalars(select(AIProvider)))) == 1
+                assert len(list(session.scalars(select(AIModel)))) == 1
+
+            rejected_reassignment = started_client.put(
+                f"/api/cloud/licenses/{later_license['license_id']}/models",
+                json={"model_ids": [model.model_id], "default_model_id": model.model_id},
+            )
+            assert rejected_reassignment.status_code == 409
+            assert rejected_reassignment.json()["detail"] == "模型尚未通过健康测试，不能设为默认模型"
     finally:
         app.dependency_overrides.clear()
 
 
-def test_legacy_license_without_association_uses_global_default_model(monkeypatch) -> None:
+def test_new_license_without_explicit_model_association_fails_closed(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     captured: dict[str, object] = {}
@@ -360,6 +359,7 @@ def test_legacy_license_without_association_uses_global_default_model(monkeypatc
         ).json()
         assert client.post(f"/api/cloud/ai/providers/{provider['provider_id']}/test", json={"model_id": model["model_id"]}).status_code == 200
         assert client.patch(f"/api/cloud/ai/models/{model['model_id']}", json={"is_global_default": True}).status_code == 200
+        captured.clear()
         license_record = client.post(
             "/api/cloud/licenses",
             json={
@@ -386,13 +386,79 @@ def test_legacy_license_without_association_uses_global_default_model(monkeypatc
             headers={"Authorization": f"Bearer {installation['signed_license_token']}"},
             json={"context": {"incident_id": "inc_legacy_default"}},
         )
-        assert response.status_code == 200
-        assert response.json()["summary"] == "默认模型响应"
-        assert captured["payload"]["model"] == "ops-model"
+        assert response.status_code == 503
+        assert response.json()["detail"] == "许可证未授权可用托管模型"
+        assert not captured
         with session_factory() as session:
             assert session.scalar(select(LicenseAIModel).where(LicenseAIModel.license_id == license_record["license_id"])) is None
     finally:
         app.dependency_overrides.clear()
+
+
+def test_license_assignment_rejects_any_untested_model(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    def transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
+        return {"summary": "测试成功", "severity": "low", "confidence": 0.9}
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[cloud_main.get_cloud_ai_transport] = lambda: transport
+    monkeypatch.setenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+    try:
+        client = TestClient(app)
+        provider = client.post(
+            "/api/cloud/ai/providers",
+            json={"name": "Provider", "endpoint": "https://provider.example/v1", "api_key": "sk-secret"},
+        ).json()
+        healthy_model = client.post(
+            "/api/cloud/ai/models",
+            json={"provider_id": provider["provider_id"], "upstream_model_id": "healthy", "display_name": "健康模型"},
+        ).json()
+        untested_model = client.post(
+            "/api/cloud/ai/models",
+            json={"provider_id": provider["provider_id"], "upstream_model_id": "untested", "display_name": "未测试模型"},
+        ).json()
+        assert client.post(f"/api/cloud/ai/providers/{provider['provider_id']}/test", json={"model_id": healthy_model["model_id"]}).status_code == 200
+        license_record = client.post(
+            "/api/cloud/licenses",
+            json={
+                "customer_id": "cust_assignment",
+                "partner_id": "partner_assignment",
+                "max_assets": 10,
+                "enabled_features": ["ai_analysis"],
+                "allowed_modes": ["playbook"],
+                "expires_in_days": 30,
+            },
+        ).json()
+
+        assigned = client.put(
+            f"/api/cloud/licenses/{license_record['license_id']}/models",
+            json={"model_ids": [healthy_model["model_id"], untested_model["model_id"]], "default_model_id": healthy_model["model_id"]},
+        )
+
+        assert assigned.status_code == 409
+        assert assigned.json()["detail"] == "模型尚未通过健康测试，不能授权给许可证"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_startup_rejects_legacy_provider_environment_without_cloud_encryption_key(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    monkeypatch.setattr(cloud_main, "SessionLocal", session_factory)
+    monkeypatch.delenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setenv("SMARTOPS_CLOUD_AI_ENDPOINT", "https://legacy.example/v1")
+    monkeypatch.setenv("SMARTOPS_CLOUD_AI_API_KEY", "sk-legacy-key")
+    monkeypatch.setenv("SMARTOPS_CLOUD_AI_MODEL", "legacy-ops-model")
+
+    with pytest.raises(RuntimeError, match="SMARTOPS_CLOUD_ENCRYPTION_KEY"):
+        with TestClient(app):
+            pass
 
 
 def test_provider_and_model_reads_preserve_rotation_contract_and_hide_test_failure_secret(monkeypatch) -> None:

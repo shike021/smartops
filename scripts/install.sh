@@ -26,6 +26,18 @@ if [ "${SMARTOPS_CENTER_ENCRYPTION_KEY:-}" = "" ] || [ "$SMARTOPS_CENTER_ENCRYPT
   echo "Generated the persistent SmartOps local encryption key."
 fi
 
+if [ "${SMARTOPS_CLOUD_ENCRYPTION_KEY:-}" = "" ] || [ "$SMARTOPS_CLOUD_ENCRYPTION_KEY" = "generate-on-install" ]; then
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "OpenSSL is required to generate the SmartOps cloud encryption key." >&2
+    exit 1
+  fi
+  SMARTOPS_CLOUD_ENCRYPTION_KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+  export SMARTOPS_CLOUD_ENCRYPTION_KEY
+  printf '\nSMARTOPS_CLOUD_ENCRYPTION_KEY=%s\n' "$SMARTOPS_CLOUD_ENCRYPTION_KEY" >> "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  echo "Generated the persistent SmartOps cloud encryption key."
+fi
+
 generate_password() {
   openssl rand -base64 24 | tr '+/' '-_' | tr -d '=\n'
 }
