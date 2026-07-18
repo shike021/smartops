@@ -90,6 +90,53 @@ def test_platforms_seed_builtin_capabilities_and_reject_custom_execution(asset_c
     assert "asset_platform_create_rejected" in events
 
 
+def test_custom_platform_can_create_an_asset_using_its_platform_id(asset_client) -> None:
+    client, _ = asset_client
+
+    platform = client.post(
+        "/api/asset-platforms",
+        json={
+            "platform_id": "custom_router",
+            "name": "自定义路由",
+            "category": "network",
+            "protocols": ["snmp"],
+            "field_schema": {},
+            "capability_level": "inventory",
+        },
+    )
+    assert platform.status_code == 201
+    assert platform.json()["capability_level"] == "inventory"
+
+    asset = client.post(
+        "/api/assets",
+        json={"hostname": "router-1", "ip": "192.0.2.10", "platform_id": "custom_router"},
+    )
+
+    assert asset.status_code == 201
+    assert asset.json()["platform_id"] == "custom_router"
+    assert asset.json()["asset_type"] == "custom_router"
+
+
+def test_asset_with_legacy_credential_cannot_be_deleted(asset_client) -> None:
+    client, _ = asset_client
+
+    credential = client.post(
+        "/api/credentials",
+        json={"name": "legacy ssh", "username": "ops", "auth_type": "password", "secret_ref": "legacy-password"},
+    )
+    assert credential.status_code == 201
+    credential_id = credential.json()["credential_id"]
+    asset = client.post(
+        "/api/assets",
+        json={"hostname": "legacy-credential", "ip": "192.0.2.11", "platform_id": "host_linux", "credential_id": credential_id},
+    )
+    assert asset.status_code == 201
+
+    deleted = client.delete(f"/api/assets/{asset.json()['asset_id']}")
+
+    assert deleted.status_code == 409
+
+
 def test_asset_nodes_build_paths_reject_cycles_and_protect_nonempty_nodes(asset_client) -> None:
     client, _ = asset_client
 

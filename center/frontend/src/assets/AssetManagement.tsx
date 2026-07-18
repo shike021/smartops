@@ -68,8 +68,8 @@ type AssetNode = {
   asset_count: number;
 };
 
-type AssetFormValues = Omit<AssetRow, 'asset_id' | 'created_at' | 'health_status' | 'tags'> & { tags?: string };
-type PlatformFormValues = { name: string; category: string; protocols: string[]; default_port?: number; field_schema?: string; enabled?: boolean };
+type AssetFormValues = Omit<AssetRow, 'asset_id' | 'asset_type' | 'created_at' | 'health_status' | 'platform_id' | 'tags'> & { platform_id: string; tags?: string };
+type PlatformFormValues = { platform_id: string; name: string; category: string; protocols: string[]; default_port?: number; field_schema?: string; enabled?: boolean };
 type NodeFormValues = { name: string; parent_id?: string };
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -87,11 +87,12 @@ type Props = {
 
 const categoryText: Record<string, string> = {
   host: '主机',
-  web_server: 'Web 服务',
+  network: '网络设备',
   database: '数据库',
   middleware: '中间件',
-  network: '网络设备',
+  container: '容器',
   cloud: '云资源',
+  web: 'Web 服务',
 };
 
 const capabilityText: Record<string, string> = {
@@ -130,9 +131,11 @@ function splitTags(value?: string) {
   return value ? value.split(/[,，]/).map((item) => item.trim()).filter(Boolean) : [];
 }
 
-function parseFieldSchema(value?: string): unknown {
-  if (!value?.trim()) return [];
-  return JSON.parse(value);
+function parseFieldSchema(value?: string): Record<string, unknown> {
+  if (!value?.trim()) return {};
+  const parsed: unknown = JSON.parse(value);
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error('field_schema must be an object');
+  return parsed as Record<string, unknown>;
 }
 
 function buildNodeTree(nodes: AssetNode[]): DataNode[] {
@@ -232,17 +235,17 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
     setAssetEditor(asset);
     if (asset === 'new') {
       assetForm.resetFields();
-      assetForm.setFieldsValue({ ssh_port: 22, asset_type: 'host_linux', os_type: 'linux' });
+      assetForm.setFieldsValue({ ssh_port: 22, platform_id: 'host_linux', os_type: 'linux' });
       return;
     }
-    assetForm.setFieldsValue({ ...asset, tags: asset.tags.join('，') });
+    assetForm.setFieldsValue({ ...asset, platform_id: asset.platform_id ?? asset.asset_type, tags: asset.tags.join('，') });
   }
 
   function openPlatformEditor(platform: AssetPlatform | 'new') {
     setPlatformEditor(platform);
     if (platform === 'new') {
       platformForm.resetFields();
-      platformForm.setFieldsValue({ category: 'host', protocols: ['ssh'], default_port: 22, enabled: true, field_schema: '[]' });
+      platformForm.setFieldsValue({ category: 'host', protocols: ['ssh'], default_port: 22, enabled: true, field_schema: '{}' });
       return;
     }
     platformForm.setFieldsValue({
@@ -251,7 +254,7 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
       protocols: platform.protocols,
       default_port: platform.default_port ?? undefined,
       enabled: platform.enabled,
-      field_schema: JSON.stringify(platform.field_schema ?? [], null, 2),
+      field_schema: JSON.stringify(platform.field_schema ?? {}, null, 2),
     });
   }
 
@@ -344,13 +347,14 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
         onOk={() => assetForm.submit()}
       >
         <Form form={assetForm} layout="vertical" onFinish={async (values) => {
+          const platformId = values.platform_id;
           const body = {
             hostname: values.hostname,
             ip: values.ip,
             ssh_port: values.ssh_port,
-            platform_id: values.platform_id,
+            platform_id: platformId,
             node_id: values.node_id,
-            asset_type: values.asset_type,
+            asset_type: platformId,
             os_type: values.os_type,
             credential_id: values.credential_id,
             tags: splitTags(values.tags),
@@ -363,9 +367,8 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
           <Form.Item name="hostname" label="名称" rules={[{ required: true, message: '请输入资产名称' }]}><Input /></Form.Item>
           <Form.Item name="ip" label="地址" rules={[{ required: true, message: '请输入地址' }]}><Input placeholder="10.0.0.10" /></Form.Item>
           <Form.Item name="ssh_port" label="端口" rules={[{ required: true, message: '请输入端口' }]}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
-          <Form.Item name="platform_id" label="资产平台"><Select allowClear options={platforms.filter((platform) => platform.enabled).map((platform) => ({ value: platform.platform_id, label: platform.name }))} /></Form.Item>
+          <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} /></Form.Item>
           <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
-          <Form.Item name="asset_type" label="兼容类型"><Select options={[{ value: 'host_linux', label: 'Linux 主机' }, { value: 'nginx', label: 'Nginx' }, { value: 'caddy', label: 'Caddy' }]} /></Form.Item>
           <Form.Item name="os_type" label="系统类型"><Input /></Form.Item>
           <Form.Item name="credential_id" label="账号凭据"><Select allowClear options={credentials.map((credential) => ({ value: credential.credential_id, label: `${credential.name} (${credential.username})` }))} /></Form.Item>
           <Form.Item name="tags" label="标签"><Input placeholder="生产，Web 服务" /></Form.Item>
@@ -415,13 +418,23 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
         <Modal title={platformEditor === 'new' ? '新增自定义平台' : `编辑平台：${platformEditor?.name ?? ''}`} open={Boolean(platformEditor)} confirmLoading={working} okText="保存" cancelText="取消" onCancel={() => setPlatformEditor(null)} onOk={() => platformForm.submit()}>
           <Form form={platformForm} layout="vertical" onFinish={async (values) => {
             let fieldSchema: unknown;
-            try { fieldSchema = parseFieldSchema(values.field_schema); } catch { platformForm.setFields([{ name: 'field_schema', errors: ['字段定义必须是有效 JSON'] }]); return; }
-            const body = { ...values, field_schema: fieldSchema };
+            try { fieldSchema = parseFieldSchema(values.field_schema); } catch { platformForm.setFields([{ name: 'field_schema', errors: ['字段定义必须是 JSON 对象'] }]); return; }
+            const body = {
+              name: values.name,
+              category: values.category,
+              protocols: values.protocols,
+              default_port: values.default_port,
+              field_schema: fieldSchema,
+              capability_level: 'inventory',
+              enabled: values.enabled ?? true,
+              ...(platformEditor === 'new' ? { platform_id: values.platform_id } : {}),
+            };
             const result = platformEditor === 'new'
               ? await mutate('自定义平台已创建', () => request('/api/asset-platforms', jsonRequest('POST', body)))
               : await mutate('自定义平台已更新', () => request(`/api/asset-platforms/${platformEditor?.platform_id}`, jsonRequest('PATCH', body)));
             if (result !== null) setPlatformEditor(null);
           }}>
+            {platformEditor === 'new' ? <Form.Item name="platform_id" label="平台 ID" rules={[{ required: true, message: '请输入平台 ID' }, { pattern: /^[a-z][a-z0-9_]{0,63}$/, message: '仅限小写字母、数字和下划线' }]}><Input /></Form.Item> : null}
             <Form.Item name="name" label="平台名称" rules={[{ required: true, message: '请输入平台名称' }]}><Input /></Form.Item>
             <Form.Item name="category" label="分类" rules={[{ required: true, message: '请选择分类' }]}><Select options={Object.entries(categoryText).map(([value, text]) => ({ value, label: text }))} /></Form.Item>
             <Form.Item name="protocols" label="协议" rules={[{ required: true, message: '请选择协议' }]}><Select mode="tags" options={['ssh', 'https', 'http', 'snmp', 'jdbc'].map((value) => ({ value }))} /></Form.Item>

@@ -289,6 +289,10 @@ def asset_node_to_dict(node: AssetNode, asset_count: int) -> dict[str, object]:
 
 
 def asset_has_references(session: Session, asset_id: str) -> str | None:
+    if session.scalar(
+        select(func.count()).select_from(Asset).where(Asset.asset_id == asset_id, Asset.credential_id.is_not(None))
+    ):
+        return "credential_binding"
     for job in session.scalars(select(CollectionJob)):
         if asset_id in (job.asset_ids or []):
             return "collection_job"
