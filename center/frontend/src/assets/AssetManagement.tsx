@@ -21,7 +21,8 @@ import {
   Typography,
 } from 'antd';
 import type { DataNode } from 'antd/es/tree';
-import { ClipboardCopy, FolderTree, KeyRound, ListTree, Pencil, Plus, Settings2, Trash2 } from 'lucide-react';
+import { ClipboardCopy, FolderTree, ListTree, Pencil, Plus, Settings2, Trash2 } from 'lucide-react';
+import { AssetCredentialBindings } from './AssetCredentialBindings';
 
 export type AssetRow = {
   asset_id: string;
@@ -45,6 +46,12 @@ export type CredentialRow = {
   name: string;
   username: string;
   auth_type: string;
+  is_active: boolean;
+  is_configured: boolean;
+  secret_mask: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  binding_count: number;
 };
 
 type AssetPlatform = {
@@ -82,7 +89,6 @@ type Props = {
   request: ApiRequest;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
   copyText: (text: string, labelText?: string) => Promise<void>;
-  openCredentialModal: () => void;
 };
 
 const categoryText: Record<string, string> = {
@@ -171,7 +177,7 @@ function truthfulEmpty(title: string) {
   return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${title}暂无已接入的数据`} />;
 }
 
-export function AssetManagement({ assets, credentials, role, loading, working, request, runAction, copyText, openCredentialModal }: Props) {
+export function AssetManagement({ assets, credentials, role, loading, working, request, runAction, copyText }: Props) {
   const [platforms, setPlatforms] = useState<AssetPlatform[]>([]);
   const [nodes, setNodes] = useState<AssetNode[]>([]);
   const [structureLoading, setStructureLoading] = useState(true);
@@ -182,7 +188,6 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [assetEditor, setAssetEditor] = useState<AssetRow | 'new' | null>(null);
   const [assetDetail, setAssetDetail] = useState<AssetRow | null>(null);
-  const [credentialDrawer, setCredentialDrawer] = useState(false);
   const [platformDrawer, setPlatformDrawer] = useState(false);
   const [nodeDrawer, setNodeDrawer] = useState(false);
   const [platformEditor, setPlatformEditor] = useState<AssetPlatform | 'new' | null>(null);
@@ -212,6 +217,10 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
   useEffect(() => {
     void loadStructure();
   }, []);
+
+  useEffect(() => {
+    setAssetDetail((current) => current ? assets.find((asset) => asset.asset_id === current.asset_id) ?? current : null);
+  }, [assets]);
 
   const filteredAssets = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -269,8 +278,6 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
       <div className="asset-toolbar">
         <Space wrap>
           {!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openAssetEditor('new')}>新增资产</Button> : null}
-          <Button icon={<KeyRound size={16} />} onClick={() => setCredentialDrawer(true)}>账号凭据</Button>
-          {!readonly ? <Button icon={<Plus size={16} />} onClick={openCredentialModal}>新增凭据</Button> : null}
           {!readonly ? <Button icon={<Settings2 size={16} />} onClick={() => setPlatformDrawer(true)}>平台管理</Button> : null}
           {!readonly ? <Button icon={<FolderTree size={16} />} onClick={() => setNodeDrawer(true)}>节点管理</Button> : null}
         </Space>
@@ -370,7 +377,7 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
           <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} /></Form.Item>
           <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
           <Form.Item name="os_type" label="系统类型"><Input /></Form.Item>
-          <Form.Item name="credential_id" label="账号凭据"><Select allowClear options={credentials.map((credential) => ({ value: credential.credential_id, label: `${credential.name} (${credential.username})` }))} /></Form.Item>
+          <Form.Item name="credential_id" label="兼容凭据（旧字段）" help="新资产请在详情的“账号凭据”页签添加绑定；此字段仅为旧数据兼容保留。"><Select allowClear options={credentials.filter((credential) => credential.is_active).map((credential) => ({ value: credential.credential_id, label: `${credential.name}${credential.username ? ` (${credential.username})` : ''}` }))} /></Form.Item>
           <Form.Item name="tags" label="标签"><Input placeholder="生产，Web 服务" /></Form.Item>
         </Form>
       </Modal>
@@ -388,22 +395,12 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
             <Descriptions.Item label="状态"><Tag color={healthColor(assetDetail.health_status)}>{label(healthText, assetDetail.health_status)}</Tag></Descriptions.Item>
             <Descriptions.Item label="技术 ID"><Typography.Text code>{assetDetail.asset_id}</Typography.Text></Descriptions.Item>
           </Descriptions> },
-          { key: 'credential', label: '账号凭据', children: assetDetail.credential_id ? <Descriptions column={1} bordered size="small"><Descriptions.Item label="凭据">{credentials.find((credential) => credential.credential_id === assetDetail.credential_id)?.name || assetDetail.credential_id}</Descriptions.Item><Descriptions.Item label="技术 ID"><Typography.Text code>{assetDetail.credential_id}</Typography.Text></Descriptions.Item></Descriptions> : truthfulEmpty('账号凭据') },
+          { key: 'credential', label: '账号凭据', children: <AssetCredentialBindings asset={assetDetail} credentials={credentials} role={role} working={working} request={request} runAction={runAction} /> },
           { key: 'inspection', label: '巡检记录', children: truthfulEmpty('巡检记录') },
           { key: 'incident', label: '关联事件', children: truthfulEmpty('关联事件') },
           { key: 'approval', label: '审批执行', children: truthfulEmpty('审批执行') },
           { key: 'activity', label: '活动记录', children: truthfulEmpty('活动记录') },
         ]} /> : null}
-      </Drawer>
-
-      <Drawer title="账号凭据" width={640} open={credentialDrawer} onClose={() => setCredentialDrawer(false)} extra={!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={openCredentialModal}>新增凭据</Button> : null}>
-        <Table rowKey="credential_id" size="small" loading={loading} pagination={false} scroll={{ x: 520 }} dataSource={credentials} columns={[
-          { title: '名称', dataIndex: 'name', width: 180 },
-          { title: '用户名', dataIndex: 'username', width: 130 },
-          { title: '认证方式', dataIndex: 'auth_type', width: 110, render: (value: string) => value === 'private_key' ? '私钥' : '密码' },
-          { title: '技术 ID', dataIndex: 'credential_id', width: 160, render: (value: string) => <Typography.Text code>{value}</Typography.Text> },
-          { title: '操作', width: 58, render: (_, row: CredentialRow) => <Tooltip title="复制凭据 ID"><Button type="text" size="small" icon={<ClipboardCopy size={15} />} onClick={() => void copyText(row.credential_id, '凭据 ID')} /></Tooltip> },
-        ]} />
       </Drawer>
 
       <Drawer title="平台管理" width={720} open={platformDrawer} onClose={() => { setPlatformDrawer(false); setPlatformEditor(null); }} extra={!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openPlatformEditor('new')}>新增平台</Button> : null}>

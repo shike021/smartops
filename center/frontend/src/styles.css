@@ -694,6 +694,62 @@ body {
   width: 100%;
 }
 
+.credential-management,
+.asset-credential-bindings {
+  min-width: 0;
+}
+
+.credential-toolbar,
+.binding-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.credential-toolbar .ant-typography {
+  margin: 0;
+}
+
+.credential-table-pane {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--ops-border);
+  border-radius: 6px;
+  background: var(--ops-surface);
+}
+
+.credential-table-pane .ant-table-wrapper,
+.asset-credential-bindings .ant-table-wrapper {
+  overflow-x: auto;
+}
+
+.binding-actions {
+  align-items: center;
+}
+
+.binding-alert {
+  margin-bottom: 12px;
+}
+
+.connection-test-result {
+  margin-top: 14px;
+}
+
+.connection-output {
+  max-width: 100%;
+  max-height: 220px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ant-drawer-content-wrapper {
+  max-width: 100vw;
+}
+
 .sider .ant-menu {
   padding: 12px 8px;
   background: transparent;
@@ -972,6 +1028,17 @@ body {
   .asset-filter-tree {
     max-height: 220px;
   }
+
+  .credential-toolbar,
+  .binding-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .credential-toolbar .ant-btn,
+  .binding-actions .ant-btn {
+    align-self: flex-start;
+  }
 }
 
 @media (max-width: 360px) {
@@ -981,7 +1048,10 @@ body {
   .content,
   .asset-management,
   .asset-workspace,
-  .asset-table-pane {
+  .asset-table-pane,
+  .credential-management,
+  .credential-table-pane,
+  .asset-credential-bindings {
     max-width: 100%;
     overflow-x: clip;
   }

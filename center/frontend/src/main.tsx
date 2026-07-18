@@ -47,11 +47,12 @@ import {
 } from 'lucide-react';
 import { AssetManagement } from './assets/AssetManagement';
 import type { AssetRow, CredentialRow } from './assets/AssetManagement';
+import { CredentialManagement } from './credentials/CredentialManagement';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'overview' | 'assets' | 'collection' | 'incidents' | 'approvals' | 'reports' | 'im' | 'license' | 'ai' | 'audit';
-type ModalKey = 'asset' | 'credential' | 'collection' | 'approval' | 'im' | 'license' | null;
+type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'reports' | 'im' | 'license' | 'ai' | 'audit';
+type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'readonly_auditor'; role_label: string };
 type LoginValues = { username: string; password: string };
 
@@ -288,7 +289,11 @@ const assetTypeText: Record<string, string> = {
 
 const authTypeText: Record<string, string> = {
   password: '密码',
-  private_key: '私钥',
+  private_key: 'SSH 私钥',
+  token: 'Token',
+  api_key: 'API Key',
+  database: '数据库账号',
+  cloud_access_key: '云访问密钥',
 };
 
 const featureText: Record<string, string> = {
@@ -322,7 +327,8 @@ const auditCategoryText: Record<string, string> = {
 
 const centerSectionText: Record<CenterSection, string> = {
   overview: '总览',
-  assets: '资产凭据',
+  assets: '资产管理',
+  credentials: '账号凭据',
   collection: '采集任务',
   incidents: '事件分析',
   approvals: '审批执行',
@@ -358,7 +364,6 @@ function App() {
   const [selectedIncident, setSelectedIncident] = useState<IncidentRow | null>(null);
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
   const [assetForm] = Form.useForm();
-  const [credentialForm] = Form.useForm();
   const [collectionForm] = Form.useForm();
   const scheduleMode = Form.useWatch('scheduleMode', collectionForm) ?? 'manual';
   const [approvalForm] = Form.useForm();
@@ -546,7 +551,8 @@ function App() {
             onClick={({ key }) => setActiveSection(key as CenterSection)}
             items={[
               { key: 'overview', icon: <Activity size={17} />, label: '总览' },
-              { key: 'assets', icon: <Server size={17} />, label: '资产凭据' },
+              { key: 'assets', icon: <Server size={17} />, label: '资产管理' },
+              { key: 'credentials', icon: <KeyRound size={17} />, label: '账号凭据' },
               { key: 'collection', icon: <Database size={17} />, label: '采集任务' },
               { key: 'incidents', icon: <Bell size={17} />, label: '事件分析' },
               { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '审批执行' },
@@ -617,20 +623,6 @@ function App() {
           <Form.Item name="os_type" label="系统类型" initialValue="linux"><Input /></Form.Item>
           <Form.Item name="credential_id" label="凭据"><Select allowClear options={payload.credentials.map((item) => ({ value: item.credential_id, label: `${item.name} (${item.username})` }))} /></Form.Item>
           <Form.Item name="tags" label="标签"><Input placeholder="生产, Nginx" /></Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal title="新增凭据" open={modal === 'credential'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => credentialForm.submit()} okText="保存" cancelText="取消">
-        <Form form={credentialForm} layout="vertical" onFinish={async (values) => {
-          const result = await runAction('凭据已创建', () => apiJson('/api/credentials', postBody(values)));
-          if (!result) return;
-          credentialForm.resetFields();
-          setModal(null);
-        }}>
-          <Form.Item name="name" label="凭据名称" rules={[{ required: true, message: '请输入凭据名称' }]}><Input placeholder="生产 SSH 凭据" /></Form.Item>
-          <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}><Input placeholder="root" /></Form.Item>
-          <Form.Item name="auth_type" label="认证方式" initialValue="password"><Select options={[{ value: 'password', label: '密码' }, { value: 'private_key', label: '私钥' }]} /></Form.Item>
-          <Form.Item name="secret_ref" label="密钥/引用" rules={[{ required: true, message: '请输入密钥或引用' }]}><Input.Password placeholder="仅用于当前本地中心加密保存" /></Form.Item>
         </Form>
       </Modal>
 
@@ -845,6 +837,8 @@ function renderCenterSection(ctx: RenderContext) {
   switch (section) {
     case 'assets':
       return renderAssetSection(ctx);
+    case 'credentials':
+      return renderCredentialSection(ctx);
     case 'collection':
       return renderCollection(ctx);
     case 'incidents':
@@ -970,7 +964,18 @@ function renderAssetSection(ctx: RenderContext) {
     request={apiJson}
     runAction={ctx.runAction}
     copyText={ctx.copyText}
-    openCredentialModal={() => ctx.setModal('credential')}
+  />;
+}
+
+function renderCredentialSection(ctx: RenderContext) {
+  return <CredentialManagement
+    credentials={ctx.payload.credentials}
+    role={ctx.role}
+    loading={ctx.loading}
+    working={ctx.working}
+    request={apiJson}
+    runAction={ctx.runAction}
+    copyText={ctx.copyText}
   />;
 }
 
@@ -1033,10 +1038,10 @@ function buildFirstUseSteps(ctx: RenderContext): FirstUseStep[] {
     {
       key: 'credential',
       title: '新增凭据',
-      description: '保存 SSH 用户名和密钥引用。',
+      description: '安全保存密码、SSH 私钥、Token、API Key、数据库账号或云访问密钥。',
       done: hasCredential,
       actionLabel: '新增',
-      action: () => ctx.setModal('credential'),
+      action: () => ctx.setActiveSection('credentials'),
     },
     {
       key: 'asset',
@@ -1809,7 +1814,9 @@ function CenterLogin({ form, loading, error, onFinish }: { form: FormInstance<Lo
 
 function toCustomerError(detail: string) {
   if (detail.includes('AI provider is not configured')) return '托管 AI 服务未启用：请联系 SmartOps 云授权后台开通后再进行事件分析。';
-  if (detail.includes('asset has no SSH credential')) return '资产未绑定 SSH 凭据：请先在“资产凭据”中绑定可用凭据，再执行测试、采集或 Playbook。';
+  if (detail.includes('asset has no SSH credential')) return '资产未绑定 SSH 凭据：请先在资产详情的“账号凭据”页签绑定可用凭据，再执行测试、采集或 Playbook。';
+  if (detail.includes('凭据已绑定资产，无法删除')) return '凭据仍绑定资产，不能删除。请先在对应资产的“账号凭据”页签解除全部绑定后再删除。';
+  if (detail.includes('该资产协议已经存在默认凭据')) return '该资产的此协议已有默认凭据。请保留现有默认项，或先解除后重新添加新的默认绑定。';
   if (detail.includes('SSH credential not found')) return 'SSH 凭据不存在：请检查资产绑定的凭据是否已删除或不可用。';
   if (detail.includes('SSH command failed')) return `SSH 执行失败：${detail.replace('SSH command failed:', '').trim() || '请检查主机网络、端口和凭据。'}`;
   if (detail.includes('license does not allow')) return '当前许可证不允许执行该操作：请检查授权状态、功能开关和资产额度。';
