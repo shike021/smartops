@@ -8,10 +8,11 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import Column, Integer, Table, create_engine, inspect, text
 
 from center.backend.app.models import Base as CenterBase
-from scripts.migration_contracts import CURRENT_BASELINE_CONTRACTS
+from scripts.migration_contracts import CURRENT_BASELINE_CONTRACTS, SchemaContract
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,6 +40,88 @@ def _head_revision(component: str) -> str:
 def _replace_table(connection, table_name: str, create_sql: str) -> None:
     connection.execute(text(f"DROP TABLE {table_name}"))
     connection.execute(text(create_sql))
+
+
+def _reflected_type(type_name: str) -> sa.types.TypeEngine[object]:
+    if type_name == "text":
+        return sa.Text()
+    if type_name.startswith("varchar:"):
+        return sa.String(length=int(type_name.partition(":")[2]))
+    if type_name == "integer":
+        return sa.Integer()
+    if type_name == "boolean":
+        return sa.Boolean()
+    if type_name.startswith("datetime"):
+        return sa.DateTime(timezone=type_name == "datetime:timezone")
+    if type_name == "json":
+        return sa.JSON()
+    raise AssertionError(f"unsupported contract type in test: {type_name}")
+
+
+class _ContractInspector:
+    def __init__(
+        self,
+        contract: SchemaContract,
+        *,
+        dialect_name: str,
+        column_type_overrides: dict[tuple[str, str], sa.types.TypeEngine[object]] | None = None,
+        index_predicate_overrides: dict[tuple[str, str], str] | None = None,
+    ) -> None:
+        self.contract = contract
+        self.bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect_name))
+        self.column_type_overrides = column_type_overrides or {}
+        self.index_predicate_overrides = index_predicate_overrides or {}
+
+    def get_table_names(self) -> list[str]:
+        return list(self.contract.tables)
+
+    def get_columns(self, table_name: str) -> list[dict[str, object]]:
+        return [
+            {
+                "name": column.name,
+                "type": self.column_type_overrides.get(
+                    (table_name, column.name), _reflected_type(column.type_name)
+                ),
+                "nullable": column.nullable,
+            }
+            for column in self.contract.tables[table_name].columns
+        ]
+
+    def get_pk_constraint(self, table_name: str) -> dict[str, object]:
+        return {"constrained_columns": list(self.contract.tables[table_name].primary_key)}
+
+    def get_foreign_keys(self, table_name: str) -> list[dict[str, object]]:
+        return [
+            {
+                "constrained_columns": list(foreign_key.columns),
+                "referred_table": foreign_key.referred_table,
+                "referred_columns": list(foreign_key.referred_columns),
+            }
+            for foreign_key in self.contract.tables[table_name].foreign_keys
+        ]
+
+    def get_unique_constraints(self, table_name: str) -> list[dict[str, object]]:
+        return [
+            {"name": unique.name, "column_names": list(unique.columns)}
+            for unique in self.contract.tables[table_name].unique_constraints
+        ]
+
+    def get_indexes(self, table_name: str) -> list[dict[str, object]]:
+        return [
+            {
+                "name": index.name,
+                "column_names": list(index.columns),
+                "unique": index.unique,
+                "dialect_options": {
+                    f"{self.bind.dialect.name}_where": self.index_predicate_overrides.get(
+                        (table_name, index.name), "status IN ('queued', 'running')"
+                    )
+                }
+                if index.predicate
+                else {},
+            }
+            for index in self.contract.tables[table_name].indexes
+        ]
 
 
 def test_center_and_cloud_revision_chains_create_empty_sqlite_databases(tmp_path: Path) -> None:
@@ -262,6 +345,56 @@ def test_immutable_contracts_cover_every_baseline_table_and_signature(
     actual_tables = set(inspector.get_table_names()) - {f"{component}_alembic_version"}
 
     assert set(contract.tables) == actual_tables
+    assert contract.mismatch_details(inspector) == []
+
+
+def test_timezone_aware_baseline_column_rejects_naive_postgresql_timestamp() -> None:
+    contract = CURRENT_BASELINE_CONTRACTS["center"]
+    next_run_at = next(
+        column for column in contract.tables["collection_jobs"].columns if column.name == "next_run_at"
+    )
+    inspector = _ContractInspector(
+        contract,
+        dialect_name="postgresql",
+        column_type_overrides={
+            ("collection_jobs", "next_run_at"): sa.DateTime(timezone=False),
+        },
+    )
+
+    assert next_run_at.type_name == "datetime:timezone"
+    assert contract.mismatch_details(inspector) == [
+        "incompatible column types: collection_jobs.next_run_at"
+    ]
+
+
+def test_partial_index_contract_rejects_logically_broader_status_predicate() -> None:
+    contract = CURRENT_BASELINE_CONTRACTS["center"]
+    inspector = _ContractInspector(
+        contract,
+        dialect_name="postgresql",
+        index_predicate_overrides={
+            ("collection_runs", "uq_collection_runs_one_active_per_job"): (
+                "status IN ('queued', 'running', 'failed')"
+            )
+        },
+    )
+
+    assert contract.mismatch_details(inspector) == ["incompatible indexes: collection_runs"]
+
+
+def test_partial_index_contract_accepts_equivalent_postgresql_any_predicate() -> None:
+    contract = CURRENT_BASELINE_CONTRACTS["center"]
+    inspector = _ContractInspector(
+        contract,
+        dialect_name="postgresql",
+        index_predicate_overrides={
+            ("collection_runs", "uq_collection_runs_one_active_per_job"): (
+                "(status)::text = ANY ((ARRAY['queued'::character varying, "
+                "'running'::character varying])::text[])"
+            )
+        },
+    )
+
     assert contract.mismatch_details(inspector) == []
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from types import MappingProxyType
 from typing import Mapping
 
@@ -55,6 +56,7 @@ class SchemaContract:
     tables: Mapping[str, TableSignature]
 
     def mismatch_details(self, inspector: Inspector) -> list[str]:
+        dialect_name = inspector.bind.dialect.name
         existing_tables = set(inspector.get_table_names())
         missing_tables = sorted(set(self.tables) - existing_tables)
         missing_columns: list[str] = []
@@ -77,7 +79,9 @@ class SchemaContract:
                 actual = actual_columns.get(column.name)
                 if actual is None:
                     continue
-                if _type_signature(actual["type"]) != column.type_name:
+                actual_type = _type_signature(actual["type"], dialect_name=dialect_name)
+                expected_type = _expected_type_signature(column.type_name, dialect_name=dialect_name)
+                if actual_type != expected_type:
                     incompatible_types.append(f"{table_name}.{column.name}")
                 if bool(actual["nullable"]) != column.nullable:
                     incompatible_nullability.append(f"{table_name}.{column.name}")
@@ -149,7 +153,9 @@ class SchemaContract:
         return details
 
 
-def _type_signature(column_type: sa.types.TypeEngine[object]) -> str:
+def _type_signature(
+    column_type: sa.types.TypeEngine[object], *, dialect_name: str | None = None
+) -> str:
     if isinstance(column_type, sa.Text):
         return "text"
     if isinstance(column_type, sa.String):
@@ -159,10 +165,48 @@ def _type_signature(column_type: sa.types.TypeEngine[object]) -> str:
     if isinstance(column_type, sa.Boolean):
         return "boolean"
     if isinstance(column_type, sa.DateTime):
-        return "datetime"
+        if dialect_name == "sqlite":
+            return "datetime"
+        return "datetime:timezone" if column_type.timezone else "datetime:naive"
     if isinstance(column_type, sa.JSON):
         return "json"
     return type(column_type).__name__.lower()
+
+
+def _expected_type_signature(type_name: str, *, dialect_name: str) -> str:
+    if dialect_name == "sqlite" and type_name.startswith("datetime:"):
+        return "datetime"
+    return type_name
+
+
+_STATUS_COLUMN = r'(?:[a-z_][a-z0-9_]*\.)?"?status"?'
+_SQL_STRING_ITEM = re.compile(
+    r"^\s*\(?\s*'(?P<value>(?:''|[^'])*)'\s*"
+    r"(?:::\s*(?:character varying|varchar|text))?\s*\)?\s*"
+    r"(?:::\s*text)?\s*$"
+)
+_STATUS_IN = re.compile(rf"^\s*{_STATUS_COLUMN}\s+in\s*\((?P<values>.*)\)\s*$")
+_STATUS_ANY = re.compile(
+    rf"^\s*\(?\s*{_STATUS_COLUMN}\s*\)?\s*"
+    r"(?:::\s*(?:character varying|varchar|text))?\s*=\s*any\s*"
+    r"\(\s*\(?\s*array\[(?P<values>.*?)\]\s*\)?\s*"
+    r"(?:::\s*(?:character varying|varchar|text)\[\])?\s*\)\s*$"
+)
+
+
+def _status_membership_signature(predicate: str) -> str | None:
+    match = _STATUS_IN.fullmatch(predicate) or _STATUS_ANY.fullmatch(predicate)
+    if match is None:
+        return None
+    values = []
+    for item in match.group("values").split(","):
+        value_match = _SQL_STRING_ITEM.fullmatch(item)
+        if value_match is None:
+            return None
+        values.append(value_match.group("value").replace("''", "'"))
+    if not values:
+        return None
+    return f"status:in:{','.join(sorted(values))}"
 
 
 def _predicate_signature(index: dict[str, object]) -> str | None:
@@ -171,9 +215,7 @@ def _predicate_signature(index: dict[str, object]) -> str | None:
     if where is None:
         return None
     normalized = " ".join(str(where).lower().split())
-    if all(token in normalized for token in ("status", "queued", "running")):
-        return "status:queued,running"
-    return normalized
+    return _status_membership_signature(normalized) or normalized
 
 
 def _index_signature(index: dict[str, object]) -> IndexSignature:
@@ -214,7 +256,7 @@ CENTER_CURRENT_TABLES = MappingProxyType(
             ("action_run_id",),
         ),
         "ai_analysis_records": _table(
-            (("analysis_id", "varchar:64", False), ("incident_id", "varchar:64", False), ("data_policy", "varchar:64", False), ("request_audit", "json", False), ("response_payload", "json", False), ("created_at", "datetime", False)),
+            (("analysis_id", "varchar:64", False), ("incident_id", "varchar:64", False), ("data_policy", "varchar:64", False), ("request_audit", "json", False), ("response_payload", "json", False), ("created_at", "datetime:naive", False)),
             ("analysis_id",),
             foreign_keys=((('incident_id',), "incidents", ('incident_id',)),),
         ),
@@ -223,23 +265,23 @@ CENTER_CURRENT_TABLES = MappingProxyType(
             ("approval_request_id",),
         ),
         "assets": _table(
-            (("asset_id", "varchar:64", False), ("hostname", "varchar:255", False), ("ip", "varchar:64", False), ("ssh_port", "integer", False), ("asset_type", "varchar:64", False), ("os_type", "varchar:64", False), ("credential_id", "varchar:64", True), ("tags", "json", False), ("health_status", "varchar:32", False), ("created_at", "datetime", False)),
+            (("asset_id", "varchar:64", False), ("hostname", "varchar:255", False), ("ip", "varchar:64", False), ("ssh_port", "integer", False), ("asset_type", "varchar:64", False), ("os_type", "varchar:64", False), ("credential_id", "varchar:64", True), ("tags", "json", False), ("health_status", "varchar:32", False), ("created_at", "datetime:naive", False)),
             ("asset_id",),
             foreign_keys=((('credential_id',), "credentials", ('credential_id',)),),
         ),
         "auth_sessions": _table(
-            (("token_hash", "varchar:64", False), ("user_id", "integer", False), ("expires_at", "datetime", False), ("created_at", "datetime", False)),
+            (("token_hash", "varchar:64", False), ("user_id", "integer", False), ("expires_at", "datetime:naive", False), ("created_at", "datetime:naive", False)),
             ("token_hash",),
             foreign_keys=((('user_id',), "users", ('id',)),),
         ),
         "collection_jobs": _table(
-            (("job_id", "varchar:64", False), ("name", "varchar:255", False), ("asset_ids", "json", False), ("template_id", "varchar:128", False), ("schedule", "varchar:128", False), ("timezone", "varchar:64", False), ("next_run_at", "datetime", True), ("last_run_at", "datetime", True), ("enabled", "boolean", False), ("created_at", "datetime", False)),
+            (("job_id", "varchar:64", False), ("name", "varchar:255", False), ("asset_ids", "json", False), ("template_id", "varchar:128", False), ("schedule", "varchar:128", False), ("timezone", "varchar:64", False), ("next_run_at", "datetime:timezone", True), ("last_run_at", "datetime:timezone", True), ("enabled", "boolean", False), ("created_at", "datetime:naive", False)),
             ("job_id",),
         ),
         "collection_runs": _table(
-            (("run_id", "varchar:64", False), ("job_id", "varchar:64", False), ("status", "varchar:32", False), ("trigger_source", "varchar:32", False), ("total_assets", "integer", False), ("success_assets", "integer", False), ("failed_assets", "integer", False), ("error_summary", "text", True), ("last_enqueued_at", "datetime", True), ("heartbeat_at", "datetime", True), ("lease_token", "varchar:64", True), ("started_at", "datetime", True), ("ended_at", "datetime", True)),
+            (("run_id", "varchar:64", False), ("job_id", "varchar:64", False), ("status", "varchar:32", False), ("trigger_source", "varchar:32", False), ("total_assets", "integer", False), ("success_assets", "integer", False), ("failed_assets", "integer", False), ("error_summary", "text", True), ("last_enqueued_at", "datetime:timezone", True), ("heartbeat_at", "datetime:timezone", True), ("lease_token", "varchar:64", True), ("started_at", "datetime:naive", True), ("ended_at", "datetime:naive", True)),
             ("run_id",),
-            indexes=(("uq_collection_runs_one_active_per_job", ("job_id",), True, "status:queued,running"),),
+            indexes=(("uq_collection_runs_one_active_per_job", ("job_id",), True, "status:in:queued,running"),),
         ),
         "credentials": _table(
             (("credential_id", "varchar:64", False), ("name", "varchar:255", False), ("username", "varchar:255", False), ("auth_type", "varchar:32", False), ("encrypted_secret", "text", False)),
@@ -254,23 +296,23 @@ CENTER_CURRENT_TABLES = MappingProxyType(
             ("incident_id",),
         ),
         "license_status": _table(
-            (("installation_id", "varchar:64", False), ("license_id", "varchar:64", False), ("status", "varchar:32", False), ("last_heartbeat_at", "datetime", True), ("token_payload", "json", False), ("encrypted_license_token", "text", True)),
+            (("installation_id", "varchar:64", False), ("license_id", "varchar:64", False), ("status", "varchar:32", False), ("last_heartbeat_at", "datetime:naive", True), ("token_payload", "json", False), ("encrypted_license_token", "text", True)),
             ("installation_id",),
         ),
         "log_events": _table(
-            (("event_id", "varchar:64", False), ("asset_id", "varchar:64", False), ("source_type", "varchar:64", False), ("timestamp", "datetime", False), ("severity", "varchar:32", False), ("message", "text", False), ("fingerprint", "varchar:128", False), ("raw_block_path", "varchar:512", True)),
+            (("event_id", "varchar:64", False), ("asset_id", "varchar:64", False), ("source_type", "varchar:64", False), ("timestamp", "datetime:naive", False), ("severity", "varchar:32", False), ("message", "text", False), ("fingerprint", "varchar:128", False), ("raw_block_path", "varchar:512", True)),
             ("event_id",),
             foreign_keys=((('asset_id',), "assets", ('asset_id',)),),
         ),
         "notification_outbox_deliveries": _table(
-            (("delivery_id", "varchar:64", False), ("event_id", "varchar:64", False), ("channel_id", "varchar:64", False), ("status", "varchar:32", False), ("attempts", "integer", False), ("last_error_type", "varchar:128", True), ("created_at", "datetime", False), ("updated_at", "datetime", False), ("claimed_at", "datetime", True), ("delivered_at", "datetime", True)),
+            (("delivery_id", "varchar:64", False), ("event_id", "varchar:64", False), ("channel_id", "varchar:64", False), ("status", "varchar:32", False), ("attempts", "integer", False), ("last_error_type", "varchar:128", True), ("created_at", "datetime:timezone", False), ("updated_at", "datetime:timezone", False), ("claimed_at", "datetime:timezone", True), ("delivered_at", "datetime:timezone", True)),
             ("delivery_id",),
             foreign_keys=((('channel_id',), "im_channels", ('channel_id',)), (('event_id',), "notification_outbox_events", ('event_id',))),
             unique_constraints=(("uq_notification_outbox_delivery_event_channel", ("event_id", "channel_id")),),
             indexes=(("ix_notification_outbox_deliveries_status_updated", ("status", "updated_at"), False, None),),
         ),
         "notification_outbox_events": _table(
-            (("event_id", "varchar:64", False), ("incident_id", "varchar:64", False), ("source_run_id", "varchar:64", False), ("event_kind", "varchar:32", False), ("severity", "varchar:32", False), ("created_at", "datetime", False)),
+            (("event_id", "varchar:64", False), ("incident_id", "varchar:64", False), ("source_run_id", "varchar:64", False), ("event_kind", "varchar:32", False), ("severity", "varchar:32", False), ("created_at", "datetime:timezone", False)),
             ("event_id",),
             foreign_keys=((('incident_id',), "incidents", ('incident_id',)), (('source_run_id',), "collection_runs", ('run_id',))),
             unique_constraints=(("uq_notification_outbox_event_identity", ("incident_id", "source_run_id", "event_kind", "severity")),),
@@ -281,16 +323,16 @@ CENTER_CURRENT_TABLES = MappingProxyType(
             unique_constraints=((None, ("name",)),),
         ),
         "system_audit_logs": _table(
-            (("audit_id", "integer", False), ("event_type", "varchar:128", False), ("payload", "json", False), ("created_at", "datetime", False)),
+            (("audit_id", "integer", False), ("event_type", "varchar:128", False), ("payload", "json", False), ("created_at", "datetime:naive", False)),
             ("audit_id",),
         ),
         "users": _table(
-            (("id", "integer", False), ("username", "varchar:128", False), ("password_hash", "varchar:255", False), ("role", "varchar:32", False), ("is_active", "boolean", False), ("created_at", "datetime", False)),
+            (("id", "integer", False), ("username", "varchar:128", False), ("password_hash", "varchar:255", False), ("role", "varchar:32", False), ("is_active", "boolean", False), ("created_at", "datetime:naive", False)),
             ("id",),
             unique_constraints=((None, ("username",)),),
         ),
         "weekly_reports": _table(
-            (("report_id", "varchar:64", False), ("week_start", "datetime", False), ("health_score", "integer", False), ("content_markdown", "text", False)),
+            (("report_id", "varchar:64", False), ("week_start", "datetime:naive", False), ("health_score", "integer", False), ("content_markdown", "text", False)),
             ("report_id",),
         ),
     }
@@ -331,41 +373,41 @@ CENTER_LEGACY_TABLES = MappingProxyType(
 CLOUD_CURRENT_TABLES = MappingProxyType(
     {
         "cloud_admin_users": _table(
-            (("id", "integer", False), ("username", "varchar:128", False), ("password_hash", "varchar:255", False), ("is_active", "boolean", False), ("created_at", "datetime", False)),
+            (("id", "integer", False), ("username", "varchar:128", False), ("password_hash", "varchar:255", False), ("is_active", "boolean", False), ("created_at", "datetime:naive", False)),
             ("id",),
             unique_constraints=((None, ("username",)),),
         ),
         "cloud_audit_logs": _table(
-            (("audit_id", "integer", False), ("event_type", "varchar:128", False), ("payload", "json", False), ("created_at", "datetime", False)),
+            (("audit_id", "integer", False), ("event_type", "varchar:128", False), ("payload", "json", False), ("created_at", "datetime:naive", False)),
             ("audit_id",),
         ),
         "cloud_auth_sessions": _table(
-            (("token_hash", "varchar:64", False), ("user_id", "integer", False), ("expires_at", "datetime", False), ("created_at", "datetime", False)),
+            (("token_hash", "varchar:64", False), ("user_id", "integer", False), ("expires_at", "datetime:naive", False), ("created_at", "datetime:naive", False)),
             ("token_hash",),
             foreign_keys=((('user_id',), "cloud_admin_users", ('id',)),),
         ),
         "customers": _table(
-            (("customer_id", "varchar:64", False), ("name", "varchar:255", False), ("created_at", "datetime", False)),
+            (("customer_id", "varchar:64", False), ("name", "varchar:255", False), ("created_at", "datetime:naive", False)),
             ("customer_id",),
         ),
         "installation_heartbeats": _table(
-            (("heartbeat_id", "integer", False), ("installation_id", "varchar:64", False), ("asset_count", "integer", False), ("center_version", "varchar:64", False), ("enabled_features", "json", False), ("created_at", "datetime", False)),
+            (("heartbeat_id", "integer", False), ("installation_id", "varchar:64", False), ("asset_count", "integer", False), ("center_version", "varchar:64", False), ("enabled_features", "json", False), ("created_at", "datetime:naive", False)),
             ("heartbeat_id",),
         ),
         "installations": _table(
-            (("installation_id", "varchar:64", False), ("license_id", "varchar:64", False), ("customer_id", "varchar:64", False), ("partner_id", "varchar:64", False), ("machine_fingerprint_hash", "varchar:128", False), ("center_version", "varchar:64", False), ("asset_count", "integer", False), ("enabled_features", "json", False), ("first_activated_at", "datetime", False), ("last_heartbeat_at", "datetime", True), ("heartbeat_status", "varchar:32", False), ("license_status", "varchar:32", False)),
+            (("installation_id", "varchar:64", False), ("license_id", "varchar:64", False), ("customer_id", "varchar:64", False), ("partner_id", "varchar:64", False), ("machine_fingerprint_hash", "varchar:128", False), ("center_version", "varchar:64", False), ("asset_count", "integer", False), ("enabled_features", "json", False), ("first_activated_at", "datetime:naive", False), ("last_heartbeat_at", "datetime:naive", True), ("heartbeat_status", "varchar:32", False), ("license_status", "varchar:32", False)),
             ("installation_id",),
         ),
         "licenses": _table(
-            (("license_id", "varchar:64", False), ("customer_id", "varchar:64", False), ("partner_id", "varchar:64", False), ("license_key_hash", "varchar:128", False), ("max_assets", "integer", False), ("enabled_features", "json", False), ("allowed_modes", "json", False), ("status", "varchar:32", False), ("issued_at", "datetime", False), ("expires_at", "datetime", False), ("grace_period_days", "integer", False)),
+            (("license_id", "varchar:64", False), ("customer_id", "varchar:64", False), ("partner_id", "varchar:64", False), ("license_key_hash", "varchar:128", False), ("max_assets", "integer", False), ("enabled_features", "json", False), ("allowed_modes", "json", False), ("status", "varchar:32", False), ("issued_at", "datetime:naive", False), ("expires_at", "datetime:naive", False), ("grace_period_days", "integer", False)),
             ("license_id",),
         ),
         "package_signatures": _table(
-            (("package_id", "varchar:64", False), ("package_type", "varchar:64", False), ("version", "varchar:64", False), ("signature", "varchar:255", False), ("created_at", "datetime", False)),
+            (("package_id", "varchar:64", False), ("package_type", "varchar:64", False), ("version", "varchar:64", False), ("signature", "varchar:255", False), ("created_at", "datetime:naive", False)),
             ("package_id",),
         ),
         "partners": _table(
-            (("partner_id", "varchar:64", False), ("name", "varchar:255", False), ("created_at", "datetime", False)),
+            (("partner_id", "varchar:64", False), ("name", "varchar:255", False), ("created_at", "datetime:naive", False)),
             ("partner_id",),
         ),
     }
