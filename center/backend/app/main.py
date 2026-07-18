@@ -43,6 +43,11 @@ from center.backend.app.schemas import (
     AIAnalyzeRequest,
     ApprovalRequestCreate,
     AssetCreate,
+    AssetNodeCreate,
+    AssetNodeUpdate,
+    AssetPlatformCreate,
+    AssetPlatformUpdate,
+    AssetUpdate,
     CollectionJobCreate,
     CredentialCreate,
     IMChannelCreate,
@@ -53,6 +58,12 @@ from center.backend.app.schemas import (
     PublicApprovalDecision,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
+from center.backend.app.services.asset_catalog import (
+    AssetCatalogError,
+    AssetNodeRepository,
+    AssetPlatformRepository,
+    asset_platform_to_dict,
+)
 from center.backend.app.services.collection_jobs import (
     ActiveCollectionRunConflict,
     CollectionJobRepository,
@@ -287,7 +298,76 @@ def test_ai_config(session: Session = Depends(get_session)) -> dict[str, Any]:
 
 @app.get("/api/assets")
 def list_assets(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
-    return {"items": [asset_to_dict(asset) for asset in AssetRepository(session).list()]}
+    repository = AssetRepository(session)
+    return {"items": [repository.to_dict(asset) for asset in repository.list()]}
+
+
+@app.get("/api/asset-platforms")
+def list_asset_platforms(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    return {"items": [asset_platform_to_dict(item) for item in AssetPlatformRepository(session).list()]}
+
+
+@app.post("/api/asset-platforms", status_code=status.HTTP_201_CREATED)
+def create_asset_platform(payload: AssetPlatformCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    try:
+        return asset_platform_to_dict(AssetPlatformRepository(session).create(payload))
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.patch("/api/asset-platforms/{platform_id}")
+def update_asset_platform(platform_id: str, payload: AssetPlatformUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    try:
+        return asset_platform_to_dict(AssetPlatformRepository(session).update(platform_id, payload))
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.delete("/api/asset-platforms/{platform_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset_platform(platform_id: str, session: Session = Depends(get_session)) -> Response:
+    _require_capability("asset_write", session)
+    try:
+        AssetPlatformRepository(session).delete(platform_id)
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/asset-nodes")
+def list_asset_nodes(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    return {"items": AssetNodeRepository(session).list()}
+
+
+@app.post("/api/asset-nodes", status_code=status.HTTP_201_CREATED)
+def create_asset_node(payload: AssetNodeCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    try:
+        node = AssetNodeRepository(session).create(payload)
+        return {"node_id": node.node_id, "name": node.name, "parent_id": node.parent_id, "path": node.path, "asset_count": 0}
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.patch("/api/asset-nodes/{node_id}")
+def update_asset_node(node_id: str, payload: AssetNodeUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    try:
+        node = AssetNodeRepository(session).update(node_id, payload)
+        return {"node_id": node.node_id, "name": node.name, "parent_id": node.parent_id, "path": node.path, "asset_count": 0}
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.delete("/api/asset-nodes/{node_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset_node(node_id: str, session: Session = Depends(get_session)) -> Response:
+    _require_capability("asset_write", session)
+    try:
+        AssetNodeRepository(session).delete(node_id)
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/api/assets", status_code=status.HTTP_201_CREATED)
@@ -296,17 +376,43 @@ def create_asset(payload: AssetCreate, session: Session = Depends(get_session)) 
     repository = AssetRepository(session)
     if state.license_claims and repository.count() >= state.license_claims.max_assets:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="asset limit exceeded")
-    asset = repository.create(payload)
+    try:
+        asset = repository.create(payload)
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     state.record_audit("asset_created", {"asset_id": asset.asset_id})
-    return asset_to_dict(asset)
+    return repository.to_dict(asset)
 
 
 @app.get("/api/assets/{asset_id}")
 def get_asset(asset_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
-    asset = AssetRepository(session).get(asset_id)
+    repository = AssetRepository(session)
+    asset = repository.get(asset_id)
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
-    return asset_to_dict(asset)
+    return repository.to_dict(asset)
+
+
+@app.patch("/api/assets/{asset_id}")
+def update_asset(asset_id: str, payload: AssetUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    repository = AssetRepository(session)
+    try:
+        asset = repository.update(asset_id, payload)
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    assert asset is not None
+    return repository.to_dict(asset)
+
+
+@app.delete("/api/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset(asset_id: str, session: Session = Depends(get_session)) -> Response:
+    _require_capability("asset_write", session)
+    try:
+        AssetRepository(session).delete(asset_id)
+    except AssetCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/api/assets/{asset_id}/test-ssh")

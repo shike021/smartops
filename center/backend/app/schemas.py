@@ -32,15 +32,91 @@ class LicenseStatusResponse(BaseModel):
     allowed_modes: list[str] = Field(default_factory=list)
 
 
+AssetCategory = Literal["host", "network", "database", "middleware", "container", "cloud", "web"]
+CapabilityLevel = Literal["inventory", "inspection", "execution"]
+
+
+class AssetPlatformCreate(BaseModel):
+    platform_id: str
+    name: str
+    category: AssetCategory
+    protocols: list[str] = Field(default_factory=list)
+    default_port: int | None = Field(default=None, ge=1, le=65535)
+    field_schema: dict[str, Any] = Field(default_factory=dict)
+    capability_level: CapabilityLevel = "inventory"
+    enabled: bool = True
+
+
+class AssetPlatformUpdate(BaseModel):
+    name: str | None = None
+    category: AssetCategory | None = None
+    protocols: list[str] | None = None
+    default_port: int | None = Field(default=None, ge=1, le=65535)
+    field_schema: dict[str, Any] | None = None
+    capability_level: CapabilityLevel | None = None
+    enabled: bool | None = None
+
+
+class AssetNodeCreate(BaseModel):
+    node_id: str | None = None
+    name: str
+    parent_id: str | None = "node_default"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value.strip() or "/" in value:
+            raise PydanticCustomError("asset_node_name", "节点名称不能为空且不能包含 /")
+        return value.strip()
+
+
+class AssetNodeUpdate(BaseModel):
+    name: str | None = None
+    parent_id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or "/" in value):
+            raise PydanticCustomError("asset_node_name", "节点名称不能为空且不能包含 /")
+        return value.strip() if value is not None else None
+
+
 class AssetCreate(BaseModel):
     hostname: str
     ip: str
     ssh_port: int = Field(default=22, ge=1, le=65535)
-    asset_type: Literal["host_linux", "nginx", "caddy"]
+    asset_type: str | None = None
+    platform_id: str | None = None
+    node_id: str | None = None
     os_type: str = "linux"
     vendor: str | None = None
     credential_id: str | None = None
     tags: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_platform_reference(self) -> AssetCreate:
+        if not self.asset_type and not self.platform_id:
+            raise PydanticCustomError("asset_platform", "必须提供资产类型或资产平台")
+        return self
+
+
+class AssetUpdate(BaseModel):
+    hostname: str | None = None
+    ip: str | None = None
+    ssh_port: int | None = Field(default=None, ge=1, le=65535)
+    asset_type: str | None = None
+    platform_id: str | None = None
+    node_id: str | None = None
+    os_type: str | None = None
+    credential_id: str | None = None
+    tags: list[str] | None = None
+
+    @model_validator(mode="after")
+    def require_matching_platform_references(self) -> AssetUpdate:
+        if self.asset_type and self.platform_id and self.asset_type != self.platform_id:
+            raise PydanticCustomError("asset_platform", "资产类型与资产平台必须一致")
+        return self
 
 
 class CredentialCreate(BaseModel):

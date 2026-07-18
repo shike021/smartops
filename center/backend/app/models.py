@@ -42,6 +42,33 @@ class Role(Base):
     permissions: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class AssetPlatform(Base):
+    __tablename__ = "asset_platforms"
+
+    platform_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    protocols: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    default_port: Mapped[int | None] = mapped_column(Integer)
+    field_schema: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    capability_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    builtin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class AssetNode(Base):
+    __tablename__ = "asset_nodes"
+
+    node_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    parent_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("asset_nodes.node_id"))
+    path: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class Asset(Base):
     __tablename__ = "assets"
 
@@ -52,6 +79,8 @@ class Asset(Base):
     asset_type: Mapped[str] = mapped_column(String(64), nullable=False)
     os_type: Mapped[str] = mapped_column(String(64), default="linux")
     credential_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("credentials.credential_id"))
+    platform_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("asset_platforms.platform_id"))
+    node_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("asset_nodes.node_id"))
     tags: Mapped[list] = mapped_column(JSON, default=list)
     health_status: Mapped[str] = mapped_column(String(32), default="unknown")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
