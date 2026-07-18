@@ -4,8 +4,9 @@ import os
 from time import monotonic
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import ApprovalTokenError
@@ -44,6 +45,8 @@ from center.backend.app.schemas import (
     AIAnalyzeRequest,
     ApprovalRequestCreate,
     AssetCreate,
+    AssetImportCommitResponse,
+    AssetImportResponse,
     AssetNodeCreate,
     AssetNodeUpdate,
     AssetPlatformCreate,
@@ -62,6 +65,7 @@ from center.backend.app.schemas import (
     PublicApprovalDecision,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
+from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository, import_to_dict, template_bytes
 from center.backend.app.services.asset_catalog import (
     AssetCatalogError,
     AssetNodeRepository,
@@ -310,6 +314,59 @@ def test_ai_config(session: Session = Depends(get_session)) -> dict[str, Any]:
 def list_assets(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     repository = AssetRepository(session)
     return {"items": [repository.to_dict(asset) for asset in repository.list()]}
+
+
+@app.get("/api/assets/import-template")
+def download_asset_import_template(format: str = Query("csv")) -> Response:
+    if format not in {"csv", "xlsx"}:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="模板格式仅支持 csv 或 xlsx")
+    content, media_type, filename = template_bytes(format)
+    disposition = f"attachment; filename=asset-import-template.{format}; filename*=UTF-8''{quote(filename)}"
+    return Response(content=content, media_type=media_type, headers={"Content-Disposition": disposition})
+
+
+@app.post("/api/assets/imports/preview", status_code=status.HTTP_201_CREATED, response_model=AssetImportResponse)
+async def preview_asset_import(
+    request: Request,
+    file: UploadFile = File(...),
+    mode: str = Form("create"),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_capability("asset_write", session)
+    if mode not in {"create", "update"}:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="导入模式仅支持 create 或 update")
+    try:
+        record = AssetImportRepository(session).preview(
+            file.filename,
+            await file.read(5 * 1024 * 1024 + 1),
+            mode,
+            getattr(getattr(request.state, "current_user", None), "username", None),
+            state.license_claims.max_assets if state.license_claims else None,
+        )
+    except AssetImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    finally:
+        await file.close()
+    return import_to_dict(record)
+
+
+@app.get("/api/assets/imports/{import_id}", response_model=AssetImportResponse)
+def get_asset_import(import_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+    try:
+        return import_to_dict(AssetImportRepository(session).get(import_id))
+    except AssetImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.post("/api/assets/imports/{import_id}/commit", response_model=AssetImportCommitResponse)
+def commit_asset_import(import_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+    _require_capability("asset_write", session)
+    try:
+        record = AssetImportRepository(session).commit(import_id, state.license_claims.max_assets if state.license_claims else None)
+    except AssetImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    payload = import_to_dict(record)
+    return {**payload, "created": record.summary["create"], "updated": record.summary["update"]}
 
 
 @app.get("/api/asset-platforms")

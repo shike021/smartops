@@ -124,6 +124,22 @@ class AssetCredentialBinding(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class AssetImport(Base):
+    __tablename__ = "asset_imports"
+
+    import_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    rows: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    creator_username: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    committed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    committed_asset_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+
+
 class CollectionJob(Base):
     __tablename__ = "collection_jobs"
 

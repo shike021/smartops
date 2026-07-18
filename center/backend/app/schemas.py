@@ -119,6 +119,51 @@ class AssetUpdate(BaseModel):
         return self
 
 
+class AssetImportNormalizedAsset(BaseModel):
+    asset_id: str
+    hostname: str
+    ip: str
+    ssh_port: int | None
+    platform_id: str
+    node_path: str
+    os_type: str
+    tags: list[str] = Field(default_factory=list)
+    credential_id: str
+
+
+class AssetImportRowResponse(BaseModel):
+    row_number: int
+    action: Literal["create", "update"]
+    status: Literal["valid", "invalid"]
+    errors: list[str] = Field(default_factory=list)
+    asset: AssetImportNormalizedAsset
+
+
+class AssetImportSummaryResponse(BaseModel):
+    total: int
+    valid: int
+    invalid: int
+    create: int
+    update: int
+
+
+class AssetImportResponse(BaseModel):
+    import_id: str
+    mode: Literal["create", "update"]
+    status: Literal["previewed", "expired", "committing", "committed"]
+    rows: list[AssetImportRowResponse]
+    summary: AssetImportSummaryResponse
+    created_at: str
+    expires_at: str
+    committed_at: str | None
+    asset_ids: list[str]
+
+
+class AssetImportCommitResponse(AssetImportResponse):
+    created: int
+    updated: int
+
+
 CredentialType = Literal["password", "private_key", "token", "api_key", "database", "cloud_access_key"]
 
 

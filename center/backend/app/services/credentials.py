@@ -21,6 +21,12 @@ class CredentialServiceError(Exception):
         self.status_code = status_code
 
 
+def credential_supports_protocol(credential: Credential, protocol: str) -> bool:
+    if protocol == "ssh":
+        return credential.auth_type in {"password", "private_key"}
+    return True
+
+
 class CredentialRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -115,6 +121,16 @@ class AssetCredentialBindingRepository:
         return list(self.session.scalars(select(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id).order_by(AssetCredentialBinding.created_at, AssetCredentialBinding.binding_id)))
 
     def create(self, asset_id: str, payload: AssetCredentialBindingCreate) -> AssetCredentialBinding:
+        binding = self.create_in_transaction(asset_id, payload)
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise CredentialServiceError("该资产协议已经存在默认凭据") from exc
+        self.session.refresh(binding)
+        return binding
+
+    def create_in_transaction(self, asset_id: str, payload: AssetCredentialBindingCreate) -> AssetCredentialBinding:
         asset = self._asset_or_error(asset_id)
         credential = self.credentials.get(payload.credential_id)
         if credential is None:
@@ -140,12 +156,36 @@ class AssetCredentialBindingRepository:
             "asset_credential_bound",
             {"asset_id": asset_id, "binding_id": binding.binding_id, "credential_id": credential.credential_id, "protocol": binding.protocol, "is_default": binding.is_default},
         )
-        try:
-            self.session.commit()
-        except IntegrityError as exc:
-            self.session.rollback()
-            raise CredentialServiceError("该资产协议已经存在默认凭据") from exc
-        self.session.refresh(binding)
+        return binding
+
+    def ensure_default_ssh_binding_in_transaction(self, asset_id: str, credential_id: str) -> AssetCredentialBinding:
+        asset = self._asset_or_error(asset_id)
+        credential = self.credentials.get(credential_id)
+        if credential is None:
+            raise CredentialServiceError("凭据不存在", 404)
+        if not credential.is_active:
+            raise CredentialServiceError("已停用的凭据不能绑定资产")
+        self._validate_protocol(asset, credential, "ssh")
+        binding = self.session.scalar(
+            select(AssetCredentialBinding).where(
+                AssetCredentialBinding.asset_id == asset_id,
+                AssetCredentialBinding.credential_id == credential_id,
+                AssetCredentialBinding.protocol == "ssh",
+                AssetCredentialBinding.purpose == "default",
+            )
+        )
+        current_default = self._default_binding(asset_id, "ssh")
+        if current_default is not None and current_default.binding_id != (binding.binding_id if binding else None):
+            current_default.is_default = False
+            self.session.flush()
+        if binding is None:
+            binding = self.create_in_transaction(
+                asset_id,
+                AssetCredentialBindingCreate(credential_id=credential_id, protocol="ssh", purpose="default", is_default=True),
+            )
+        else:
+            binding.is_default = True
+        asset.credential_id = credential_id
         return binding
 
     def delete(self, asset_id: str, binding_id: str) -> None:
@@ -199,7 +239,7 @@ class AssetCredentialBindingRepository:
         )
 
     def _validate_protocol(self, asset: Asset, credential: Credential, protocol: str) -> None:
-        if protocol == "ssh" and credential.auth_type not in {"password", "private_key"}:
+        if not credential_supports_protocol(credential, protocol):
             raise CredentialServiceError("SSH 仅支持 password 或 private_key 凭据", 422)
         platform = self.session.get(AssetPlatform, asset.platform_id) if asset.platform_id else None
         if platform is not None and platform.protocols and protocol not in {item.lower() for item in platform.protocols}:
