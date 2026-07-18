@@ -21,8 +21,9 @@ import {
   Typography,
 } from 'antd';
 import type { DataNode } from 'antd/es/tree';
-import { ClipboardCopy, FolderTree, ListTree, Pencil, Plus, Settings2, Trash2 } from 'lucide-react';
+import { ClipboardCopy, FolderTree, ListTree, Pencil, Plus, Settings2, Trash2, Upload } from 'lucide-react';
 import { AssetCredentialBindings } from './AssetCredentialBindings';
+import { AssetImportWizard } from './AssetImportWizard';
 
 export type AssetRow = {
   asset_id: string;
@@ -192,6 +193,7 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
   const [nodeDrawer, setNodeDrawer] = useState(false);
   const [platformEditor, setPlatformEditor] = useState<AssetPlatform | 'new' | null>(null);
   const [nodeEditor, setNodeEditor] = useState<AssetNode | 'new' | null>(null);
+  const [assetImportOpen, setAssetImportOpen] = useState(false);
   const [assetForm] = Form.useForm<AssetFormValues>();
   const [platformForm] = Form.useForm<PlatformFormValues>();
   const [nodeForm] = Form.useForm<NodeFormValues>();
@@ -278,6 +280,7 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
       <div className="asset-toolbar">
         <Space wrap>
           {!readonly ? <Button type="primary" icon={<Plus size={16} />} onClick={() => openAssetEditor('new')}>新增资产</Button> : null}
+          {!readonly ? <Button icon={<Upload size={16} />} onClick={() => setAssetImportOpen(true)}>批量导入</Button> : null}
           {!readonly ? <Button icon={<Settings2 size={16} />} onClick={() => setPlatformDrawer(true)}>平台管理</Button> : null}
           {!readonly ? <Button icon={<FolderTree size={16} />} onClick={() => setNodeDrawer(true)}>节点管理</Button> : null}
         </Space>
@@ -343,6 +346,10 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
           />
         </div>
       </div>
+
+      <Drawer title="批量导入资产" width="min(960px, 100vw)" open={assetImportOpen} onClose={() => setAssetImportOpen(false)} destroyOnClose>
+        <AssetImportWizard open={assetImportOpen} working={working} request={request} runAction={runAction} onClose={() => setAssetImportOpen(false)} />
+      </Drawer>
 
       <Modal
         title={assetEditor === 'new' ? '新增资产' : `编辑资产：${assetEditor?.hostname ?? ''}`}

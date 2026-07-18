@@ -694,6 +694,109 @@ body {
   width: 100%;
 }
 
+.asset-import-wizard {
+  min-width: 0;
+}
+
+.asset-import-wizard .ant-steps {
+  margin-bottom: 18px;
+}
+
+.asset-import-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--ops-divider);
+}
+
+.asset-import-section:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.asset-import-section .ant-typography-paragraph {
+  margin: 4px 0 0;
+}
+
+.asset-import-dropzone.ant-upload-wrapper .ant-upload-drag {
+  padding: 18px 12px;
+  border-color: var(--ops-border);
+  border-radius: 6px;
+  background: var(--ops-surface);
+}
+
+.asset-import-dropzone.ant-upload-wrapper .ant-upload-drag:hover {
+  border-color: var(--ops-primary);
+}
+
+.asset-import-dropzone .ant-upload-drag-icon {
+  color: var(--ops-primary);
+  line-height: 1;
+}
+
+.asset-import-dropzone .ant-upload-text {
+  margin-bottom: 4px;
+  color: var(--ops-ink);
+}
+
+.asset-import-dropzone .ant-upload-hint {
+  margin: 0;
+  color: var(--ops-muted);
+  font-size: 12px;
+}
+
+.asset-import-file,
+.asset-import-preview-heading,
+.asset-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.asset-import-file {
+  padding: 8px 10px;
+  border: 1px solid var(--ops-divider);
+  background: #f8fafb;
+}
+
+.asset-import-file .ant-typography:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.asset-import-preview-heading {
+  justify-content: space-between;
+}
+
+.asset-import-summary .ant-descriptions-item-label,
+.asset-import-summary .ant-descriptions-item-content {
+  white-space: nowrap;
+}
+
+.asset-import-table {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--ops-border);
+  border-radius: 6px;
+}
+
+.asset-import-table .ant-table-wrapper {
+  overflow-x: auto;
+}
+
+.asset-import-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.asset-import-result {
+  display: grid;
+  gap: 14px;
+  padding-top: 6px;
+}
+
 .credential-management,
 .asset-credential-bindings {
   min-width: 0;
@@ -1027,6 +1130,15 @@ body {
 
   .asset-filter-tree {
     max-height: 220px;
+  }
+
+  .asset-import-preview-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .asset-import-actions {
+    justify-content: flex-start;
   }
 
   .credential-toolbar,
