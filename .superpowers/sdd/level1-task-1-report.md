@@ -48,3 +48,24 @@ DONE
 - RED: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_recognized_legacy_center_schema_is_normalized_without_data_loss tests/test_database_foundation.py::test_initialize_database_rejects_non_sqlite_engines_before_emitting_ddl -q` exited 1 before the immutable contracts, normalization revision, and SQLite guards were implemented.
 - PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_current_baseline_stamps_when_future_orm_metadata_is_present tests/test_alembic_migrations.py::test_recognized_legacy_center_schema_is_normalized_without_data_loss tests/test_database_foundation.py::test_initialize_database_rejects_non_sqlite_engines_before_emitting_ddl -q` exited 0 (`4 passed`).
 - PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py tests/test_database_foundation.py tests/test_repository_artifacts.py -q` exited 0 (`77 passed`).
+
+## Commit History
+
+- `1e6a91a` - initial formal center/cloud migrations and upgrade tooling.
+- `827d632` - immutable revision IDs, legacy-floor normalization, and non-SQLite initialization guards.
+- `2d3a9bf` - complete immutable schema signatures, assets credential foreign key normalization, and container migration artifacts.
+
+## Second Review Remediation
+
+- Both backend images now copy `scripts/migration_contracts.py` beside `scripts/migrate_database.py`, with repository artifact coverage for both imports.
+- Legacy center normalization now creates `assets.credential_id -> credentials.credential_id` with SQLite batch mode and explicit PostgreSQL operations; the SQLite migration test reflects and verifies the resulting foreign key.
+- Fixed center/cloud baseline contracts now cover every baseline table and validate column types, nullability, primary keys, foreign keys, unique constraints, and index definitions independently of live ORM metadata.
+- Contract mutation tests fail closed for representative type, nullability, primary-key, foreign-key, unique-constraint, and index incompatibilities while the fixed legacy-floor schema still upgrades without data loss.
+
+### Second Review Test Evidence
+
+- RED: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_recognized_legacy_center_schema_is_normalized_without_data_loss tests/test_alembic_migrations.py::test_legacy_normalization_declares_sqlite_batch_and_postgresql_foreign_key_paths tests/test_alembic_migrations.py::test_immutable_contracts_cover_every_baseline_table_and_signature tests/test_alembic_migrations.py::test_unversioned_baseline_with_incompatible_structural_signature_fails_closed tests/test_repository_artifacts.py::test_backend_images_copy_all_database_migration_modules -q` exited 1 (`9 failed, 2 passed`) before the second-review implementation.
+- PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py::test_recognized_legacy_center_schema_is_normalized_without_data_loss tests/test_alembic_migrations.py::test_legacy_normalization_declares_sqlite_batch_and_postgresql_foreign_key_paths tests/test_alembic_migrations.py::test_immutable_contracts_cover_every_baseline_table_and_signature tests/test_alembic_migrations.py::test_unversioned_baseline_with_incompatible_structural_signature_fails_closed tests/test_repository_artifacts.py::test_backend_images_copy_all_database_migration_modules -q` exited 0 (`11 passed`).
+- RED: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py tests/test_database_foundation.py tests/test_repository_artifacts.py -q` exited 1 (`2 failed, 85 passed`) when a concurrent future Alembic revision advanced center head beyond the fixed baseline and exposed hardcoded final-head assertions.
+- PASS: `/tmp/smartops-test-venv/bin/pytest tests/test_alembic_migrations.py tests/test_database_foundation.py tests/test_repository_artifacts.py -q` exited 0 (`87 passed`).
+- PASS: `git diff --check` exited 0 before the Task 1 code commit.
