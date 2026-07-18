@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Descriptions, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
-import { Play, Plus, Trash2 } from 'lucide-react';
+import { Play, Plus, Star, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AssetRow, CredentialRow } from './AssetManagement';
 
@@ -35,7 +35,7 @@ type Props = {
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
 };
 
-function jsonRequest(method: 'POST' | 'DELETE', body?: unknown): RequestInit {
+function jsonRequest(method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): RequestInit {
   return body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
@@ -102,6 +102,14 @@ export function AssetCredentialBindings({ asset, credentials, role, working, req
     if (result !== null) setTestResult(result as ConnectionTestResult);
   }
 
+  async function makeDefault(binding: BindingRow) {
+    const result = await runAction('默认凭据已更新', () => request(
+      `/api/assets/${asset.asset_id}/credential-bindings/${binding.binding_id}`,
+      jsonRequest('PATCH', { is_default: true }),
+    ));
+    if (result !== null) await loadBindings();
+  }
+
   const legacyCredential = asset.credential_id ? credentials.find((item) => item.credential_id === asset.credential_id) : null;
   return <div className="asset-credential-bindings">
     {loadError ? <Alert type="warning" showIcon message={loadError} className="binding-alert" /> : null}
@@ -129,8 +137,9 @@ export function AssetCredentialBindings({ asset, credentials, role, working, req
           return <Tag color={credential?.is_active ? 'green' : 'default'}>{credential ? credential.is_active ? '启用' : '已停用' : '凭据缺失'}</Tag>;
         } },
         { title: '更新时间', dataIndex: 'updated_at', width: 168, render: formatTime },
-        { title: '操作', fixed: 'right', width: readonly ? 56 : 126, render: (_, row: BindingRow) => <Space size={2}>
+        { title: '操作', fixed: 'right', width: readonly ? 56 : 164, render: (_, row: BindingRow) => <Space size={2}>
           {!readonly ? <TooltipButton title="测试连接" icon={<Play size={15} />} onClick={() => void testConnection(row)} loading={working} /> : null}
+          {!readonly && !row.is_default ? <TooltipButton title="设为默认" icon={<Star size={15} />} onClick={() => void makeDefault(row)} loading={working} /> : null}
           {!readonly ? <Popconfirm title="解除此凭据绑定？" description="解除默认 SSH 凭据时，服务端会选择可用替代项或清空旧兼容字段。" okText="解除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void (async () => { const result = await runAction('凭据绑定已解除', () => request(`/api/assets/${asset.asset_id}/credential-bindings/${row.binding_id}`, jsonRequest('DELETE'))); if (result !== null) await loadBindings(); })()}><TooltipButton title="解除绑定" icon={<Trash2 size={15} />} danger /></Popconfirm> : null}
         </Space> },
       ]}

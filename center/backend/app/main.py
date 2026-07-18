@@ -53,6 +53,7 @@ from center.backend.app.schemas import (
     AssetPlatformUpdate,
     AssetUpdate,
     AssetCredentialBindingCreate,
+    AssetCredentialBindingUpdate,
     CollectionJobCreate,
     CredentialCreate,
     CredentialUpdate,
@@ -578,6 +579,19 @@ def delete_asset_credential_binding(asset_id: str, binding_id: str, session: Ses
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@app.patch("/api/assets/{asset_id}/credential-bindings/{binding_id}")
+def update_asset_credential_binding(
+    asset_id: str,
+    binding_id: str,
+    payload: AssetCredentialBindingUpdate,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    try:
+        return binding_to_dict(AssetCredentialBindingRepository(session).promote_default(asset_id, binding_id))
+    except CredentialServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 @app.post("/api/assets/{asset_id}/connection-tests")
 def connection_test(
     asset_id: str,
@@ -587,33 +601,35 @@ def connection_test(
 ) -> dict[str, object]:
     if AssetRepository(session).get(asset_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="资产不存在")
-    if payload.protocol != "ssh":
-        _record_connection_test_audit(session, asset_id, payload.binding_id, payload.protocol, "unsupported", None, "unsupported_protocol")
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="该协议尚不支持认证连接测试")
     started_at = monotonic()
+    if payload.protocol != "ssh":
+        _record_connection_test_audit(session, asset_id, payload.binding_id, payload.protocol, "unsupported", None, "unsupported_protocol", int((monotonic() - started_at) * 1000))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="该协议尚不支持认证连接测试")
     config_or_error = resolve_ssh_connection_config(session, asset_id, payload.binding_id)
     if isinstance(config_or_error, CommandOutput):
-        _record_connection_test_audit(session, asset_id, payload.binding_id, "ssh", "failed", config_or_error.exit_code, "credential_unavailable")
+        duration_ms = int((monotonic() - started_at) * 1000)
+        _record_connection_test_audit(session, asset_id, payload.binding_id, "ssh", "failed", config_or_error.exit_code, "credential_unavailable", duration_ms)
         return {
             "asset_id": asset_id,
             "binding_id": payload.binding_id,
             "protocol": "ssh",
             "status": "failed",
             "exit_code": config_or_error.exit_code,
-            "duration_ms": int((monotonic() - started_at) * 1000),
+            "duration_ms": duration_ms,
             "stdout": "",
             "stderr": _safe_connection_output(config_or_error.stderr, []),
         }
     output = ssh_runner.run(config_or_error, "echo smartops-connection-ok", payload.timeout)
     test_status = "success" if output.exit_code == 0 else "failed"
-    _record_connection_test_audit(session, asset_id, payload.binding_id, "ssh", test_status, output.exit_code, None if test_status == "success" else "runner_failed")
+    duration_ms = int((monotonic() - started_at) * 1000)
+    _record_connection_test_audit(session, asset_id, payload.binding_id, "ssh", test_status, output.exit_code, None if test_status == "success" else "runner_failed", duration_ms)
     return {
         "asset_id": asset_id,
         "binding_id": payload.binding_id,
         "protocol": "ssh",
         "status": test_status,
         "exit_code": output.exit_code,
-        "duration_ms": int((monotonic() - started_at) * 1000),
+        "duration_ms": duration_ms,
         "stdout": _safe_connection_output(output.stdout, [config_or_error.secret, config_or_error.passphrase]),
         "stderr": _safe_connection_output(output.stderr, [config_or_error.secret, config_or_error.passphrase]),
     }
@@ -978,6 +994,7 @@ def _record_connection_test_audit(
     test_status: str,
     exit_code: int | None,
     error_category: str | None,
+    duration_ms: int,
 ) -> None:
     session.add(
         SystemAuditLog(
@@ -989,6 +1006,7 @@ def _record_connection_test_audit(
                 "status": test_status,
                 "exit_code": exit_code,
                 "error_category": error_category,
+                "duration_ms": duration_ms,
             },
         )
     )

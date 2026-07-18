@@ -138,6 +138,99 @@ def test_default_ssh_binding_syncs_legacy_credential_and_blocks_credential_delet
     assert client.delete(f"/api/credentials/{credential_id}").status_code == 204
 
 
+def test_credential_ids_are_not_reused_after_deletion(center_client) -> None:
+    client, _ = center_client
+    credential_ids = [
+        client.post(
+            "/api/credentials",
+            json={"name": f"credential-{index}", "username": "ops", "auth_type": "password", "secret": {"password": f"secret-{index}"}},
+        ).json()["credential_id"]
+        for index in range(3)
+    ]
+
+    assert client.delete(f"/api/credentials/{credential_ids[1]}").status_code == 204
+    replacement = client.post(
+        "/api/credentials",
+        json={"name": "replacement", "username": "ops", "auth_type": "password", "secret": {"password": "replacement-secret"}},
+    )
+
+    assert replacement.status_code == 201
+    assert replacement.json()["credential_id"] not in credential_ids
+
+
+def test_legacy_asset_reference_counts_as_binding_and_blocks_credential_delete(center_client) -> None:
+    client, _ = center_client
+    credential_id = client.post(
+        "/api/credentials",
+        json={"name": "legacy", "username": "ops", "auth_type": "password", "secret": {"password": "legacy-secret"}},
+    ).json()["credential_id"]
+    created = client.post(
+        "/api/assets",
+        json={"hostname": "legacy-asset", "ip": "10.0.0.31", "platform_id": "host_linux", "credential_id": credential_id},
+    )
+
+    assert created.status_code == 201
+    assert client.get(f"/api/credentials/{credential_id}").json()["binding_count"] == 1
+    assert client.delete(f"/api/credentials/{credential_id}").status_code == 409
+
+
+def test_existing_binding_can_be_promoted_to_default(center_client) -> None:
+    client, session_factory = center_client
+    first_id = client.post(
+        "/api/credentials",
+        json={"name": "first", "username": "first", "auth_type": "password", "secret": {"password": "first-secret"}},
+    ).json()["credential_id"]
+    second_id = client.post(
+        "/api/credentials",
+        json={"name": "second", "username": "second", "auth_type": "password", "secret": {"password": "second-secret"}},
+    ).json()["credential_id"]
+    asset_id = client.post(
+        "/api/assets",
+        json={"hostname": "promotion", "ip": "10.0.0.32", "platform_id": "host_linux"},
+    ).json()["asset_id"]
+    first = client.post(
+        f"/api/assets/{asset_id}/credential-bindings",
+        json={"credential_id": first_id, "protocol": "ssh", "purpose": "default", "is_default": True},
+    ).json()
+    second = client.post(
+        f"/api/assets/{asset_id}/credential-bindings",
+        json={"credential_id": second_id, "protocol": "ssh", "purpose": "operations", "is_default": False},
+    ).json()
+
+    promoted = client.patch(
+        f"/api/assets/{asset_id}/credential-bindings/{second['binding_id']}",
+        json={"is_default": True},
+    )
+
+    assert promoted.status_code == 200
+    bindings = client.get(f"/api/assets/{asset_id}/credential-bindings").json()["items"]
+    assert next(item for item in bindings if item["binding_id"] == first["binding_id"])["is_default"] is False
+    assert next(item for item in bindings if item["binding_id"] == second["binding_id"])["is_default"] is True
+    with session_factory() as session:
+        assert session.get(Asset, asset_id).credential_id == second_id
+
+
+def test_asset_delete_is_rejected_when_any_credential_binding_exists(center_client) -> None:
+    client, _ = center_client
+    credential_id = client.post(
+        "/api/credentials",
+        json={"name": "non-default", "username": "ops", "auth_type": "password", "secret": {"password": "binding-secret"}},
+    ).json()["credential_id"]
+    asset_id = client.post(
+        "/api/assets",
+        json={"hostname": "bound-asset", "ip": "10.0.0.33", "platform_id": "host_linux"},
+    ).json()["asset_id"]
+    bound = client.post(
+        f"/api/assets/{asset_id}/credential-bindings",
+        json={"credential_id": credential_id, "protocol": "ssh", "purpose": "operations", "is_default": False},
+    )
+
+    assert bound.status_code == 201
+    deleted = client.delete(f"/api/assets/{asset_id}")
+    assert deleted.status_code == 409
+    assert deleted.json()["detail"] == "资产存在关联记录，无法删除"
+
+
 def test_connection_test_uses_default_ssh_binding_and_rejects_unsupported_protocol(center_client) -> None:
     client, session_factory = center_client
     runner = _RecordingRunner()
@@ -160,6 +253,11 @@ def test_connection_test_uses_default_ssh_binding_and_rejects_unsupported_protoc
     assert tested.json()["status"] == "success"
     assert tested.json()["stdout"] == "smartops-connection-ok\n"
     assert runner.calls == [{"host": "10.0.0.11", "port": 2222, "username": "bound-user", "auth_type": "password", "secret": "ssh-password", "command": "echo smartops-connection-ok", "timeout": 10}]
+    with session_factory() as session:
+        audit = session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "asset_connection_tested"))
+        assert audit is not None
+        assert isinstance(audit.payload["duration_ms"], int)
+        assert audit.payload["duration_ms"] >= 0
     unsupported = client.post("/api/assets/asset_connection/connection-tests", json={"binding_id": binding_id, "protocol": "winrm"})
     assert unsupported.status_code == 422
     assert "ssh-password" not in json.dumps(unsupported.json())

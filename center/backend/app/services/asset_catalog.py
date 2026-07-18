@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from center.backend.app.models import (
     ApprovalRequest,
     Asset,
+    AssetCredentialBinding,
     AssetNode,
     AssetPlatform,
     CollectionJob,
@@ -289,6 +290,10 @@ def asset_node_to_dict(node: AssetNode, asset_count: int) -> dict[str, object]:
 
 
 def asset_has_references(session: Session, asset_id: str) -> str | None:
+    if session.scalar(
+        select(func.count()).select_from(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id)
+    ):
+        return "credential_binding"
     if session.scalar(
         select(func.count()).select_from(Asset).where(Asset.asset_id == asset_id, Asset.credential_id.is_not(None))
     ):

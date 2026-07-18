@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -43,7 +43,7 @@ class CredentialRepository:
         )
         assert secret is not None
         credential = Credential(
-            credential_id=self._next_credential_id(),
+            credential_id=f"cred_{uuid4().hex}",
             name=payload.name,
             username=payload.username,
             auth_type=payload.auth_type,
@@ -87,10 +87,7 @@ class CredentialRepository:
         credential = self.get(credential_id)
         if credential is None:
             raise CredentialServiceError("凭据不存在", 404)
-        binding_count = int(
-            self.session.scalar(select(func.count()).select_from(AssetCredentialBinding).where(AssetCredentialBinding.credential_id == credential_id)) or 0
-        )
-        if binding_count:
+        if self.binding_count(credential_id):
             self._audit("credential_delete_rejected", {"credential_id": credential_id, "reason": "bound"})
             self.session.commit()
             raise CredentialServiceError("凭据已绑定资产，无法删除")
@@ -99,13 +96,13 @@ class CredentialRepository:
         self.session.commit()
 
     def binding_count(self, credential_id: str) -> int:
+        referenced_assets = union(
+            select(AssetCredentialBinding.asset_id).where(AssetCredentialBinding.credential_id == credential_id),
+            select(Asset.asset_id).where(Asset.credential_id == credential_id),
+        ).subquery()
         return int(
-            self.session.scalar(select(func.count()).select_from(AssetCredentialBinding).where(AssetCredentialBinding.credential_id == credential_id)) or 0
+            self.session.scalar(select(func.count()).select_from(referenced_assets)) or 0
         )
-
-    def _next_credential_id(self) -> str:
-        count = int(self.session.scalar(select(func.count()).select_from(Credential)) or 0)
-        return f"cred_{count + 1:06d}"
 
     def _audit(self, event_type: str, payload: dict[str, object]) -> None:
         self.session.add(SystemAuditLog(event_type=event_type, payload=payload))
@@ -218,6 +215,39 @@ class AssetCredentialBindingRepository:
             {"asset_id": asset_id, "binding_id": binding_id, "protocol": binding.protocol, "replacement_binding_id": replacement.binding_id if replacement else None},
         )
         self.session.commit()
+
+    def promote_default(self, asset_id: str, binding_id: str) -> AssetCredentialBinding:
+        asset = self._asset_or_error(asset_id)
+        binding = self.get(asset_id, binding_id)
+        if binding is None:
+            raise CredentialServiceError("凭据绑定不存在", 404)
+        credential = self.credentials.get(binding.credential_id)
+        if credential is None or not credential.is_active:
+            raise CredentialServiceError("凭据不存在或已停用")
+        self._validate_protocol(asset, credential, binding.protocol)
+        current_default = self._default_binding(asset_id, binding.protocol)
+        if current_default is not None and current_default.binding_id != binding.binding_id:
+            current_default.is_default = False
+            self.session.flush()
+        binding.is_default = True
+        if binding.protocol == "ssh":
+            asset.credential_id = binding.credential_id
+        self._audit(
+            "asset_credential_default_changed",
+            {
+                "asset_id": asset_id,
+                "binding_id": binding.binding_id,
+                "protocol": binding.protocol,
+                "previous_binding_id": current_default.binding_id if current_default and current_default.binding_id != binding.binding_id else None,
+            },
+        )
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise CredentialServiceError("该资产协议已经存在默认凭据") from exc
+        self.session.refresh(binding)
+        return binding
 
     def get(self, asset_id: str, binding_id: str) -> AssetCredentialBinding | None:
         binding = self.session.get(AssetCredentialBinding, binding_id)

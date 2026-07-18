@@ -211,6 +211,10 @@ class AssetCredentialBindingCreate(BaseModel):
         return value
 
 
+class AssetCredentialBindingUpdate(BaseModel):
+    is_default: Literal[True]
+
+
 class ConnectionTestRequest(BaseModel):
     binding_id: str | None = None
     protocol: str = "ssh"
