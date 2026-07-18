@@ -5,6 +5,7 @@ COPY pyproject.toml /app/pyproject.toml
 COPY aiops_common /app/aiops_common
 COPY center /app/center
 COPY scripts/migrate_database.py /app/scripts/migrate_database.py
+COPY scripts/migration_contracts.py /app/scripts/migration_contracts.py
 COPY scripts/migrate_secrets.py /app/scripts/migrate_secrets.py
 COPY playbooks /app/playbooks
 COPY rules /app/rules

@@ -35,8 +35,8 @@ def _stamp_revision_for(component: str, database_url: str) -> str:
     legacy_contract = LEGACY_FLOOR_CONTRACTS.get(component)
     if legacy_contract and not legacy_contract.mismatch_details(inspector):
         has_legacy_only_columns = any(
-            expected_columns - {column["name"] for column in inspector.get_columns(table_name)}
-            for table_name, expected_columns in current_contract.tables.items()
+            expected_table.column_names - {column["name"] for column in inspector.get_columns(table_name)}
+            for table_name, expected_table in current_contract.tables.items()
         )
         if has_legacy_only_columns:
             return legacy_contract.revision

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import Column, Integer, Table, create_engine, inspect, text
 
 from center.backend.app.models import Base as CenterBase
+from scripts.migration_contracts import CURRENT_BASELINE_CONTRACTS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +30,17 @@ def _upgrade_center_revision(database_url: str, revision: str) -> None:
     command.upgrade(config, revision)
 
 
+def _head_revision(component: str) -> str:
+    config = Config(str(ROOT / component / "backend" / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / component / "backend" / "alembic"))
+    return ScriptDirectory.from_config(config).get_current_head()
+
+
+def _replace_table(connection, table_name: str, create_sql: str) -> None:
+    connection.execute(text(f"DROP TABLE {table_name}"))
+    connection.execute(text(create_sql))
+
+
 def test_center_and_cloud_revision_chains_create_empty_sqlite_databases(tmp_path: Path) -> None:
     for component, expected_table in (("center", "assets"), ("cloud", "licenses")):
         database_url = f"sqlite+pysqlite:///{tmp_path / f'{component}.db'}"
@@ -40,7 +54,7 @@ def test_center_and_cloud_revision_chains_create_empty_sqlite_databases(tmp_path
 
 def test_unversioned_current_schema_is_stamped_without_losing_existing_data(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'legacy-center.db'}"
-    _upgrade("center", database_url)
+    _upgrade_center_revision(database_url, "54e9a15b0d3a")
     engine = create_engine(database_url)
     with engine.begin() as connection:
         connection.execute(text("DROP TABLE center_alembic_version"))
@@ -61,7 +75,7 @@ def test_unversioned_current_schema_is_stamped_without_losing_existing_data(tmp_
 
 def test_current_baseline_stamps_when_future_orm_metadata_is_present(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'future-metadata-center.db'}"
-    _upgrade("center", database_url)
+    _upgrade_center_revision(database_url, "54e9a15b0d3a")
     engine = create_engine(database_url)
     with engine.begin() as connection:
         connection.execute(text("DROP TABLE center_alembic_version"))
@@ -73,7 +87,7 @@ def test_current_baseline_stamps_when_future_orm_metadata_is_present(tmp_path: P
         CenterBase.metadata.remove(future_table)
 
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM center_alembic_version")) == "54e9a15b0d3a"
+        assert connection.scalar(text("SELECT version_num FROM center_alembic_version")) == _head_revision("center")
 
 
 def test_recognized_legacy_center_schema_is_normalized_without_data_loss(tmp_path: Path) -> None:
@@ -88,7 +102,7 @@ def test_recognized_legacy_center_schema_is_normalized_without_data_loss(tmp_pat
             text(
                 """
                 CREATE TABLE assets (
-                    asset_id VARCHAR(64) PRIMARY KEY,
+                    asset_id VARCHAR(64) NOT NULL PRIMARY KEY,
                     hostname VARCHAR(255) NOT NULL,
                     ip VARCHAR(64) NOT NULL,
                     asset_type VARCHAR(64) NOT NULL,
@@ -151,7 +165,7 @@ def test_recognized_legacy_center_schema_is_normalized_without_data_loss(tmp_pat
         assert connection.scalar(text("SELECT total_assets FROM collection_runs")) == 0
         assert connection.scalar(text("SELECT ssh_port FROM assets")) == 22
         assert connection.scalar(text("SELECT hostname FROM assets")) == "legacy-host"
-        assert connection.scalar(text("SELECT version_num FROM center_alembic_version")) == "54e9a15b0d3a"
+        assert connection.scalar(text("SELECT version_num FROM center_alembic_version")) == _head_revision("center")
 
     columns = {
         table_name: {column["name"] for column in inspect(engine).get_columns(table_name)}
@@ -177,6 +191,157 @@ def test_recognized_legacy_center_schema_is_normalized_without_data_loss(tmp_pat
         "heartbeat_at",
         "lease_token",
     }.issubset(set().union(*columns.values()))
+    assert any(
+        foreign_key["constrained_columns"] == ["credential_id"]
+        and foreign_key["referred_table"] == "credentials"
+        and foreign_key["referred_columns"] == ["credential_id"]
+        for foreign_key in inspect(engine).get_foreign_keys("assets")
+    )
+
+
+def test_legacy_normalization_emits_postgresql_assets_foreign_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    revision = import_module(
+        "center.backend.alembic.versions.54e9a15b0d3a_normalize_legacy_center_schema"
+    )
+    operations: list[tuple[str, tuple[object, ...]]] = []
+
+    class FakeInspector:
+        @staticmethod
+        def get_columns(_table_name: str) -> list[dict[str, str]]:
+            return [{"name": "asset_id"}]
+
+        @staticmethod
+        def get_foreign_keys(_table_name: str) -> list[dict[str, object]]:
+            return []
+
+    fake_op = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        add_column=lambda *args: operations.append(("add_column", args)),
+        create_foreign_key=lambda *args: operations.append(("create_foreign_key", args)),
+    )
+    monkeypatch.setattr(revision, "inspect", lambda _bind: FakeInspector())
+    monkeypatch.setattr(revision, "op", fake_op)
+
+    revision._normalize_assets_credential_foreign_key()
+
+    assert operations[0][0] == "add_column"
+    assert operations[0][1][0] == "assets"
+    assert operations[0][1][1].name == "credential_id"
+    assert operations[1] == (
+        "create_foreign_key",
+        (
+            "fk_assets_credential_id_credentials",
+            "assets",
+            "credentials",
+            ["credential_id"],
+            ["credential_id"],
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("component", "revision"),
+    (("center", "54e9a15b0d3a"), ("cloud", "ceb23b0084cb")),
+)
+def test_immutable_contracts_cover_every_baseline_table_and_signature(
+    tmp_path: Path,
+    component: str,
+    revision: str,
+) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / f'{component}-contract.db'}"
+    if component == "center":
+        _upgrade_center_revision(database_url, revision)
+    else:
+        config = Config(str(ROOT / "cloud/backend/alembic.ini"))
+        config.set_main_option("script_location", str(ROOT / "cloud/backend/alembic"))
+        config.set_main_option("sqlalchemy.url", database_url)
+        command.upgrade(config, revision)
+
+    inspector = inspect(create_engine(database_url))
+    contract = CURRENT_BASELINE_CONTRACTS[component]
+    actual_tables = set(inspector.get_table_names()) - {f"{component}_alembic_version"}
+
+    assert set(contract.tables) == actual_tables
+    assert contract.mismatch_details(inspector) == []
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_error"),
+    (
+        ("type", "column types"),
+        ("nullability", "nullability"),
+        ("primary_key", "primary keys"),
+        ("foreign_key", "foreign keys"),
+        ("unique", "unique constraints"),
+        ("index", "indexes"),
+    ),
+)
+def test_unversioned_baseline_with_incompatible_structural_signature_fails_closed(
+    tmp_path: Path,
+    mutation: str,
+    expected_error: str,
+) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / f'incompatible-{mutation}.db'}"
+    _upgrade_center_revision(database_url, "54e9a15b0d3a")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE center_alembic_version"))
+        connection.execute(text("PRAGMA foreign_keys=OFF"))
+        if mutation in {"type", "nullability", "primary_key"}:
+            health_score = {
+                "type": "VARCHAR(32) NOT NULL",
+                "nullability": "INTEGER",
+                "primary_key": "INTEGER NOT NULL",
+            }[mutation]
+            report_id = "VARCHAR(64) NOT NULL" if mutation == "primary_key" else "VARCHAR(64) NOT NULL PRIMARY KEY"
+            _replace_table(
+                connection,
+                "weekly_reports",
+                f"""
+                CREATE TABLE weekly_reports (
+                    report_id {report_id},
+                    week_start DATETIME NOT NULL,
+                    health_score {health_score},
+                    content_markdown TEXT NOT NULL
+                )
+                """,
+            )
+        elif mutation == "foreign_key":
+            _replace_table(
+                connection,
+                "ai_analysis_records",
+                """
+                CREATE TABLE ai_analysis_records (
+                    analysis_id VARCHAR(64) NOT NULL PRIMARY KEY,
+                    incident_id VARCHAR(64) NOT NULL,
+                    data_policy VARCHAR(64) NOT NULL,
+                    request_audit JSON NOT NULL,
+                    response_payload JSON NOT NULL,
+                    created_at DATETIME NOT NULL
+                )
+                """,
+            )
+        elif mutation == "unique":
+            _replace_table(
+                connection,
+                "roles",
+                """
+                CREATE TABLE roles (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    name VARCHAR(128) NOT NULL,
+                    permissions JSON NOT NULL
+                )
+                """,
+            )
+        else:
+            connection.execute(text("DROP INDEX uq_collection_runs_one_active_per_job"))
+            connection.execute(
+                text("CREATE INDEX uq_collection_runs_one_active_per_job ON collection_runs (status)")
+            )
+
+    migration_module = import_module("scripts.migrate_database")
+    with pytest.raises(migration_module.LegacySchemaError, match=expected_error):
+        migration_module.upgrade_database("center", database_url)
 
 
 def test_center_and_cloud_migrations_can_share_the_combined_postgres_database(tmp_path: Path) -> None:
@@ -192,7 +357,7 @@ def test_center_and_cloud_migrations_can_share_the_combined_postgres_database(tm
 
 def test_unversioned_schema_without_a_required_index_is_not_stamped(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'incomplete-center.db'}"
-    _upgrade("center", database_url)
+    _upgrade_center_revision(database_url, "54e9a15b0d3a")
     engine = create_engine(database_url)
     with engine.begin() as connection:
         connection.execute(text("DROP TABLE center_alembic_version"))

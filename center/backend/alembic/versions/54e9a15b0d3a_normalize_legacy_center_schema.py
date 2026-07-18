@@ -31,9 +31,47 @@ def _create_index_if_missing(name: str, table_name: str, columns: list[str], **k
         op.create_index(name, table_name, columns, **kwargs)
 
 
+def _normalize_assets_credential_foreign_key() -> None:
+    bind = op.get_bind()
+    asset_columns = {column["name"] for column in inspect(bind).get_columns("assets")}
+    has_column = "credential_id" in asset_columns
+    has_foreign_key = any(
+        foreign_key["constrained_columns"] == ["credential_id"]
+        and foreign_key["referred_table"] == "credentials"
+        and foreign_key["referred_columns"] == ["credential_id"]
+        for foreign_key in inspect(bind).get_foreign_keys("assets")
+    )
+    if has_column and has_foreign_key:
+        return
+
+    if bind.dialect.name == "sqlite":
+        with op.batch_alter_table("assets", recreate="always") as batch_op:
+            if not has_column:
+                batch_op.add_column(sa.Column("credential_id", sa.String(length=64), nullable=True))
+            if not has_foreign_key:
+                batch_op.create_foreign_key(
+                    "fk_assets_credential_id_credentials",
+                    "credentials",
+                    ["credential_id"],
+                    ["credential_id"],
+                )
+        return
+
+    if not has_column:
+        op.add_column("assets", sa.Column("credential_id", sa.String(length=64), nullable=True))
+    if not has_foreign_key:
+        op.create_foreign_key(
+            "fk_assets_credential_id_credentials",
+            "assets",
+            "credentials",
+            ["credential_id"],
+            ["credential_id"],
+        )
+
+
 def upgrade() -> None:
     _add_column_if_missing("users", sa.Column("role", sa.String(length=32), nullable=False, server_default="system_admin"))
-    _add_column_if_missing("assets", sa.Column("credential_id", sa.String(length=64), nullable=True))
+    _normalize_assets_credential_foreign_key()
     _add_column_if_missing("assets", sa.Column("ssh_port", sa.Integer(), nullable=False, server_default="22"))
     _add_column_if_missing("approval_requests", sa.Column("params", sa.JSON(), nullable=False, server_default=sa.text("'{}'")))
     _add_column_if_missing("action_runs", sa.Column("verification_result", sa.JSON(), nullable=False, server_default=sa.text("'{}'")))

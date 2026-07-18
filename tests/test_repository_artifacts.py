@@ -452,6 +452,13 @@ def test_backend_images_use_retry_tolerant_pip_install() -> None:
         assert "psycopg" in dockerfile
 
 
+def test_backend_images_copy_all_database_migration_modules() -> None:
+    for dockerfile_path in ("center/backend/Dockerfile", "cloud/backend/Dockerfile"):
+        dockerfile = (ROOT / dockerfile_path).read_text()
+        assert "COPY scripts/migrate_database.py /app/scripts/migrate_database.py" in dockerfile
+        assert "COPY scripts/migration_contracts.py /app/scripts/migration_contracts.py" in dockerfile
+
+
 def test_agentic_roadmap_documents_define_v1_and_post_v1_boundaries() -> None:
     commercial_spec = (ROOT / "docs/commercial_v1_spec.md").read_text()
     execution_plan = (ROOT / "aiops_execution_plan_v1.0.md").read_text()
