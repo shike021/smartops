@@ -27,3 +27,41 @@ class InstallationHeartbeat(BaseModel):
 
 class CloudAIAnalyzeRequest(BaseModel):
     context: dict
+
+
+class AIProviderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    endpoint: str = Field(min_length=1, max_length=1024)
+    api_key: str = Field(min_length=1, max_length=2048)
+    enabled: bool = True
+
+
+class AIProviderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    endpoint: str | None = Field(default=None, min_length=1, max_length=1024)
+    api_key: str | None = Field(default=None, max_length=2048)
+    enabled: bool | None = None
+
+
+class AIModelCreate(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=64)
+    upstream_model_id: str = Field(min_length=1, max_length=255)
+    display_name: str = Field(min_length=1, max_length=255)
+    capabilities: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class AIModelUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=255)
+    capabilities: list[str] | None = None
+    enabled: bool | None = None
+    is_global_default: bool | None = None
+
+
+class AIProviderTestRequest(BaseModel):
+    model_id: str | None = Field(default=None, max_length=64)
+
+
+class LicenseAIModelsUpdate(BaseModel):
+    model_ids: list[str] = Field(min_length=1)
+    default_model_id: str = Field(min_length=1, max_length=64)

@@ -20,7 +20,18 @@ from cloud.backend.app.auth.service import (
 )
 from cloud.backend.app.db.session import get_session
 from cloud.backend.app.models import CloudAuditLog, License
-from cloud.backend.app.schemas import CloudAIAnalyzeRequest, InstallationActivate, InstallationHeartbeat, LicenseCreate
+from cloud.backend.app.schemas import (
+    AIModelCreate,
+    AIModelUpdate,
+    AIProviderCreate,
+    AIProviderTestRequest,
+    AIProviderUpdate,
+    CloudAIAnalyzeRequest,
+    InstallationActivate,
+    InstallationHeartbeat,
+    LicenseAIModelsUpdate,
+    LicenseCreate,
+)
 from cloud.backend.app.services.ai_gateway import (
     CloudAIProvider,
     CloudAIProviderError,
@@ -31,6 +42,13 @@ from cloud.backend.app.services.ai_gateway import (
 )
 from cloud.backend.app.services.dashboard import build_cloud_dashboard
 from cloud.backend.app.services.licenses import InstallationRepository, LicenseRepository, installation_to_dict, license_to_dict
+from cloud.backend.app.services.model_catalog import (
+    ModelCatalog,
+    ModelCatalogError,
+    license_model_to_dict,
+    model_to_dict,
+    provider_to_dict,
+)
 from cloud.backend.app.state import CLOUD_SIGNING_SECRET
 
 
@@ -70,6 +88,120 @@ def create_license(payload: LicenseCreate, session: Session = Depends(get_sessio
 @app.get("/api/cloud/licenses")
 def list_licenses(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     return {"items": [license_to_dict(item) for item in LicenseRepository(session).list()]}
+
+
+def get_cloud_ai_transport() -> CloudAITransport:
+    return default_cloud_ai_transport
+
+
+@app.post("/api/cloud/ai/providers", status_code=status.HTTP_201_CREATED)
+def create_ai_provider(payload: AIProviderCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        return provider_to_dict(ModelCatalog(session).create_provider(payload))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/cloud/ai/providers")
+def list_ai_providers(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    return {"items": [provider_to_dict(item) for item in ModelCatalog(session).list_providers()]}
+
+
+@app.get("/api/cloud/ai/providers/{provider_id}")
+def get_ai_provider(provider_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        return provider_to_dict(ModelCatalog(session).get_provider(provider_id))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.patch("/api/cloud/ai/providers/{provider_id}")
+def update_ai_provider(provider_id: str, payload: AIProviderUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        return provider_to_dict(ModelCatalog(session).update_provider(provider_id, payload))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.delete("/api/cloud/ai/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_ai_provider(provider_id: str, session: Session = Depends(get_session)) -> Response:
+    try:
+        ModelCatalog(session).delete_provider(provider_id)
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/cloud/ai/models", status_code=status.HTTP_201_CREATED)
+def create_ai_model(payload: AIModelCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        return model_to_dict(ModelCatalog(session).create_model(payload))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/cloud/ai/models")
+def list_ai_models(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    return {"items": [model_to_dict(item) for item in ModelCatalog(session).list_models()]}
+
+
+@app.get("/api/cloud/ai/models/{model_id}")
+def get_ai_model(model_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        return model_to_dict(ModelCatalog(session).get_model(model_id))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.patch("/api/cloud/ai/models/{model_id}")
+def update_ai_model(model_id: str, payload: AIModelUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        return model_to_dict(ModelCatalog(session).update_model(model_id, payload))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.delete("/api/cloud/ai/models/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_ai_model(model_id: str, session: Session = Depends(get_session)) -> Response:
+    try:
+        ModelCatalog(session).delete_model(model_id)
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/cloud/ai/providers/{provider_id}/test")
+def test_ai_provider(
+    provider_id: str,
+    payload: AIProviderTestRequest,
+    session: Session = Depends(get_session),
+    transport: CloudAITransport = Depends(get_cloud_ai_transport),
+) -> dict[str, object]:
+    try:
+        provider, model = ModelCatalog(session).test_provider(provider_id, payload.model_id, transport)
+        return {"status": "healthy", "provider": provider_to_dict(provider), "model": model_to_dict(model)}
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/cloud/licenses/{license_id}/models")
+def list_license_ai_models(license_id: str, session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    try:
+        return {"items": [license_model_to_dict(association, model) for association, model in ModelCatalog(session).list_license_models(license_id)]}
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.put("/api/cloud/licenses/{license_id}/models")
+def replace_license_ai_models(
+    license_id: str, payload: LicenseAIModelsUpdate, session: Session = Depends(get_session)
+) -> dict[str, list[dict[str, object]]]:
+    try:
+        catalog = ModelCatalog(session)
+        catalog.replace_license_models(license_id, payload)
+        return {"items": [license_model_to_dict(association, model) for association, model in catalog.list_license_models(license_id)]}
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @app.post("/api/cloud/installations/activate")
@@ -127,10 +259,6 @@ def list_installations(session: Session = Depends(get_session)) -> dict[str, lis
     return {"items": [installation_to_dict(item) for item in InstallationRepository(session).list()]}
 
 
-def get_cloud_ai_transport() -> CloudAITransport:
-    return default_cloud_ai_transport
-
-
 def get_cloud_ai_provider(transport: CloudAITransport = Depends(get_cloud_ai_transport)) -> CloudAIProvider | None:
     endpoint = os.getenv("SMARTOPS_CLOUD_AI_ENDPOINT")
     api_key = os.getenv("SMARTOPS_CLOUD_AI_API_KEY")
@@ -151,7 +279,7 @@ def analyze_with_managed_ai(
     payload: CloudAIAnalyzeRequest,
     authorization: str | None = Header(default=None),
     session: Session = Depends(get_session),
-    ai_provider: CloudAIProvider | None = Depends(get_cloud_ai_provider),
+    transport: CloudAITransport = Depends(get_cloud_ai_transport),
 ) -> dict[str, object]:
     claims = _claims_from_authorization(authorization)
     installation = InstallationRepository(session).get(claims.installation_id)
@@ -165,6 +293,11 @@ def analyze_with_managed_ai(
     incident_id = str(context.get("incident_id") or "unknown")
     raw_log_snippets = context.get("raw_log_snippets")
     sent_raw_event_count = len(raw_log_snippets) if isinstance(raw_log_snippets, list) else 0
+    try:
+        routed = ModelCatalog(session).provider_for_license(license_record.license_id, transport)
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    ai_provider: CloudAIProvider | None = routed[0] if routed else get_cloud_ai_provider(transport)
     if ai_provider is None and os.getenv("SMARTOPS_ALLOW_BUILTIN_AI_FALLBACK", "0") != "1":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -178,7 +311,13 @@ def analyze_with_managed_ai(
         )
     except CloudAIProviderError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    provider_audit = ai_provider.audit_metadata() if ai_provider is not None else {"provider": "smartops_builtin", "model_alias": "内置兜底模型"}
+    provider_audit = (
+        routed[1]
+        if routed
+        else ai_provider.audit_metadata()
+        if ai_provider is not None
+        else {"provider": "smartops_builtin", "model_alias": "内置兜底模型"}
+    )
     session.add(
         CloudAuditLog(
             event_type="managed_ai_analysis_requested",

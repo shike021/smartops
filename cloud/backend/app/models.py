@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -59,6 +59,68 @@ class License(Base):
     issued_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     grace_period_days: Mapped[int] = mapped_column(Integer, default=7)
+
+
+class AIProvider(Base):
+    __tablename__ = "ai_providers"
+
+    provider_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(1024), nullable=False)
+    encrypted_api_key: Mapped[str] = mapped_column(String(4096), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_test_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    last_test_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    last_test_error_category: Mapped[str | None] = mapped_column(String(64))
+
+
+class AIModel(Base):
+    __tablename__ = "ai_models"
+    __table_args__ = (
+        UniqueConstraint("provider_id", "upstream_model_id", name="uq_ai_models_provider_upstream"),
+        Index(
+            "uq_ai_models_one_global_default",
+            "is_global_default",
+            unique=True,
+            sqlite_where=text("is_global_default = 1"),
+            postgresql_where=text("is_global_default"),
+        ),
+    )
+
+    model_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(ForeignKey("ai_providers.provider_id", ondelete="RESTRICT"), nullable=False)
+    upstream_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    capabilities: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_global_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_test_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    last_test_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    last_test_error_category: Mapped[str | None] = mapped_column(String(64))
+
+
+class LicenseAIModel(Base):
+    __tablename__ = "license_ai_models"
+    __table_args__ = (
+        Index(
+            "uq_license_ai_models_one_default",
+            "license_id",
+            unique=True,
+            sqlite_where=text("is_default = 1"),
+            postgresql_where=text("is_default"),
+        ),
+    )
+
+    license_id: Mapped[str] = mapped_column(ForeignKey("licenses.license_id", ondelete="RESTRICT"), primary_key=True)
+    model_id: Mapped[str] = mapped_column(ForeignKey("ai_models.model_id", ondelete="RESTRICT"), primary_key=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class Installation(Base):
