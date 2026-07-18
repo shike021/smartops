@@ -61,29 +61,10 @@ class License(Base):
     grace_period_days: Mapped[int] = mapped_column(Integer, default=7)
 
 
-class AIProvider(Base):
-    __tablename__ = "ai_providers"
-
-    provider_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    endpoint: Mapped[str] = mapped_column(String(1024), nullable=False)
-    encrypted_api_key: Mapped[str] = mapped_column(String(4096), nullable=False)
-    adapter_type: Mapped[str] = mapped_column(String(64), default="openai_compatible", nullable=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime)
-    last_test_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
-    last_test_latency_ms: Mapped[int | None] = mapped_column(Integer)
-    last_test_error_category: Mapped[str | None] = mapped_column(String(64))
-    consecutive_retryable_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    circuit_open_until: Mapped[datetime | None] = mapped_column(DateTime)
-
-
 class AIModel(Base):
     __tablename__ = "ai_models"
     __table_args__ = (
-        UniqueConstraint("provider_id", "upstream_model_id", name="uq_ai_models_provider_upstream"),
+        UniqueConstraint("endpoint", "upstream_model_id", name="uq_ai_models_endpoint_upstream"),
         Index(
             "uq_ai_models_one_global_default",
             "is_global_default",
@@ -94,7 +75,10 @@ class AIModel(Base):
     )
 
     model_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    provider_id: Mapped[str] = mapped_column(ForeignKey("ai_providers.provider_id", ondelete="RESTRICT"), nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(1024), nullable=False)
+    encrypted_api_key: Mapped[str] = mapped_column(String(4096), nullable=False)
+    adapter_type: Mapped[str] = mapped_column(String(64), default="openai_compatible", nullable=False)
     upstream_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     capabilities: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
@@ -106,6 +90,8 @@ class AIModel(Base):
     last_test_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
     last_test_latency_ms: Mapped[int | None] = mapped_column(Integer)
     last_test_error_category: Mapped[str | None] = mapped_column(String(64))
+    consecutive_retryable_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    circuit_open_until: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class LicenseAIModel(Base):

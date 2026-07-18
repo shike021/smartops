@@ -26,9 +26,6 @@ from cloud.backend.app.schemas import (
     AIModelRouteTargetsUpdate,
     AIModelRouteUpdate,
     AIModelUpdate,
-    AIProviderCreate,
-    AIProviderTestRequest,
-    AIProviderUpdate,
     CloudAIAnalyzeRequest,
     InstallationActivate,
     InstallationHeartbeat,
@@ -49,7 +46,6 @@ from cloud.backend.app.services.model_catalog import (
     license_model_to_dict,
     license_route_to_dict,
     model_to_dict,
-    provider_to_dict,
     route_to_dict,
     usage_to_dict,
 )
@@ -113,44 +109,6 @@ def get_startup_cloud_ai_transport() -> CloudAITransport:
     return factory()
 
 
-@app.post("/api/cloud/ai/providers", status_code=status.HTTP_201_CREATED)
-def create_ai_provider(payload: AIProviderCreate, session: Session = Depends(get_session)) -> dict[str, object]:
-    try:
-        return provider_to_dict(ModelCatalog(session).create_provider(payload))
-    except ModelCatalogError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-
-@app.get("/api/cloud/ai/providers")
-def list_ai_providers(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
-    return {"items": [provider_to_dict(item) for item in ModelCatalog(session).list_providers()]}
-
-
-@app.get("/api/cloud/ai/providers/{provider_id}")
-def get_ai_provider(provider_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
-    try:
-        return provider_to_dict(ModelCatalog(session).get_provider(provider_id))
-    except ModelCatalogError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-
-@app.patch("/api/cloud/ai/providers/{provider_id}")
-def update_ai_provider(provider_id: str, payload: AIProviderUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
-    try:
-        return provider_to_dict(ModelCatalog(session).update_provider(provider_id, payload))
-    except ModelCatalogError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-
-@app.delete("/api/cloud/ai/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_ai_provider(provider_id: str, session: Session = Depends(get_session)) -> Response:
-    try:
-        ModelCatalog(session).delete_provider(provider_id)
-    except ModelCatalogError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
 @app.post("/api/cloud/ai/models", status_code=status.HTTP_201_CREATED)
 def create_ai_model(payload: AIModelCreate, session: Session = Depends(get_session)) -> dict[str, object]:
     try:
@@ -189,16 +147,15 @@ def delete_ai_model(model_id: str, session: Session = Depends(get_session)) -> R
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@app.post("/api/cloud/ai/providers/{provider_id}/test")
-def test_ai_provider(
-    provider_id: str,
-    payload: AIProviderTestRequest,
+@app.post("/api/cloud/ai/models/{model_id}/test")
+def test_ai_model(
+    model_id: str,
     session: Session = Depends(get_session),
     transport: CloudAITransport = Depends(get_cloud_ai_transport),
 ) -> dict[str, object]:
     try:
-        provider, model = ModelCatalog(session).test_provider(provider_id, payload.model_id, transport)
-        return {"status": "healthy", "provider": provider_to_dict(provider), "model": model_to_dict(model)}
+        model = ModelCatalog(session).test_model(model_id, transport)
+        return {"status": "healthy", "model": model_to_dict(model)}
     except ModelCatalogError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

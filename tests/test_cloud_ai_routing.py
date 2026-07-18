@@ -33,17 +33,21 @@ def _client(monkeypatch, transport):
 
 
 def _create_healthy_model(client: TestClient, name: str, model_name: str) -> dict[str, object]:
-    provider = client.post(
-        "/api/cloud/ai/providers",
-        json={"name": name, "endpoint": f"https://{name}.example/v1", "api_key": f"sk-{name}"},
-    ).json()
-    model = client.post(
+    created = client.post(
         "/api/cloud/ai/models",
-        json={"provider_id": provider["provider_id"], "upstream_model_id": model_name, "display_name": model_name},
-    ).json()
-    checked = client.post(f"/api/cloud/ai/providers/{provider['provider_id']}/test", json={"model_id": model["model_id"]})
+        json={
+            "provider_name": name,
+            "endpoint": f"https://{name}.example/v1",
+            "api_key": f"sk-{name}",
+            "upstream_model_id": model_name,
+            "display_name": model_name,
+        },
+    )
+    assert created.status_code == 201, created.text
+    model = created.json()
+    checked = client.post(f"/api/cloud/ai/models/{model['model_id']}/test")
     assert checked.status_code == 200, checked.text
-    return {"provider": provider, "model": model}
+    return {"model": model}
 
 
 def _activate(client: TestClient, license_key: str) -> str:
@@ -202,3 +206,70 @@ def test_model_gateway_migration_creates_routing_and_usage_tables(tmp_path: Path
         index["name"] == "uq_license_ai_model_routes_one_default" and index["unique"]
         for index in inspector.get_indexes("license_ai_model_routes")
     )
+
+
+def test_openai_model_owns_connection_configuration_and_can_be_tested(monkeypatch) -> None:
+    def transport(_url, _headers, payload, _timeout):
+        assert payload["model"] == "ops-model"
+        return {"summary": "测试成功", "severity": "low", "confidence": 0.9}
+
+    client, _ = _client(monkeypatch, transport)
+    try:
+        created = client.post(
+            "/api/cloud/ai/models",
+            json={
+                "provider_name": "OpenAI 兼容服务",
+                "endpoint": "https://models.example/v1",
+                "api_key": "sk-model-owned-secret",
+                "upstream_model_id": "ops-model",
+                "display_name": "运维分析模型",
+            },
+        )
+
+        assert created.status_code == 201, created.text
+        model = created.json()
+        assert model["provider_name"] == "OpenAI 兼容服务"
+        assert model["endpoint"] == "https://models.example/v1"
+        assert model["api_key_configured"] is True
+        assert "sk-model-owned-secret" not in str(model)
+        checked = client.post(f"/api/cloud/ai/models/{model['model_id']}/test")
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["model"]["last_test_status"] == "healthy"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_model_owned_connection_migration_removes_provider_table(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'model-owned-connection.db'}"
+    config = Config(str(root / "cloud/backend/alembic.ini"))
+    config.set_main_option("script_location", str(root / "cloud/backend/alembic"))
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    command.upgrade(config, "head")
+
+    inspector = inspect(create_engine(database_url))
+    assert "ai_providers" not in inspector.get_table_names()
+    fields = {column["name"] for column in inspector.get_columns("ai_models")}
+    assert {"provider_name", "endpoint", "encrypted_api_key", "circuit_open_until"}.issubset(fields)
+    assert "provider_id" not in fields
+
+
+def test_model_owned_connection_migration_copies_existing_provider_configuration(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'model-owned-copy.db'}"
+    config = Config(str(root / "cloud/backend/alembic.ini"))
+    config.set_main_option("script_location", str(root / "cloud/backend/alembic"))
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "d3e7f9a1c204")
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("INSERT INTO ai_providers (provider_id, name, endpoint, encrypted_api_key, adapter_type, enabled, created_at, updated_at, last_test_status, consecutive_retryable_failures) VALUES ('provider_old', '旧模型服务', 'https://old.example/v1', 'encrypted-value', 'openai_compatible', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'healthy', 2)")
+        connection.exec_driver_sql("INSERT INTO ai_models (model_id, provider_id, upstream_model_id, display_name, capabilities, enabled, is_global_default, created_at, updated_at, last_test_status) VALUES ('model_old', 'provider_old', 'old-model', '旧运维模型', '[]', 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'healthy')")
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        row = connection.exec_driver_sql("SELECT provider_name, endpoint, encrypted_api_key, consecutive_retryable_failures FROM ai_models WHERE model_id = 'model_old'").one()
+    assert tuple(row) == ("旧模型服务", "https://old.example/v1", "encrypted-value", 2)

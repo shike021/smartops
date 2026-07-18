@@ -21,7 +21,6 @@ from cloud.backend.app.models import (
     AIModel,
     AIModelRoute,
     AIModelRouteTarget,
-    AIProvider,
     AIUsageRecord,
     CloudAuditLog,
     License,
@@ -34,8 +33,6 @@ from cloud.backend.app.schemas import (
     AIModelRouteCreate,
     AIModelRouteTargetsUpdate,
     AIModelRouteUpdate,
-    AIProviderCreate,
-    AIProviderUpdate,
     LicenseAIModelsUpdate,
     LicenseAIModelRoutesUpdate,
 )
@@ -68,7 +65,7 @@ class ModelCatalogError(Exception):
 class RoutedAnalysis:
     response: dict[str, Any]
     route_id: str | None
-    provider_id: str
+    provider_id: str | None
     model_id: str
     attempt_count: int
     latency_ms: int
@@ -131,76 +128,13 @@ class ModelCatalog:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def create_provider(self, payload: AIProviderCreate) -> AIProvider:
-        provider = AIProvider(
-            provider_id=f"provider_{uuid.uuid4().hex}",
-            name=payload.name.strip(),
+    def create_model(self, payload: AIModelCreate) -> AIModel:
+        model = AIModel(
+            model_id=f"model_{uuid.uuid4().hex}",
+            provider_name=payload.provider_name.strip(),
             endpoint=normalize_provider_endpoint(payload.endpoint),
             encrypted_api_key=encrypt_api_key(payload.api_key),
             adapter_type=payload.adapter_type,
-            enabled=payload.enabled,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-        )
-        self.session.add(provider)
-        try:
-            self.session.commit()
-        except IntegrityError as exc:
-            self.session.rollback()
-            raise ModelCatalogError("AI 供应商名称已存在", status_code=409) from exc
-        self.session.refresh(provider)
-        return provider
-
-    def list_providers(self) -> list[AIProvider]:
-        return list(self.session.scalars(select(AIProvider).order_by(AIProvider.created_at, AIProvider.provider_id)))
-
-    def get_provider(self, provider_id: str) -> AIProvider:
-        provider = self.session.get(AIProvider, provider_id)
-        if provider is None:
-            raise ModelCatalogError("AI 供应商不存在", status_code=404)
-        return provider
-
-    def update_provider(self, provider_id: str, payload: AIProviderUpdate) -> AIProvider:
-        provider = self.get_provider(provider_id)
-        fields = payload.model_fields_set
-        final_enabled = payload.enabled if "enabled" in fields else provider.enabled
-        if "api_key" in fields and not payload.api_key and final_enabled:
-            raise ModelCatalogError("启用中的供应商不能清除 API Key")
-        if final_enabled and not provider.encrypted_api_key and "api_key" not in fields:
-            raise ModelCatalogError("启用中的供应商必须配置 API Key")
-        if "enabled" in fields and not payload.enabled and self._provider_is_referenced(provider_id):
-            raise ModelCatalogError("供应商仍被默认模型或许可证授权引用，不能停用", status_code=409)
-        if "name" in fields and payload.name is not None:
-            provider.name = payload.name.strip()
-        if "endpoint" in fields and payload.endpoint is not None:
-            provider.endpoint = normalize_provider_endpoint(payload.endpoint)
-        if "adapter_type" in fields and payload.adapter_type is not None:
-            provider.adapter_type = payload.adapter_type
-        if "api_key" in fields:
-            provider.encrypted_api_key = encrypt_api_key(payload.api_key) if payload.api_key else ""
-        if "enabled" in fields and payload.enabled is not None:
-            provider.enabled = payload.enabled
-        provider.updated_at = datetime.utcnow()
-        self._audit("ai_provider_updated", {"provider_id": provider_id, "key_rotated": "api_key" in fields and bool(payload.api_key)})
-        self.session.commit()
-        self.session.refresh(provider)
-        return provider
-
-    def delete_provider(self, provider_id: str) -> None:
-        provider = self.get_provider(provider_id)
-        if self.session.scalar(select(AIModel.model_id).where(AIModel.provider_id == provider_id).limit(1)):
-            raise ModelCatalogError("供应商仍有关联模型，不能删除", status_code=409)
-        self.session.delete(provider)
-        self._audit("ai_provider_deleted", {"provider_id": provider_id})
-        self.session.commit()
-
-    def create_model(self, payload: AIModelCreate) -> AIModel:
-        provider = self.get_provider(payload.provider_id)
-        if not provider.enabled:
-            raise ModelCatalogError("供应商已停用，不能创建模型", status_code=409)
-        model = AIModel(
-            model_id=f"model_{uuid.uuid4().hex}",
-            provider_id=provider.provider_id,
             upstream_model_id=payload.upstream_model_id.strip(),
             display_name=payload.display_name.strip(),
             capabilities=list(payload.capabilities),
@@ -209,12 +143,12 @@ class ModelCatalog:
             updated_at=datetime.utcnow(),
         )
         self.session.add(model)
-        self._audit("ai_model_created", {"provider_id": provider.provider_id, "model_id": model.model_id})
+        self._audit("ai_model_created", {"model_id": model.model_id})
         try:
             self.session.commit()
         except IntegrityError as exc:
             self.session.rollback()
-            raise ModelCatalogError("同一供应商下的上游模型 ID 已存在", status_code=409) from exc
+            raise ModelCatalogError("同一接口地址下的上游模型 ID 已存在", status_code=409) from exc
         self.session.refresh(model)
         return model
 
@@ -276,13 +210,12 @@ class ModelCatalog:
         self._audit("ai_model_route_deleted", {"route_id": route_id})
         self.session.commit()
 
-    def list_route_targets(self, route_id: str) -> list[tuple[AIModelRouteTarget, AIModel, AIProvider]]:
+    def list_route_targets(self, route_id: str) -> list[tuple[AIModelRouteTarget, AIModel]]:
         self.get_route(route_id)
         return list(
             self.session.execute(
-                select(AIModelRouteTarget, AIModel, AIProvider)
+                select(AIModelRouteTarget, AIModel)
                 .join(AIModel, AIModel.model_id == AIModelRouteTarget.model_id)
-                .join(AIProvider, AIProvider.provider_id == AIModel.provider_id)
                 .where(AIModelRouteTarget.route_id == route_id)
                 .order_by(AIModelRouteTarget.priority, AIModelRouteTarget.model_id)
             )
@@ -370,13 +303,29 @@ class ModelCatalog:
             model.is_global_default = False
         if "display_name" in fields and payload.display_name is not None:
             model.display_name = payload.display_name.strip()
+        if "provider_name" in fields and payload.provider_name is not None:
+            model.provider_name = payload.provider_name.strip()
+        if "endpoint" in fields and payload.endpoint is not None:
+            model.endpoint = normalize_provider_endpoint(payload.endpoint)
+        if "api_key" in fields:
+            if not payload.api_key and model.enabled:
+                raise ModelCatalogError("启用中的模型不能清除 API Key")
+            model.encrypted_api_key = encrypt_api_key(payload.api_key) if payload.api_key else ""
+        if "adapter_type" in fields and payload.adapter_type is not None:
+            model.adapter_type = payload.adapter_type
+        if "upstream_model_id" in fields and payload.upstream_model_id is not None:
+            model.upstream_model_id = payload.upstream_model_id.strip()
         if "capabilities" in fields and payload.capabilities is not None:
             model.capabilities = list(payload.capabilities)
         if "enabled" in fields and payload.enabled is not None:
             model.enabled = payload.enabled
         model.updated_at = datetime.utcnow()
-        self._audit("ai_model_updated", {"model_id": model_id})
-        self.session.commit()
+        self._audit("ai_model_updated", {"model_id": model_id, "key_rotated": "api_key" in fields and bool(payload.api_key)})
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise ModelCatalogError("同一接口地址下的上游模型 ID 已存在", status_code=409) from exc
         self.session.refresh(model)
         return model
 
@@ -388,26 +337,18 @@ class ModelCatalog:
         self._audit("ai_model_deleted", {"model_id": model_id})
         self.session.commit()
 
-    def test_provider(self, provider_id: str, model_id: str | None, transport: CloudAITransport) -> tuple[AIProvider, AIModel]:
-        provider = self.get_provider(provider_id)
-        if not provider.enabled:
-            raise ModelCatalogError("供应商已停用，不能测试", status_code=409)
-        model = self.get_model(model_id) if model_id else self.session.scalar(
-            select(AIModel).where(AIModel.provider_id == provider_id, AIModel.enabled.is_(True)).order_by(AIModel.created_at)
-        )
-        if model is None or model.provider_id != provider_id or not model.enabled:
-            raise ModelCatalogError("供应商没有可测试的启用模型", status_code=409)
+    def test_model(self, model_id: str, transport: CloudAITransport) -> AIModel:
+        model = self.get_model(model_id)
+        if not model.enabled:
+            raise ModelCatalogError("模型已停用，不能测试", status_code=409)
         started = perf_counter()
         try:
-            key = decrypt_api_key(provider.encrypted_api_key)
-            OpenAICompatibleCloudAIProvider(
-                OpenAICompatibleCloudAIConfig(endpoint=provider.endpoint, api_key=key, model=model.upstream_model_id), transport=transport
-            ).analyze({"provider_test": True})
+            self._model_client(model, transport).analyze({"provider_test": True})
         except CloudAIProviderError:
-            self._record_test_result(provider, model, "failed", started, "provider_request_failed")
-            raise ModelCatalogError("供应商连通性测试失败", status_code=502)
-        self._record_test_result(provider, model, "healthy", started, None)
-        return provider, model
+            self._record_test_result(model, "failed", started, "provider_request_failed")
+            raise ModelCatalogError("模型连通性测试失败", status_code=502)
+        self._record_test_result(model, "healthy", started, None)
+        return model
 
     def replace_license_models(self, license_id: str, payload: LicenseAIModelsUpdate) -> list[LicenseAIModel]:
         if self.session.get(License, license_id) is None:
@@ -446,7 +387,7 @@ class ModelCatalog:
         )
 
     def import_legacy_environment_if_empty(self, transport: CloudAITransport) -> AIModel | None:
-        if self.session.scalar(select(AIProvider.provider_id).limit(1)):
+        if self.session.scalar(select(AIModel.model_id).limit(1)):
             return None
         endpoint = os.getenv("SMARTOPS_CLOUD_AI_ENDPOINT", "").strip()
         api_key = os.getenv("SMARTOPS_CLOUD_AI_API_KEY", "").strip()
@@ -457,18 +398,11 @@ class ModelCatalog:
         if not all(legacy_values):
             raise ModelCatalogError("旧版云端 AI 环境变量不完整", status_code=503)
         cloud_encryption_key()
-        provider = AIProvider(
-            provider_id=f"provider_{uuid.uuid4().hex}",
-            name="默认供应商",
-            endpoint=normalize_provider_endpoint(endpoint),
-            encrypted_api_key=encrypt_api_key(api_key),
-            enabled=True,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-        )
         model = AIModel(
             model_id=f"model_{uuid.uuid4().hex}",
-            provider_id=provider.provider_id,
+            provider_name="默认模型服务",
+            endpoint=normalize_provider_endpoint(endpoint),
+            encrypted_api_key=encrypt_api_key(api_key),
             upstream_model_id=upstream_model_id,
             display_name="托管模型",
             capabilities=["analysis"],
@@ -476,17 +410,14 @@ class ModelCatalog:
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
-        self.session.add(provider)
-        self.session.flush()
         self.session.add(model)
         self.session.commit()
         try:
-            self.test_provider(provider.provider_id, model.model_id, transport)
+            self.test_model(model.model_id, transport)
         except ModelCatalogError:
             self._audit(
                 "legacy_ai_environment_imported",
                 {
-                    "provider_id": provider.provider_id,
                     "model_id": model.model_id,
                     "result": "failed",
                     "status_category": "provider_request_failed",
@@ -509,7 +440,6 @@ class ModelCatalog:
         self._audit(
             "legacy_ai_environment_imported",
             {
-                "provider_id": provider.provider_id,
                 "model_id": model.model_id,
                 "result": "success",
                 "status_category": "healthy",
@@ -532,23 +462,31 @@ class ModelCatalog:
             .limit(1)
         )
         if route_association is None:
-            provider, metadata = self.provider_for_license(license_id, transport)
+            association = self.session.scalar(
+                select(LicenseAIModel)
+                .where(LicenseAIModel.license_id == license_id, LicenseAIModel.is_default.is_(True))
+                .limit(1)
+            )
+            if association is None:
+                raise ModelCatalogError("许可证未授权可用托管模型", status_code=503, status_category="routing_unassigned")
+            model = self.get_model(association.model_id)
+            if not self._route_target_available(model):
+                raise ModelCatalogError("托管模型当前不可用", status_code=503, model_id=model.model_id, status_category="routing_unavailable")
             started = perf_counter()
             try:
-                response, usage = provider.analyze_with_usage(context)
+                response, usage = self._model_client(model, transport).analyze_with_usage(context)
             except CloudAIProviderError as exc:
                 raise ModelCatalogError(
                     "托管模型调用失败",
                     status_code=502,
-                    provider_id=metadata["provider_id"],
-                    model_id=metadata["model_id"],
+                    model_id=model.model_id,
                     status_category=exc.category,
                 ) from exc
             return RoutedAnalysis(
                 response=response,
                 route_id=None,
-                provider_id=metadata["provider_id"],
-                model_id=metadata["model_id"],
+                provider_id=None,
+                model_id=model.model_id,
                 attempt_count=1,
                 latency_ms=max(0, int((perf_counter() - started) * 1000)),
                 usage=usage,
@@ -567,36 +505,34 @@ class ModelCatalog:
 
         attempts = 0
         last_error: CloudAIProviderError | None = None
-        last_provider_id: str | None = None
         last_model_id: str | None = None
-        for _, model, provider in targets:
-            if not self._route_target_available(model, provider):
+        for _, model in targets:
+            if not self._route_target_available(model):
                 continue
             attempts += 1
-            last_provider_id, last_model_id = provider.provider_id, model.model_id
+            last_model_id = model.model_id
             started = perf_counter()
             try:
-                upstream = self._provider_for_model(provider, model, transport)
+                upstream = self._model_client(model, transport)
                 response, usage = upstream.analyze_with_usage(context)
             except CloudAIProviderError as exc:
                 last_error = exc
                 if exc.retryable:
-                    self._record_retryable_failure(provider)
+                    self._record_retryable_failure(model)
                     continue
                 raise ModelCatalogError(
                     "托管模型调用失败",
                     status_code=502,
-                    provider_id=provider.provider_id,
                     model_id=model.model_id,
                     route_id=route.route_id,
                     attempt_count=attempts,
                     status_category=exc.category,
                 ) from exc
-            self._record_provider_success(provider)
+            self._record_model_success(model)
             return RoutedAnalysis(
                 response=response,
                 route_id=route.route_id,
-                provider_id=provider.provider_id,
+                provider_id=None,
                 model_id=model.model_id,
                 attempt_count=attempts,
                 latency_ms=max(0, int((perf_counter() - started) * 1000)),
@@ -607,7 +543,6 @@ class ModelCatalog:
         raise ModelCatalogError(
             "托管模型调用失败" if last_error else "托管模型路由当前没有可用目标",
             status_code=502 if last_error else 503,
-            provider_id=last_provider_id,
             model_id=last_model_id,
             route_id=route.route_id,
             attempt_count=attempts,
@@ -657,94 +592,41 @@ class ModelCatalog:
             statement = statement.where(AIUsageRecord.installation_id == installation_id)
         return list(self.session.scalars(statement))
 
-    def _provider_for_model(self, provider: AIProvider, model: AIModel, transport: CloudAITransport) -> OpenAICompatibleCloudAIProvider:
+    def _model_client(self, model: AIModel, transport: CloudAITransport) -> OpenAICompatibleCloudAIProvider:
         try:
-            api_key = decrypt_api_key(provider.encrypted_api_key)
+            api_key = decrypt_api_key(model.encrypted_api_key)
         except ModelCatalogError as exc:
             raise CloudAIProviderError(exc.detail, retryable=False) from exc
         return OpenAICompatibleCloudAIProvider(
-            OpenAICompatibleCloudAIConfig(endpoint=provider.endpoint, api_key=api_key, model=model.upstream_model_id),
+            OpenAICompatibleCloudAIConfig(endpoint=model.endpoint, api_key=api_key, model=model.upstream_model_id),
             transport=transport,
         )
 
-    def _route_target_available(self, model: AIModel, provider: AIProvider) -> bool:
+    def _route_target_available(self, model: AIModel) -> bool:
         now = datetime.utcnow()
         return bool(
-            provider.enabled
-            and model.enabled
+            model.enabled
             and model.last_test_status == "healthy"
-            and (provider.circuit_open_until is None or provider.circuit_open_until <= now)
+            and (model.circuit_open_until is None or model.circuit_open_until <= now)
         )
 
-    def _record_retryable_failure(self, provider: AIProvider) -> None:
-        provider.consecutive_retryable_failures += 1
-        if provider.consecutive_retryable_failures >= 3:
-            provider.circuit_open_until = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=2)
-        provider.updated_at = datetime.utcnow()
+    def _record_retryable_failure(self, model: AIModel) -> None:
+        model.consecutive_retryable_failures += 1
+        if model.consecutive_retryable_failures >= 3:
+            model.circuit_open_until = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=2)
+        model.updated_at = datetime.utcnow()
 
-    def _record_provider_success(self, provider: AIProvider) -> None:
-        provider.consecutive_retryable_failures = 0
-        provider.circuit_open_until = None
-        provider.updated_at = datetime.utcnow()
-
-    def provider_for_license(self, license_id: str, transport: CloudAITransport) -> tuple[OpenAICompatibleCloudAIProvider, dict[str, str]]:
-        if not self.session.scalar(select(AIProvider.provider_id).limit(1)):
-            raise ModelCatalogError("SmartOps 托管 AI 尚未配置真实模型服务", status_code=503, status_category="routing_unconfigured")
-        association = self.session.scalar(
-            select(LicenseAIModel)
-            .where(LicenseAIModel.license_id == license_id, LicenseAIModel.is_default.is_(True))
-            .limit(1)
-        )
-        if association is None:
-            raise ModelCatalogError("许可证未授权可用托管模型", status_code=503, status_category="routing_unassigned")
-        model = self.get_model(association.model_id)
-        provider = self.get_provider(model.provider_id)
-        if not provider.enabled or not model.enabled:
-            raise ModelCatalogError(
-                "托管模型当前不可用",
-                status_code=503,
-                provider_id=provider.provider_id,
-                model_id=model.model_id,
-                status_category="routing_unavailable",
-            )
-        if model.last_test_status != "healthy":
-            raise ModelCatalogError(
-                "托管模型尚未通过健康检查",
-                status_code=503,
-                provider_id=provider.provider_id,
-                model_id=model.model_id,
-                status_category="routing_unhealthy",
-            )
-        try:
-            api_key = decrypt_api_key(provider.encrypted_api_key)
-        except ModelCatalogError as exc:
-            raise ModelCatalogError(
-                exc.detail,
-                status_code=exc.status_code,
-                provider_id=provider.provider_id,
-                model_id=model.model_id,
-                status_category="routing_credential_failed",
-            ) from exc
-        return (
-            OpenAICompatibleCloudAIProvider(
-                OpenAICompatibleCloudAIConfig(
-                    endpoint=provider.endpoint,
-                    api_key=api_key,
-                    model=model.upstream_model_id,
-                ),
-                transport=transport,
-            ),
-            {"provider": "openai_compatible", "provider_id": provider.provider_id, "model_id": model.model_id},
-        )
+    def _record_model_success(self, model: AIModel) -> None:
+        model.consecutive_retryable_failures = 0
+        model.circuit_open_until = None
+        model.updated_at = datetime.utcnow()
 
     def _validate_default_model(self, model: AIModel) -> None:
-        provider = self.get_provider(model.provider_id)
-        if not provider.enabled or not model.enabled or model.last_test_status != "healthy":
+        if not model.enabled or model.last_test_status != "healthy":
             raise ModelCatalogError("模型尚未通过健康测试，不能设为默认模型", status_code=409)
 
     def _validate_license_model(self, model: AIModel) -> None:
-        provider = self.get_provider(model.provider_id)
-        if not provider.enabled or not model.enabled or model.last_test_status != "healthy":
+        if not model.enabled or model.last_test_status != "healthy":
             raise ModelCatalogError("模型尚未通过健康测试，不能授权给许可证", status_code=409)
 
     def _model_is_referenced(self, model_id: str) -> bool:
@@ -754,25 +636,6 @@ class ModelCatalog:
             or self.session.scalar(select(AIModelRouteTarget.model_id).where(AIModelRouteTarget.model_id == model_id).limit(1))
         )
 
-    def _provider_is_referenced(self, provider_id: str) -> bool:
-        return bool(
-            self.session.scalar(
-                select(AIModel.model_id).where(AIModel.provider_id == provider_id, AIModel.is_global_default.is_(True)).limit(1)
-            )
-            or self.session.scalar(
-                select(LicenseAIModel.model_id)
-                .join(AIModel, AIModel.model_id == LicenseAIModel.model_id)
-                .where(AIModel.provider_id == provider_id)
-                .limit(1)
-            )
-            or self.session.scalar(
-                select(AIModelRouteTarget.model_id)
-                .join(AIModel, AIModel.model_id == AIModelRouteTarget.model_id)
-                .where(AIModel.provider_id == provider_id)
-                .limit(1)
-            )
-        )
-
     def _route_is_referenced(self, route_id: str) -> bool:
         return bool(
             self.session.scalar(
@@ -780,52 +643,32 @@ class ModelCatalog:
             )
         )
 
-    def _record_test_result(
-        self, provider: AIProvider, model: AIModel, test_status: str, started: float, error_category: str | None
-    ) -> None:
+    def _record_test_result(self, model: AIModel, test_status: str, started: float, error_category: str | None) -> None:
         now = datetime.utcnow()
         latency = max(0, int((perf_counter() - started) * 1000))
-        for item in (provider, model):
-            item.last_tested_at = now
-            item.last_test_status = test_status
-            item.last_test_latency_ms = latency
-            item.last_test_error_category = error_category
-            if hasattr(item, "updated_at"):
-                item.updated_at = now
+        model.last_tested_at = now
+        model.last_test_status = test_status
+        model.last_test_latency_ms = latency
+        model.last_test_error_category = error_category
+        model.updated_at = now
         self._audit(
-            "ai_provider_tested",
-            {"provider_id": provider.provider_id, "model_id": model.model_id, "status": test_status, "latency_ms": latency, "error_category": error_category},
+            "ai_model_tested",
+            {"model_id": model.model_id, "status": test_status, "latency_ms": latency, "error_category": error_category},
         )
         self.session.commit()
-        self.session.refresh(provider)
         self.session.refresh(model)
 
     def _audit(self, event_type: str, payload: dict[str, Any]) -> None:
         self.session.add(CloudAuditLog(event_type=event_type, payload=payload))
 
 
-def provider_to_dict(provider: AIProvider) -> dict[str, object]:
-    return {
-        "provider_id": provider.provider_id,
-        "name": provider.name,
-        "endpoint": provider.endpoint,
-        "adapter_type": provider.adapter_type,
-        "enabled": provider.enabled,
-        "api_key_configured": bool(provider.encrypted_api_key),
-        "created_at": provider.created_at.isoformat(),
-        "updated_at": provider.updated_at.isoformat(),
-        "last_tested_at": provider.last_tested_at.isoformat() if provider.last_tested_at else None,
-        "last_test_status": provider.last_test_status,
-        "last_test_latency_ms": provider.last_test_latency_ms,
-        "last_test_error_category": provider.last_test_error_category,
-        "circuit_open": bool(provider.circuit_open_until and provider.circuit_open_until > datetime.utcnow()),
-    }
-
-
 def model_to_dict(model: AIModel) -> dict[str, object]:
     return {
         "model_id": model.model_id,
-        "provider_id": model.provider_id,
+        "provider_name": model.provider_name,
+        "endpoint": model.endpoint,
+        "adapter_type": model.adapter_type,
+        "api_key_configured": bool(model.encrypted_api_key),
         "upstream_model_id": model.upstream_model_id,
         "display_name": model.display_name,
         "capabilities": model.capabilities or [],
@@ -837,6 +680,7 @@ def model_to_dict(model: AIModel) -> dict[str, object]:
         "last_test_status": model.last_test_status,
         "last_test_latency_ms": model.last_test_latency_ms,
         "last_test_error_category": model.last_test_error_category,
+        "circuit_open": bool(model.circuit_open_until and model.circuit_open_until > datetime.utcnow()),
     }
 
 
@@ -851,7 +695,7 @@ def license_model_to_dict(association: LicenseAIModel, model: AIModel) -> dict[s
     }
 
 
-def route_to_dict(route: AIModelRoute, targets: list[tuple[AIModelRouteTarget, AIModel, AIProvider]] | None = None) -> dict[str, object]:
+def route_to_dict(route: AIModelRoute, targets: list[tuple[AIModelRouteTarget, AIModel]] | None = None) -> dict[str, object]:
     return {
         "route_id": route.route_id,
         "name": route.name,
@@ -862,11 +706,11 @@ def route_to_dict(route: AIModelRoute, targets: list[tuple[AIModelRouteTarget, A
             {
                 "model_id": model.model_id,
                 "model_name": model.display_name,
-                "provider_name": provider.name,
+                "provider_name": model.provider_name,
                 "priority": target.priority,
-                "available": bool(model.enabled and provider.enabled and model.last_test_status == "healthy" and not (provider.circuit_open_until and provider.circuit_open_until > datetime.utcnow())),
+                "available": bool(model.enabled and model.last_test_status == "healthy" and not (model.circuit_open_until and model.circuit_open_until > datetime.utcnow())),
             }
-            for target, model, provider in (targets or [])
+            for target, model in (targets or [])
         ],
         "created_at": route.created_at.isoformat(),
         "updated_at": route.updated_at.isoformat(),

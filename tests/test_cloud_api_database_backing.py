@@ -152,7 +152,7 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_fails_without
         )
 
         assert response.status_code == 503
-        assert response.json()["detail"] == "SmartOps 托管 AI 尚未配置真实模型服务"
+        assert response.json()["detail"] == "许可证未授权可用托管模型"
 
         with session_factory() as session:
             audit = session.scalar(
@@ -160,7 +160,7 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_fails_without
             )
             assert audit is not None
             assert audit.payload["result"] == "failed"
-            assert audit.payload["status_category"] == "routing_unconfigured"
+            assert audit.payload["status_category"] == "routing_unassigned"
             assert "provider_id" not in audit.payload
             assert "model_id" not in audit.payload
     finally:
@@ -188,15 +188,11 @@ def test_cloud_managed_ai_provider_failure_commits_safe_audit_with_routing_ids(m
     monkeypatch.delenv("SMARTOPS_CLOUD_AI_MODEL", raising=False)
     try:
         client = TestClient(app)
-        provider = client.post(
-            "/api/cloud/ai/providers",
-            json={"name": "Provider", "endpoint": "https://provider.example/v1", "api_key": "sk-provider-secret"},
-        ).json()
         model = client.post(
             "/api/cloud/ai/models",
-            json={"provider_id": provider["provider_id"], "upstream_model_id": "ops-model", "display_name": "运维模型"},
+            json={"provider_name": "Provider", "endpoint": "https://provider.example/v1", "api_key": "sk-provider-secret", "upstream_model_id": "ops-model", "display_name": "运维模型"},
         ).json()
-        assert client.post(f"/api/cloud/ai/providers/{provider['provider_id']}/test", json={"model_id": model["model_id"]}).status_code == 200
+        assert client.post(f"/api/cloud/ai/models/{model['model_id']}/test").status_code == 200
         license_record = client.post(
             "/api/cloud/licenses",
             json={
@@ -241,7 +237,6 @@ def test_cloud_managed_ai_provider_failure_commits_safe_audit_with_routing_ids(m
             assert audit is not None
             assert audit.payload["result"] == "failed"
             assert audit.payload["status_category"] == "upstream_response_invalid"
-            assert audit.payload["provider_id"] == provider["provider_id"]
             assert audit.payload["model_id"] == model["model_id"]
             assert "sk-provider-secret" not in str(audit.payload)
             assert "provider.example" not in str(audit.payload)
@@ -321,7 +316,7 @@ def test_cloud_managed_ai_gateway_never_uses_plaintext_environment_provider_fall
         )
 
         assert response.status_code == 503
-        assert response.json()["detail"] == "SmartOps 托管 AI 尚未配置真实模型服务"
+        assert response.json()["detail"] == "许可证未授权可用托管模型"
         assert "provider.smartops.test" not in response.text
         assert "sk-cloud-provider-secret" not in response.text
         assert not captured
@@ -332,7 +327,7 @@ def test_cloud_managed_ai_gateway_never_uses_plaintext_environment_provider_fall
             )
             assert audit is not None
             assert audit.payload["result"] == "failed"
-            assert audit.payload["status_category"] == "routing_unconfigured"
+            assert audit.payload["status_category"] == "routing_unassigned"
             assert "provider_id" not in audit.payload
             assert "model_id" not in audit.payload
             assert "sk-cloud-provider-secret" not in str(audit.payload)
