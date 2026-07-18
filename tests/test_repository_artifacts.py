@@ -422,7 +422,7 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
     assert 'exit 1' in install_script
 
     stop_workers = install_script.index("stop center-worker center-scheduler")
-    start_dependencies = install_script.index("up -d postgres redis cloud-backend")
+    start_dependencies = install_script.index("up -d postgres redis\n")
     run_migrations = install_script.index('"$ROOT_DIR/scripts/migrate.sh" --no-restart')
     start_all_services = install_script.index("up -d --no-build")
     assert stop_workers < start_dependencies < run_migrations < start_all_services
