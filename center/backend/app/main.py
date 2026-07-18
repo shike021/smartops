@@ -9,6 +9,7 @@ from urllib.parse import quote
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import ApprovalTokenError
@@ -68,9 +69,13 @@ from center.backend.app.schemas import (
     LicenseKeyActivateRequest,
     LicenseStatusResponse,
     PublicApprovalDecision,
+    SMTPConfigurationUpdate,
+    SMTPTestRequest,
+    NotificationPoliciesUpdate,
     WeeklyReportRunRequest,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
+from center.backend.app.models import EmailOutboxDelivery
 from center.backend.app.services.asset_batch import AssetBatchError, AssetBatchRepository
 from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository, import_to_dict, template_bytes
 from center.backend.app.services.asset_catalog import (
@@ -112,6 +117,7 @@ from center.backend.app.services.licenses import CloudLicenseActivationError, Cl
 from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
+from center.backend.app.services.smtp_notifications import SMTPNotificationError, SMTPNotificationRepository, delivery_to_dict, policies_to_dict, smtp_configuration_to_dict, smtp_password, test_smtp_configuration
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner, resolve_ssh_connection_config
 from center.backend.app.worker.collection import (
@@ -326,6 +332,56 @@ def license_status(session: Session = Depends(get_session)) -> LicenseStatusResp
 def dashboard(session: Session = Depends(get_session)) -> dict[str, Any]:
     _restore_license_state_from_database(session)
     return build_center_dashboard(session, state.license_state(), state.license_claims, state.last_heartbeat_at)
+
+
+@app.get("/api/notification-channels/smtp")
+def get_smtp_configuration(session: Session = Depends(get_session)) -> dict[str, object]:
+    return smtp_configuration_to_dict(SMTPNotificationRepository(session).get_configuration())
+
+
+@app.put("/api/notification-channels/smtp")
+def update_smtp_configuration(payload: SMTPConfigurationUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        config = SMTPNotificationRepository(session).save_configuration(**payload.model_dump())
+    except SMTPNotificationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return smtp_configuration_to_dict(config)
+
+
+@app.post("/api/notification-channels/smtp/test")
+def test_smtp(payload: SMTPTestRequest, session: Session = Depends(get_session)) -> dict[str, str]:
+    config = SMTPNotificationRepository(session).get_configuration()
+    if config is None:
+        raise HTTPException(status_code=409, detail="请先保存 SMTP 配置")
+    try:
+        test_smtp_configuration(config, smtp_password(config), payload.recipient)
+    except Exception as exc:
+        record_audit(session, "smtp_test_failed", {"error_type": type(exc).__name__}, result="failed", summary="SMTP 测试失败")
+        session.commit()
+        raise HTTPException(status_code=502, detail=f"SMTP 测试失败：{type(exc).__name__}") from exc
+    record_audit(session, "smtp_test_succeeded", {"recipient_count": 1 if payload.recipient else 0}, result="success", summary="SMTP 测试成功")
+    session.commit()
+    return {"status": "success", "message": "SMTP 测试成功"}
+
+
+@app.get("/api/notification-policies")
+def get_notification_policies(session: Session = Depends(get_session)) -> dict[str, object]:
+    return policies_to_dict(SMTPNotificationRepository(session).get_policies())
+
+
+@app.put("/api/notification-policies")
+def update_notification_policies(payload: NotificationPoliciesUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        config = SMTPNotificationRepository(session).save_policies(**payload.model_dump())
+    except SMTPNotificationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return policies_to_dict(config)
+
+
+@app.get("/api/notification-deliveries")
+def list_notification_deliveries(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    items = session.scalars(select(EmailOutboxDelivery).order_by(EmailOutboxDelivery.created_at.desc()).limit(200))
+    return {"items": [delivery_to_dict(item) for item in items]}
 
 
 @app.get("/api/ai/config")

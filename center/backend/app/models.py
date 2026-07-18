@@ -282,6 +282,50 @@ class WeeklyReport(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class SMTPConfiguration(Base):
+    __tablename__ = "smtp_configurations"
+
+    config_id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    tls_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="starttls")
+    username: Mapped[str | None] = mapped_column(String(255))
+    encrypted_password: Mapped[str | None] = mapped_column(Text)
+    sender: Mapped[str] = mapped_column(String(320), nullable=False)
+    reply_to: Mapped[str | None] = mapped_column(String(320))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class EmailOutboxDelivery(Base):
+    __tablename__ = "email_outbox_deliveries"
+
+    delivery_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipients: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    body_text: Mapped[str] = mapped_column(Text, nullable=False)
+    body_html: Mapped[str | None] = mapped_column(Text)
+    idempotency_key: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    last_error_type: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class NotificationPolicyConfiguration(Base):
+    __tablename__ = "notification_policy_configurations"
+
+    config_id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    recipient_groups: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    event_groups: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    enabled_events: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class IMChannel(Base):
     __tablename__ = "im_channels"
 

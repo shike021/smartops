@@ -37,6 +37,27 @@ class WeeklyReportRunRequest(BaseModel):
     target_date: date | None = None
 
 
+class SMTPConfigurationUpdate(BaseModel):
+    host: str
+    port: int = Field(ge=1, le=65535)
+    tls_mode: Literal["none", "starttls", "smtps"] = "starttls"
+    username: str | None = None
+    password: str | None = None
+    sender: str
+    reply_to: str | None = None
+    enabled: bool = True
+
+
+class SMTPTestRequest(BaseModel):
+    recipient: str | None = None
+
+
+class NotificationPoliciesUpdate(BaseModel):
+    recipient_groups: dict[str, list[str]] = Field(default_factory=dict)
+    event_groups: dict[str, list[str]] = Field(default_factory=dict)
+    enabled_events: dict[str, bool] = Field(default_factory=dict)
+
+
 AssetCategory = Literal["host", "network", "database", "middleware", "container", "cloud", "web"]
 CapabilityLevel = Literal["inventory", "inspection", "execution"]
 

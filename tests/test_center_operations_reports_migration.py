@@ -34,9 +34,9 @@ def test_task5_revision_follows_task4_and_backfills_only_neutral_legacy_identity
     command.upgrade(config, "head")
 
     scripts = ScriptDirectory.from_config(config)
-    head = scripts.get_revision(scripts.get_current_head())
-    assert head is not None
-    assert head.down_revision == "e1f4d2c9b705"
+    task5_revision = scripts.get_revision("f24a8c1d9e70")
+    assert task5_revision is not None
+    assert task5_revision.down_revision == "e1f4d2c9b705"
 
     audit_columns = {column["name"] for column in inspect(engine).get_columns("system_audit_logs")}
     assert {
