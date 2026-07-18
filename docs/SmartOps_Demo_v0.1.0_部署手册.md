@@ -109,12 +109,12 @@ docker compose --env-file deploy/docker-compose/.env \
 安装脚本会自动生成本地加密密钥和三个随机初始密码，执行数据库迁移，然后启动全部服务。查看初始账号：
 
 ```bash
-grep -E '^SMARTOPS_(CENTER_ADMIN|CENTER_AUDITOR|CLOUD_ADMIN)_(USERNAME|PASSWORD)=' \
+grep -E '^SMARTOPS_(CENTER_ADMIN|CENTER_OPERATOR|CLOUD_ADMIN)_(USERNAME|PASSWORD)=' \
   deploy/docker-compose/.env
 ```
 
 - 本地中心系统管理员：默认用户名 `admin`。
-- 本地中心只读审计员：默认用户名 `audit`。
+- 本地中心运维人员：默认用户名 `operator`。
 - 云授权后台内部管理员：默认用户名 `cloud-admin`。
 
 如果是全新单机 Demo，首次启动可以暂不填写许可证。登录云授权后台创建许可证后，把许可证密钥写入：

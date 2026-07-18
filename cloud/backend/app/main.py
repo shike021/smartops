@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
@@ -21,6 +22,9 @@ from cloud.backend.app.db.session import SessionLocal, get_session
 from cloud.backend.app.models import CloudAuditLog, License
 from cloud.backend.app.schemas import (
     AIModelCreate,
+    AIModelRouteCreate,
+    AIModelRouteTargetsUpdate,
+    AIModelRouteUpdate,
     AIModelUpdate,
     AIProviderCreate,
     AIProviderTestRequest,
@@ -29,6 +33,7 @@ from cloud.backend.app.schemas import (
     InstallationActivate,
     InstallationHeartbeat,
     LicenseAIModelsUpdate,
+    LicenseAIModelRoutesUpdate,
     LicenseCreate,
 )
 from cloud.backend.app.services.ai_gateway import (
@@ -42,8 +47,11 @@ from cloud.backend.app.services.model_catalog import (
     ModelCatalog,
     ModelCatalogError,
     license_model_to_dict,
+    license_route_to_dict,
     model_to_dict,
     provider_to_dict,
+    route_to_dict,
+    usage_to_dict,
 )
 from cloud.backend.app.state import CLOUD_SIGNING_SECRET
 
@@ -195,6 +203,64 @@ def test_ai_provider(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+@app.post("/api/cloud/ai/routes", status_code=status.HTTP_201_CREATED)
+def create_ai_route(payload: AIModelRouteCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        catalog = ModelCatalog(session)
+        route = catalog.create_route(payload)
+        return route_to_dict(route, [])
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/cloud/ai/routes")
+def list_ai_routes(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    catalog = ModelCatalog(session)
+    return {"items": [route_to_dict(route, catalog.list_route_targets(route.route_id)) for route in catalog.list_routes()]}
+
+
+@app.get("/api/cloud/ai/routes/{route_id}")
+def get_ai_route(route_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        catalog = ModelCatalog(session)
+        route = catalog.get_route(route_id)
+        return route_to_dict(route, catalog.list_route_targets(route_id))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.patch("/api/cloud/ai/routes/{route_id}")
+def update_ai_route(route_id: str, payload: AIModelRouteUpdate, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        catalog = ModelCatalog(session)
+        route = catalog.update_route(route_id, payload)
+        return route_to_dict(route, catalog.list_route_targets(route_id))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.delete("/api/cloud/ai/routes/{route_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_ai_route(route_id: str, session: Session = Depends(get_session)) -> Response:
+    try:
+        ModelCatalog(session).delete_route(route_id)
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.put("/api/cloud/ai/routes/{route_id}/targets")
+def replace_ai_route_targets(
+    route_id: str, payload: AIModelRouteTargetsUpdate, session: Session = Depends(get_session)
+) -> dict[str, object]:
+    try:
+        catalog = ModelCatalog(session)
+        catalog.replace_route_targets(route_id, payload)
+        route = catalog.get_route(route_id)
+        return route_to_dict(route, catalog.list_route_targets(route_id))
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 @app.get("/api/cloud/licenses/{license_id}/models")
 def list_license_ai_models(license_id: str, session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     try:
@@ -213,6 +279,36 @@ def replace_license_ai_models(
         return {"items": [license_model_to_dict(association, model) for association, model in catalog.list_license_models(license_id)]}
     except ModelCatalogError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/cloud/licenses/{license_id}/ai-routes")
+def list_license_ai_routes(license_id: str, session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    try:
+        return {"items": [license_route_to_dict(association, route) for association, route in ModelCatalog(session).list_license_routes(license_id)]}
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.put("/api/cloud/licenses/{license_id}/ai-routes")
+def replace_license_ai_routes(
+    license_id: str, payload: LicenseAIModelRoutesUpdate, session: Session = Depends(get_session)
+) -> dict[str, list[dict[str, object]]]:
+    try:
+        catalog = ModelCatalog(session)
+        catalog.replace_license_routes(license_id, payload)
+        return {"items": [license_route_to_dict(association, route) for association, route in catalog.list_license_routes(license_id)]}
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/cloud/ai/usage")
+def list_ai_usage(
+    license_id: str | None = None,
+    installation_id: str | None = None,
+    limit: int = 100,
+    session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, object]]]:
+    return {"items": [usage_to_dict(record) for record in ModelCatalog(session).list_usage(license_id=license_id, installation_id=installation_id, limit=limit)]}
 
 
 @app.post("/api/cloud/installations/activate")
@@ -298,9 +394,28 @@ def analyze_with_managed_ai(
         "data_policy": context.get("data_policy"),
         "sent_raw_event_count": sent_raw_event_count,
     }
+    request_id = f"ai_{uuid.uuid4().hex}"
+    catalog = ModelCatalog(session)
     try:
-        routed = ModelCatalog(session).provider_for_license(license_record.license_id, transport)
+        routed = catalog.analyze_for_license(
+            license_record.license_id,
+            claims.installation_id,
+            context,
+            transport,
+        )
     except ModelCatalogError as exc:
+        catalog.record_usage(
+            request_id=request_id,
+            license_id=claims.license_id,
+            installation_id=claims.installation_id,
+            result="failed",
+            status_category=exc.status_category or "routing_failed",
+            route_id=exc.route_id,
+            provider_id=exc.provider_id,
+            model_id=exc.model_id,
+            attempt_count=exc.attempt_count,
+            latency_ms=None,
+        )
         _record_managed_ai_analysis_audit(
             session,
             audit_payload,
@@ -311,30 +426,29 @@ def analyze_with_managed_ai(
         )
         session.commit()
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    try:
-        response = routed[0].analyze(context)
-    except CloudAIProviderError as exc:
-        _record_managed_ai_analysis_audit(
-            session,
-            audit_payload,
-            result="failed",
-            status_category="provider_request_failed",
-            provider_id=routed[1]["provider_id"],
-            model_id=routed[1]["model_id"],
-        )
-        session.commit()
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="托管模型调用失败") from exc
-    provider_audit = routed[1]
+    catalog.record_usage(
+        request_id=request_id,
+        license_id=claims.license_id,
+        installation_id=claims.installation_id,
+        result="success",
+        status_category="success",
+        route_id=routed.route_id,
+        provider_id=routed.provider_id,
+        model_id=routed.model_id,
+        attempt_count=routed.attempt_count,
+        latency_ms=routed.latency_ms,
+        usage=routed.usage,
+    )
     _record_managed_ai_analysis_audit(
         session,
         audit_payload,
         result="success",
         status_category="success",
-        provider_id=provider_audit["provider_id"],
-        model_id=provider_audit["model_id"],
+        provider_id=routed.provider_id,
+        model_id=routed.model_id,
     )
     session.commit()
-    return response
+    return routed.response
 
 
 @app.get("/api/cloud/dashboard")

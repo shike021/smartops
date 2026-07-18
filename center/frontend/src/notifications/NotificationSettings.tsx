@@ -59,7 +59,7 @@ type PolicyFormValues = {
 };
 
 type Props = {
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   working: boolean;
   request: ApiRequest;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
@@ -122,7 +122,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
   const [groupNames, setGroupNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const readonly = role === 'readonly_auditor';
+  const readonly = role !== 'system_admin';
 
   async function load() {
     setLoading(true);

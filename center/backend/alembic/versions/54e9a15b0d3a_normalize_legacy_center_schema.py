@@ -69,12 +69,32 @@ def _normalize_assets_credential_foreign_key() -> None:
         )
 
 
+def _normalize_action_verification_result() -> None:
+    bind = op.get_bind()
+    columns = {column["name"]: column for column in inspect(bind).get_columns("action_runs")}
+    current = columns.get("verification_result")
+    if current is None:
+        op.add_column(
+            "action_runs",
+            sa.Column("verification_result", sa.JSON(), nullable=False, server_default=sa.text("'{}'")),
+        )
+        return
+
+    op.execute(sa.text("UPDATE action_runs SET verification_result = '{}' WHERE verification_result IS NULL"))
+    if current["nullable"]:
+        if bind.dialect.name == "sqlite":
+            with op.batch_alter_table("action_runs", recreate="always") as batch_op:
+                batch_op.alter_column("verification_result", existing_type=sa.JSON(), nullable=False)
+        else:
+            op.alter_column("action_runs", "verification_result", existing_type=sa.JSON(), nullable=False)
+
+
 def upgrade() -> None:
     _add_column_if_missing("users", sa.Column("role", sa.String(length=32), nullable=False, server_default="system_admin"))
     _normalize_assets_credential_foreign_key()
     _add_column_if_missing("assets", sa.Column("ssh_port", sa.Integer(), nullable=False, server_default="22"))
     _add_column_if_missing("approval_requests", sa.Column("params", sa.JSON(), nullable=False, server_default=sa.text("'{}'")))
-    _add_column_if_missing("action_runs", sa.Column("verification_result", sa.JSON(), nullable=False, server_default=sa.text("'{}'")))
+    _normalize_action_verification_result()
     _add_column_if_missing("license_status", sa.Column("encrypted_license_token", sa.Text(), nullable=True))
     _add_column_if_missing("im_channels", sa.Column("signing_secret_encrypted", sa.Text(), nullable=True))
     _add_column_if_missing("collection_jobs", sa.Column("timezone", sa.String(length=64), nullable=False, server_default="Asia/Shanghai"))

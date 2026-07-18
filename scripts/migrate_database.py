@@ -29,7 +29,8 @@ def _config_for(component: str, database_url: str) -> Config:
 def _stamp_revision_for(component: str, database_url: str) -> str:
     inspector = inspect(create_engine(database_url, future=True))
     current_contract = CURRENT_BASELINE_CONTRACTS[component]
-    if not current_contract.mismatch_details(inspector):
+    details = current_contract.mismatch_details(inspector)
+    if not details:
         return current_contract.revision
 
     legacy_contract = LEGACY_FLOOR_CONTRACTS.get(component)
@@ -41,7 +42,9 @@ def _stamp_revision_for(component: str, database_url: str) -> str:
         if has_legacy_only_columns:
             return legacy_contract.revision
 
-    details = current_contract.mismatch_details(inspector)
+    if legacy_contract and details == ["incompatible nullability: action_runs.verification_result"]:
+        return legacy_contract.revision
+
     raise LegacySchemaError(
         f"refusing to stamp unversioned {component} database because it does not match a known baseline: {'; '.join(details)}"
     )

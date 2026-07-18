@@ -195,6 +195,7 @@ _STATUS_ANY = re.compile(
 
 
 def _status_membership_signature(predicate: str) -> str | None:
+    predicate = _strip_outer_parentheses(predicate)
     match = _STATUS_IN.fullmatch(predicate) or _STATUS_ANY.fullmatch(predicate)
     if match is None:
         return None
@@ -207,6 +208,34 @@ def _status_membership_signature(predicate: str) -> str | None:
     if not values:
         return None
     return f"status:in:{','.join(sorted(values))}"
+
+
+def _strip_outer_parentheses(value: str) -> str:
+    while value.startswith("(") and value.endswith(")"):
+        depth = 0
+        in_string = False
+        wraps_expression = True
+        index = 0
+        while index < len(value):
+            character = value[index]
+            if character == "'":
+                if in_string and index + 1 < len(value) and value[index + 1] == "'":
+                    index += 2
+                    continue
+                in_string = not in_string
+            elif not in_string:
+                if character == "(":
+                    depth += 1
+                elif character == ")":
+                    depth -= 1
+                    if depth == 0 and index != len(value) - 1:
+                        wraps_expression = False
+                        break
+            index += 1
+        if not wraps_expression or depth != 0 or in_string:
+            break
+        value = value[1:-1].strip()
+    return value
 
 
 def _predicate_signature(index: dict[str, object]) -> str | None:

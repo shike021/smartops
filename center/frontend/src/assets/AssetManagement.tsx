@@ -90,7 +90,7 @@ type Props = {
   incidents: RelatedIncident[];
   approvals: RelatedApproval[];
   actionRuns: RelatedActionRun[];
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   loading: boolean;
   working: boolean;
   request: ApiRequest;
@@ -199,7 +199,7 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
   const [assetForm] = Form.useForm<AssetFormValues>();
   const [platformForm] = Form.useForm<PlatformFormValues>();
   const [nodeForm] = Form.useForm<NodeFormValues>();
-  const readonly = role === 'readonly_auditor';
+  const readonly = role !== 'system_admin' && role !== 'operations_user';
 
   const loadStructure = async () => {
     setStructureLoading(true);
@@ -269,6 +269,11 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
       enabled: platform.enabled,
       field_schema: JSON.stringify(platform.field_schema ?? {}, null, 2),
     });
+  }
+
+  function onPlatformChange(platformId: string) {
+    const platform = platforms.find((item) => item.platform_id === platformId);
+    if (platform?.default_port) assetForm.setFieldValue('ssh_port', platform.default_port);
   }
 
   function openNodeEditor(node: AssetNode | 'new') {
@@ -383,7 +388,7 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
           <Form.Item name="hostname" label="名称" rules={[{ required: true, message: '请输入资产名称' }]}><Input /></Form.Item>
           <Form.Item name="ip" label="地址" rules={[{ required: true, message: '请输入地址' }]}><Input placeholder="10.0.0.10" /></Form.Item>
           <Form.Item name="ssh_port" label="端口" rules={[{ required: true, message: '请输入端口' }]}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
-          <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} /></Form.Item>
+          <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} onChange={onPlatformChange} /></Form.Item>
           <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
           <Form.Item name="os_type" label="系统类型"><Input /></Form.Item>
           <Form.Item name="credential_id" label="兼容凭据（旧字段）" help="新资产请在详情的“账号凭据”页签添加绑定；此字段仅为旧数据兼容保留。"><Select allowClear options={credentials.filter((credential) => credential.is_active).map((credential) => ({ value: credential.credential_id, label: `${credential.name}${credential.username ? ` (${credential.username})` : ''}` }))} /></Form.Item>

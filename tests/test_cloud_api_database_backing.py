@@ -240,7 +240,7 @@ def test_cloud_managed_ai_provider_failure_commits_safe_audit_with_routing_ids(m
             )
             assert audit is not None
             assert audit.payload["result"] == "failed"
-            assert audit.payload["status_category"] == "provider_request_failed"
+            assert audit.payload["status_category"] == "upstream_response_invalid"
             assert audit.payload["provider_id"] == provider["provider_id"]
             assert audit.payload["model_id"] == model["model_id"]
             assert "sk-provider-secret" not in str(audit.payload)

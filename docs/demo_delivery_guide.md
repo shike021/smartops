@@ -81,16 +81,16 @@ REDIS_URL=redis://redis:6379/0
 SMARTOPS_RAW_LOG_RETENTION_DAYS=30
 ```
 
-`scripts/install.sh` 会在首次安装时生成持久本地加密密钥，以及本地中心管理员、只读审计员、云端内部管理员的随机初始密码，并以 `600` 权限写入 `.env`。不要删除或重新生成加密密钥，否则历史 SSH 凭据、IM Webhook 和安装令牌无法解密。
+`scripts/install.sh` 会在首次安装时生成持久本地加密密钥，以及本地中心系统管理员、运维人员、云端内部管理员的随机初始密码，并以 `600` 权限写入 `.env`。不要删除或重新生成加密密钥，否则历史 SSH 凭据、IM Webhook 和安装令牌无法解密。
 
 首次登录账号默认如下，密码从部署机本地 `.env` 查看，不会打印到客户页面：
 
 ```bash
-grep -E '^SMARTOPS_(CENTER_ADMIN|CENTER_AUDITOR|CLOUD_ADMIN)_(USERNAME|PASSWORD)=' deploy/docker-compose/.env
+grep -E '^SMARTOPS_(CENTER_ADMIN|CENTER_OPERATOR|CLOUD_ADMIN)_(USERNAME|PASSWORD)=' deploy/docker-compose/.env
 ```
 
 - 本地中心`系统管理员`：默认用户名 `admin`，可查看并执行全部运维操作。
-- 本地中心`只读审计员`：默认用户名 `audit`，可查看数据和审计记录，不能新增、审批、执行或修改。
+- 本地中心`运维人员`：默认用户名 `operator`，负责资产、巡检、事件分析和发起审批，不能管理用户或批准敏感操作。
 - 云授权后台`内部管理员`：默认用户名 `cloud-admin`，只供 SmartOps 产品内部使用，不交付给客户。
 
 如果该 Demo 同时承载 SmartOps 云授权后台，并需要接入真实大模型，在云端 `.env` 中配置：

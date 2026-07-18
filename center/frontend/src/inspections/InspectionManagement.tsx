@@ -40,7 +40,7 @@ type Props = {
   runs: CollectionRunRow[];
   templates: CollectionTemplate[];
   healthPercent: number;
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   loading: boolean;
   working: boolean;
   onCreate: () => void;
@@ -94,7 +94,7 @@ function JsonDetail({ value }: { value: unknown }) {
 }
 
 export function InspectionManagement({ jobs, runs, templates, healthPercent, role, loading, working, onCreate, request, runAction }: Props) {
-  const canManage = role === 'system_admin';
+  const canManage = role === 'system_admin' || role === 'operations_user';
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
 
   async function openRunDetail(run: CollectionRunRow) {
@@ -124,7 +124,7 @@ export function InspectionManagement({ jobs, runs, templates, healthPercent, rol
           { title: '时区', dataIndex: 'timezone', render: (value: string) => value || '-' },
           { title: '下一次运行', dataIndex: 'next_run_at', render: formatTime },
           { title: '最近运行', dataIndex: 'last_run_at', render: formatTime },
-          { title: '计划状态', dataIndex: 'enabled', render: (enabled: boolean, row: CollectionJobRow) => <Tooltip title={canManage ? (enabled ? '停用计划' : '启用计划') : '只读审计员不能修改计划'}><Switch size="small" checked={enabled} disabled={!canManage} loading={working} aria-label={enabled ? '停用计划' : '启用计划'} onChange={() => {
+          { title: '计划状态', dataIndex: 'enabled', render: (enabled: boolean, row: CollectionJobRow) => <Tooltip title={enabled ? '停用计划' : '启用计划'}><Switch size="small" checked={enabled} disabled={!canManage} loading={working} aria-label={enabled ? '停用计划' : '启用计划'} onChange={() => {
             const endpoint = enabled ? `/api/collection/jobs/${row.job_id}/disable` : `/api/collection/jobs/${row.job_id}/enable`;
             return runAction(enabled ? '巡检计划已停用' : '巡检计划已启用', () => request(endpoint, postBody({})));
           }} /></Tooltip> },

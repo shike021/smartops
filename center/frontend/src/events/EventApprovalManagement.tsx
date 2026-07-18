@@ -35,7 +35,7 @@ export type ActionRunRow = {
 };
 
 type SharedProps = {
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   loading: boolean;
   working: boolean;
   request: ApiRequest;
@@ -85,7 +85,7 @@ function JsonDetail({ value }: { value: unknown }) {
 }
 
 export function EventCenter({ incidents, openCount, highCount, aiCount, role, loading, working, request, runAction, onCreateApproval }: EventProps) {
-  const canManage = role === 'system_admin';
+  const canManage = role === 'system_admin' || role === 'operations_user';
   const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
   return <>
     <div className="summary-grid">

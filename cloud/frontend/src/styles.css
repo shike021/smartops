@@ -308,6 +308,18 @@ body {
   gap: 8px;
 }
 
+.gateway-target-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.gateway-target-select {
+  flex: 1 1 280px;
+  min-width: 220px;
+}
+
 .toolbar-search {
   width: 280px;
 }

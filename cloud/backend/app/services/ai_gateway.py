@@ -11,7 +11,23 @@ CloudAITransport = Callable[[str, dict[str, str], dict[str, Any], int], dict[str
 
 
 class CloudAIProviderError(Exception):
-    pass
+    def __init__(self, detail: str, *, status_code: int | None = None, retryable: bool | None = None) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+        self.retryable = retryable if retryable is not None else status_code in {408, 429, 500, 502, 503, 504}
+
+    @property
+    def category(self) -> str:
+        if self.status_code == 429:
+            return "upstream_rate_limited"
+        if self.status_code and self.status_code >= 500:
+            return "upstream_server_error"
+        if self.status_code and self.status_code >= 400:
+            return "upstream_request_rejected"
+        if self.retryable:
+            return "upstream_network_error"
+        return "upstream_response_invalid"
 
 
 class CloudAIProvider(Protocol):
@@ -36,6 +52,9 @@ class OpenAICompatibleCloudAIProvider:
         self.transport = transport or default_cloud_ai_transport
 
     def analyze(self, context: dict[str, Any]) -> dict[str, Any]:
+        return self.analyze_with_usage(context)[0]
+
+    def analyze_with_usage(self, context: dict[str, Any]) -> tuple[dict[str, Any], dict[str, int | None]]:
         response_payload = self.transport(
             _chat_completion_url(self.config.endpoint),
             {
@@ -45,7 +64,7 @@ class OpenAICompatibleCloudAIProvider:
             self._build_request(context),
             self.config.timeout_seconds,
         )
-        return normalize_cloud_ai_analysis(response_payload)
+        return normalize_cloud_ai_analysis(response_payload), _usage(response_payload)
 
     def audit_metadata(self) -> dict[str, str]:
         return {
@@ -80,11 +99,11 @@ def default_cloud_ai_transport(url: str, headers: dict[str, str], payload: dict[
         with request.urlopen(http_request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
-        raise CloudAIProviderError(f"managed AI provider returned HTTP {exc.code}") from exc
+        raise CloudAIProviderError(f"managed AI provider returned HTTP {exc.code}", status_code=exc.code) from exc
     except URLError as exc:
-        raise CloudAIProviderError(f"managed AI provider request failed: {exc.reason}") from exc
+        raise CloudAIProviderError(f"managed AI provider request failed: {exc.reason}", retryable=True) from exc
     except json.JSONDecodeError as exc:
-        raise CloudAIProviderError("managed AI provider returned invalid JSON") from exc
+        raise CloudAIProviderError("managed AI provider returned invalid JSON", retryable=False) from exc
 
 
 def normalize_cloud_ai_analysis(payload: dict[str, Any]) -> dict[str, Any]:
@@ -157,3 +176,21 @@ def _list_value(value: Any) -> list[Any]:
     if value is None:
         return []
     return [value]
+
+
+def _usage(payload: dict[str, Any]) -> dict[str, int | None]:
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return {"prompt_tokens": None, "completion_tokens": None, "total_tokens": None}
+
+    def as_int(value: Any) -> int | None:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "prompt_tokens": as_int(usage.get("prompt_tokens")),
+        "completion_tokens": as_int(usage.get("completion_tokens")),
+        "total_tokens": as_int(usage.get("total_tokens")),
+    }

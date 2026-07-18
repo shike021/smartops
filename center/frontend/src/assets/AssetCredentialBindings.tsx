@@ -29,7 +29,7 @@ type BindingFormValues = { credential_id: string; protocol: string; purpose: str
 type Props = {
   asset: AssetRow;
   credentials: CredentialRow[];
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   working: boolean;
   request: ApiRequest;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
@@ -52,7 +52,7 @@ export function AssetCredentialBindings({ asset, credentials, role, working, req
   const [adding, setAdding] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [form] = Form.useForm<BindingFormValues>();
-  const readonly = role === 'readonly_auditor';
+  const readonly = role !== 'system_admin' && role !== 'operations_user';
 
   async function loadBindings() {
     setLoading(true);

@@ -43,6 +43,7 @@ import {
   Settings2,
   LogOut,
   ShieldCheck,
+  UsersRound,
 } from 'lucide-react';
 import { AssetManagement } from './assets/AssetManagement';
 import type { AssetRow, CredentialRow } from './assets/AssetManagement';
@@ -55,12 +56,13 @@ import { InspectionManagement } from './inspections/InspectionManagement';
 import type { CollectionJobRow, CollectionRunRow, CollectionTemplate } from './inspections/InspectionManagement';
 import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
+import { UserManagement } from './users/UserManagement';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'settings';
+type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
 type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'license' | null;
-type AuthUser = { username: string; role: 'system_admin' | 'readonly_auditor'; role_label: string };
+type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 type LoginValues = { username: string; password: string };
 
 type RecentItem = {
@@ -275,6 +277,7 @@ const centerSectionText: Record<CenterSection, string> = {
   im: '消息接入',
   notifications: '通知设置',
   license: '许可证',
+  users: '用户管理',
   settings: '系统设置',
 };
 
@@ -497,10 +500,11 @@ function App() {
               { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '工单审批' },
               { key: 'audit', icon: <FileClock size={17} />, label: '操作历史' },
               { key: 'reports', icon: <ListChecks size={17} />, label: '报告中心' },
-              { key: 'im', icon: <Bell size={17} />, label: '消息接入' },
-              { key: 'notifications', icon: <Mail size={17} />, label: '通知设置' },
+              ...(currentUser.role === 'system_admin' ? [{ key: 'im', icon: <Bell size={17} />, label: '消息接入' }] : []),
+              ...(currentUser.role === 'system_admin' ? [{ key: 'notifications', icon: <Mail size={17} />, label: '通知设置' }] : []),
               { key: 'license', icon: <KeyRound size={17} />, label: '许可证' },
-              { key: 'settings', icon: <Settings2 size={17} />, label: '系统设置' },
+              ...(currentUser.role === 'system_admin' ? [{ key: 'users', icon: <UsersRound size={17} />, label: '用户管理' }] : []),
+              ...(currentUser.role === 'system_admin' ? [{ key: 'settings', icon: <Settings2 size={17} />, label: '系统设置' }] : []),
             ]}
           />
         </Layout.Sider>
@@ -524,7 +528,7 @@ function App() {
             </div>
           </Layout.Header>
           <Layout.Content className="content">
-            {currentUser.role === 'readonly_auditor' ? <Alert className="top-alert" type="info" showIcon message="当前为只读审计模式" description="可以查看全部运维数据和审计记录，但不能新增、审批、执行或修改配置。" /> : null}
+            {currentUser.role === 'operations_user' ? <Alert className="top-alert" type="info" showIcon message="当前为运维人员" description="可以管理日常资产、运行巡检、分析事件并发起审批；系统管理和审批决定由系统管理员处理。" /> : null}
             {error ? <Alert className="top-alert" type="warning" showIcon closable message="操作提示" description={error} onClose={() => setError(null)} /> : null}
             {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
             {renderCenterSection({
@@ -795,6 +799,8 @@ function renderCenterSection(ctx: RenderContext) {
       return renderNotificationSettings(ctx);
     case 'license':
       return renderLicense(ctx);
+    case 'users':
+      return renderUserManagement(ctx);
     case 'settings':
       return renderSystemSettings(ctx);
     case 'audit':
@@ -1154,7 +1160,7 @@ function renderIMChannels(ctx: RenderContext) {
 
 function renderReports(ctx: RenderContext) {
   const { payload, loading, working } = ctx;
-  const canManage = ctx.role === 'system_admin';
+  const canManage = ctx.role === 'system_admin' || ctx.role === 'operations_user';
   return (
     <>
       {canManage ? <PageActions>
@@ -1246,6 +1252,10 @@ function renderNotificationSettings(ctx: RenderContext) {
   return <NotificationSettings role={ctx.role} working={ctx.working} request={apiJson} runAction={ctx.runAction} />;
 }
 
+function renderUserManagement(ctx: RenderContext) {
+  return <UserManagement role={ctx.role} working={ctx.working} request={apiJson} runAction={ctx.runAction} />;
+}
+
 function renderRecentItems(ctx: RenderContext) {
   const items = ctx.payload.overview?.recent_items ?? [];
   return (
@@ -1302,6 +1312,7 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
     if (response.status === 401 && url !== '/api/auth/login') window.dispatchEvent(new Event('smartops-auth-expired'));
     throw new Error(toCustomerError(detail));
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -1445,7 +1456,7 @@ function CenterLogin({ form, loading, error, onFinish }: { form: FormInstance<Lo
       <main className="auth-shell">
         <section className="auth-panel" aria-label="SmartOps 本地中心登录">
           <div className="auth-brand"><span className="brand-mark">S</span><div><strong>SmartOps 本地中心</strong><small>客户运维管理平台</small></div></div>
-          <div className="auth-heading"><Typography.Title level={3}>登录本地中心</Typography.Title><Typography.Text type="secondary">使用管理员或只读审计员账号继续</Typography.Text></div>
+          <div className="auth-heading"><Typography.Title level={3}>登录本地中心</Typography.Title><Typography.Text type="secondary">使用系统管理员或运维人员账号继续</Typography.Text></div>
           {error ? <Alert type="error" showIcon message={error} /> : null}
           <Form form={form} layout="vertical" requiredMark={false} onFinish={onFinish}>
             <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}><Input autoComplete="username" placeholder="请输入用户名" /></Form.Item>

@@ -59,11 +59,11 @@ fi
 backup_postgres
 
 if [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; then
-  compose run --rm center-backend python -m scripts.migrate_database center
-  compose run --rm center-backend python -c "from scripts.migrate_secrets import migrate_legacy_secrets; print(migrate_legacy_secrets())"
+  compose run --rm --no-deps center-backend python -m scripts.migrate_database center
+  compose run --rm --no-deps center-backend python -c "from scripts.migrate_secrets import migrate_legacy_secrets; print(migrate_legacy_secrets())"
 fi
 if [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; then
-  compose run --rm cloud-backend python -m scripts.migrate_database cloud
+  compose run --rm --no-deps cloud-backend python -m scripts.migrate_database cloud
 fi
 
 if [ "$restart_workers" -eq 1 ] && { [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; }; then

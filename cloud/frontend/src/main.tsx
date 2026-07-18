@@ -28,10 +28,11 @@ import zhCN from 'antd/locale/zh_CN';
 import type { FormInstance } from 'antd';
 import { BarChart3, Bot, Boxes, Building2, ClipboardCopy, FileKey2, LogOut, PackageCheck, Plus, RadioTower, RefreshCcw, ScrollText, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { LicenseModelAccess, ModelManagement } from './ModelManagement';
+import { ModelGateway } from './ModelGateway';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CloudSection = 'overview' | 'customers' | 'licenses' | 'installations' | 'models' | 'packages' | 'audit';
+type CloudSection = 'overview' | 'customers' | 'licenses' | 'installations' | 'models' | 'gateway' | 'packages' | 'audit';
 type AuthUser = { username: string; role: 'cloud_admin'; role_label: string };
 type LoginValues = { username: string; password: string };
 
@@ -121,6 +122,7 @@ const cloudSectionText: Record<CloudSection, string> = {
   licenses: '许可证',
   installations: '安装实例',
   models: '模型管理',
+  gateway: '模型网关',
   packages: '发布包',
   audit: '云端审计',
 };
@@ -281,6 +283,7 @@ function App() {
               { key: 'licenses', icon: <FileKey2 size={17} />, label: '许可证' },
               { key: 'installations', icon: <RadioTower size={17} />, label: '安装实例' },
               { key: 'models', icon: <Bot size={17} />, label: '模型管理' },
+              { key: 'gateway', icon: <SlidersHorizontal size={17} />, label: '模型网关' },
               { key: 'packages', icon: <PackageCheck size={17} />, label: '发布包' },
               { key: 'audit', icon: <ScrollText size={17} />, label: '云端审计' },
             ]}
@@ -453,6 +456,8 @@ function renderCloudSection(ctx: RenderContext) {
       return renderInstallations(ctx);
     case 'models':
       return <ModelManagement />;
+    case 'gateway':
+      return <ModelGateway />;
     case 'packages':
       return renderPackages(ctx);
     case 'audit':
@@ -674,7 +679,7 @@ function renderLicenseTable(ctx: RenderContext) {
             render: (_, row: LicenseRow) => (
               <Space size={6}>
                 <Tooltip title="查看许可证详情"><Button aria-label="查看许可证详情" size="small" type="text" icon={<FileKey2 size={16} />} onClick={() => ctx.setDetail({ title: `许可证详情：${row.license_id}`, content: <JsonView data={row} /> })} /></Tooltip>
-                <Tooltip title="配置模型授权"><Button aria-label="配置模型授权" size="small" type="text" icon={<SlidersHorizontal size={16} />} onClick={() => ctx.setDetail({ title: `模型授权：${row.license_id}`, content: <LicenseModelAccess licenseId={row.license_id} /> })} /></Tooltip>
+                <Tooltip title="配置模型路由授权"><Button aria-label="配置模型路由授权" size="small" type="text" icon={<SlidersHorizontal size={16} />} onClick={() => ctx.setDetail({ title: `模型路由授权：${row.license_id}`, content: <LicenseModelAccess licenseId={row.license_id} /> })} /></Tooltip>
                 <Button size="small" onClick={() => ctx.copyText(row.license_id, '许可证 ID')}>复制</Button>
               </Space>
             ),

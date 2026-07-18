@@ -33,6 +33,35 @@ class LicenseStatusResponse(BaseModel):
     allowed_modes: list[str] = Field(default_factory=list)
 
 
+UserRole = Literal["system_admin", "operations_user"]
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    password: str = Field(min_length=8, max_length=128)
+    role: UserRole
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        return value.strip()
+
+
+class UserUpdate(BaseModel):
+    role: UserRole | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> UserUpdate:
+        if self.role is None and self.is_active is None:
+            raise PydanticCustomError("user_update", "至少提供一个要修改的字段")
+        return self
+
+
+class UserPasswordReset(BaseModel):
+    password: str = Field(min_length=8, max_length=128)
+
+
 class WeeklyReportRunRequest(BaseModel):
     target_date: date | None = None
 

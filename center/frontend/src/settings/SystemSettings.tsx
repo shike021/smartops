@@ -18,7 +18,7 @@ export type AIConfigStatus = {
 
 type Props = {
   config: AIConfigStatus | null;
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   roleLabel: string;
   working: boolean;
   request: ApiRequest;
@@ -92,7 +92,7 @@ export function SystemSettings({ config, role, roleLabel, working, request, runA
         <Space direction="vertical" size={10}>
           <Typography.Text>事件分析通过许可证绑定的托管通道调用，云端执行额度、频率和审计控制。</Typography.Text>
           <Typography.Text>敏感运维操作只能通过内置 R1 Playbook 发起，并且必须经过人工审批。</Typography.Text>
-          <Typography.Text>系统只保留系统管理员和只读审计员两级角色。</Typography.Text>
+          <Typography.Text>系统只保留系统管理员和运维人员两种身份。</Typography.Text>
         </Space>
       </div>
     </section>

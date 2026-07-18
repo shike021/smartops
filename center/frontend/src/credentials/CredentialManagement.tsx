@@ -24,7 +24,7 @@ type CredentialFormValues = {
 
 type Props = {
   credentials: CredentialRow[];
-  role: 'system_admin' | 'readonly_auditor';
+  role: 'system_admin' | 'operations_user';
   loading: boolean;
   working: boolean;
   request: ApiRequest;
@@ -92,7 +92,7 @@ export function CredentialManagement({ credentials, role, loading, working, requ
   const [editor, setEditor] = useState<{ mode: EditorMode; credential?: CredentialRow } | null>(null);
   const [form] = Form.useForm<CredentialFormValues>();
   const watchedType = Form.useWatch('auth_type', form);
-  const readonly = role === 'readonly_auditor';
+  const readonly = role !== 'system_admin';
   const authType = watchedType ?? editor?.credential?.auth_type ?? 'password';
   const validAuthType = (Object.keys(credentialTypeText) as CredentialType[]).includes(authType as CredentialType) ? authType as CredentialType : 'password';
 

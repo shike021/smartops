@@ -71,6 +71,13 @@ def test_install_migrates_before_starting_cloud_backend() -> None:
     assert "up -d postgres redis cloud-backend" not in install_script
 
 
+def test_migration_jobs_do_not_start_unmigrated_backend_dependencies() -> None:
+    migrate_script = (ROOT / "scripts/migrate.sh").read_text()
+
+    assert "compose run --rm --no-deps center-backend" in migrate_script
+    assert "compose run --rm --no-deps cloud-backend" in migrate_script
+
+
 def test_encryption_keys_are_generated_and_passed_to_their_own_backend_services() -> None:
     compose = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
     env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
@@ -101,6 +108,19 @@ def test_cloud_ai_credentials_are_injected_only_into_cloud_backend() -> None:
     assert "SMARTOPS_CLOUD_AI_API_KEY" not in compose["services"]["center-backend"]["environment"]
     assert "SMARTOPS_CLOUD_AI_ENDPOINT=" in env_example
     assert "SMARTOPS_CLOUD_AI_API_KEY=" in env_example
+
+
+def test_cloud_backend_image_installs_model_catalog_crypto_dependency() -> None:
+    dockerfile = (ROOT / "cloud/backend/Dockerfile").read_text()
+
+    assert "cryptography" in dockerfile
+
+
+def test_center_backend_image_installs_asset_import_spreadsheet_dependency() -> None:
+    dockerfile = (ROOT / "center/backend/Dockerfile").read_text()
+
+    assert "openpyxl" in dockerfile
+    assert "python-multipart" in dockerfile
 
 
 def test_demo_install_uses_preloaded_images_and_keeps_datastores_internal() -> None:
@@ -149,15 +169,16 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
     assert "center-raw-logs" in compose["volumes"]
 
 
-def test_model_assignment_ui_disables_every_unusable_option_and_requires_all_selected_models_to_be_usable() -> None:
+def test_model_route_assignment_ui_requires_a_usable_default_route() -> None:
     source = (ROOT / "cloud/frontend/src/ModelManagement.tsx").read_text()
 
-    assert "const selectedModelsAreUsable = selectedIds.length > 0" in source
-    assert "selectedModels.every((model) => isUsable(model, providerById.get(model.provider_id)))" in source
-    assert "const canSave = selectedModelsAreUsable && Boolean(defaultId) && usableModels.some" in source
+    assert "const selectedRoutesAreUsable = selectedIds.length > 0" in source
+    assert "selectedRoutes.every((route) => route.enabled && route.targets.some((target) => target.available))" in source
+    assert "const canSave = selectedRoutesAreUsable && Boolean(defaultId) && usableRoutes.some" in source
+    assert "/api/cloud/licenses/${licenseId}/ai-routes" in source
     assert "disabled: !usable" in source
     assert "disabled={saving || !canSave}" in source
-    assert "请选择已通过健康测试且启用的默认模型后保存。" in source
+    assert "请选择已启用且包含健康模型的默认路由后保存。" in source
 
 
 def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
@@ -667,6 +688,7 @@ def test_center_navigation_matches_product_information_architecture() -> None:
         "消息接入",
         "通知设置",
         "许可证",
+        "用户管理",
         "系统设置",
     )
 
@@ -674,6 +696,30 @@ def test_center_navigation_matches_product_information_architecture() -> None:
     assert positions == sorted(positions)
     assert "label: 'AI 服务'" not in source
     assert (ROOT / "center/frontend/src/settings/SystemSettings.tsx").exists()
+
+
+def test_center_user_management_is_a_real_role_aware_feature_page() -> None:
+    main = (ROOT / "center/frontend/src/main.tsx").read_text()
+    page_path = ROOT / "center/frontend/src/users/UserManagement.tsx"
+
+    assert page_path.exists()
+    source = page_path.read_text()
+    assert "label: '用户管理'" in main
+    assert "<UserManagement" in main
+    for endpoint in (
+        "/api/users",
+        "/reset-password",
+    ):
+        assert endpoint in source
+    for copy in (
+        "新增用户",
+        "系统管理员",
+        "运维人员",
+        "重置密码",
+        "删除用户",
+    ):
+        assert copy in source
+    assert "role === 'system_admin'" in source
 
 
 def test_frontend_entrypoints_delegate_feature_pages_to_modules() -> None:
@@ -706,10 +752,12 @@ def test_asset_detail_tabs_use_real_related_operational_data() -> None:
         assert signal in source
 
 
-def test_readonly_center_ui_hides_mutating_operational_actions() -> None:
+def test_center_role_ui_separates_daily_operations_from_admin_actions() -> None:
     source = _frontend_tsx_source("center/frontend")
 
+    assert "const canManage = role === 'system_admin' || role === 'operations_user'" in source
     assert "const canManage = role === 'system_admin'" in source
+    assert "currentUser.role === 'system_admin' ? [{ key: 'users'" in source
     for action in ("新建巡检任务", "AI 分析", "发起审批", "批准", "拒绝", "生成周报", "激活许可证", "手动心跳"):
         assert action in source
 
@@ -1019,6 +1067,13 @@ def test_center_ui_visual_baseline_is_product_grade() -> None:
     assert "box-shadow: none" in styles
 
 
+def test_asset_management_uses_selected_platform_default_port() -> None:
+    source = (ROOT / "center/frontend/src/assets/AssetManagement.tsx").read_text()
+
+    assert "onPlatformChange" in source
+    assert "platform.default_port" in source
+
+
 def test_cloud_ui_visual_baseline_is_product_grade() -> None:
     source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
     styles = (ROOT / "cloud/frontend/src/styles.css").read_text()
@@ -1083,6 +1138,19 @@ def test_cloud_management_pages_expose_customer_operational_actions() -> None:
         "筛选",
     ):
         assert action_copy in source
+
+
+def test_cloud_model_gateway_ui_exposes_routes_and_usage_records() -> None:
+    source = (ROOT / "cloud/frontend/src/ModelGateway.tsx").read_text()
+
+    for required in (
+        "模型路由",
+        "调用记录",
+        "/api/cloud/ai/routes",
+        "/api/cloud/ai/usage",
+        "备用模型",
+    ):
+        assert required in source
 
 
 def test_cloud_license_form_keeps_modal_open_when_create_fails() -> None:

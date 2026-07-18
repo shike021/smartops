@@ -17,7 +17,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { CheckCircle2, CircleAlert, KeyRound, Pencil, Plus, RefreshCcw, ShieldCheck, Trash2, Upload, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleAlert, KeyRound, Pencil, Plus, RefreshCcw, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 
 type Provider = {
   provider_id: string;
@@ -45,13 +45,20 @@ type Model = {
   last_test_error_category: string | null;
 };
 
-type LicenseModel = {
-  model_id: string;
+type LicenseRoute = {
+  route_id: string;
   alias: string;
-  capabilities: string[];
-  health: string | null;
-  available: boolean;
+  workload: string;
   is_default: boolean;
+};
+
+type Route = {
+  route_id: string;
+  name: string;
+  workload: string;
+  enabled: boolean;
+  target_count: number;
+  targets: Array<{ model_id: string; model_name: string; provider_name: string; priority: number; available: boolean }>;
 };
 
 type ProviderValues = { name: string; endpoint: string; enabled: boolean; api_key?: string };
@@ -303,9 +310,8 @@ export function ModelManagement() {
 }
 
 export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
-  const [models, setModels] = useState<Model[]>([]);
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [assigned, setAssigned] = useState<LicenseModel[]>([]);
+  const [routes, setRoutes] = useState<Route[]>([]);
+  const [assigned, setAssigned] = useState<LicenseRoute[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [defaultId, setDefaultId] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
@@ -316,16 +322,14 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [allModels, allProviders, assignments] = await Promise.all([
-        fetchItems<Model>('/api/cloud/ai/models'),
-        fetchItems<Provider>('/api/cloud/ai/providers'),
-        fetchItems<LicenseModel>(`/api/cloud/licenses/${licenseId}/models`),
+      const [allRoutes, assignments] = await Promise.all([
+        fetchItems<Route>('/api/cloud/ai/routes'),
+        fetchItems<LicenseRoute>(`/api/cloud/licenses/${licenseId}/ai-routes`),
       ]);
-      setModels(allModels);
-      setProviders(allProviders);
+      setRoutes(allRoutes);
       setAssigned(assignments);
-      setSelectedIds(assignments.map((item) => item.model_id));
-      setDefaultId(assignments.find((item) => item.is_default)?.model_id);
+      setSelectedIds(assignments.map((item) => item.route_id));
+      setDefaultId(assignments.find((item) => item.is_default)?.route_id);
       setError(null);
     } catch (reason) {
       setError(errorMessage(reason));
@@ -336,33 +340,32 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const providerById = useMemo(() => new Map(providers.map((provider) => [provider.provider_id, provider])), [providers]);
-  const assignedById = useMemo(() => new Map(assigned.map((item) => [item.model_id, item])), [assigned]);
-  const selectedModels = models.filter((model) => selectedIds.includes(model.model_id));
-  const usableModels = selectedModels.filter((model) => isUsable(model, providerById.get(model.provider_id)));
-  const selectedModelsAreUsable = selectedIds.length > 0
-    && selectedModels.length === selectedIds.length
-    && selectedModels.every((model) => isUsable(model, providerById.get(model.provider_id)));
-  const canSave = selectedModelsAreUsable && Boolean(defaultId) && usableModels.some((model) => model.model_id === defaultId);
+  const assignedById = useMemo(() => new Map(assigned.map((item) => [item.route_id, item])), [assigned]);
+  const selectedRoutes = routes.filter((route) => selectedIds.includes(route.route_id));
+  const usableRoutes = selectedRoutes.filter((route) => route.enabled && route.targets.some((target) => target.available));
+  const selectedRoutesAreUsable = selectedIds.length > 0
+    && selectedRoutes.length === selectedIds.length
+    && selectedRoutes.every((route) => route.enabled && route.targets.some((target) => target.available));
+  const canSave = selectedRoutesAreUsable && Boolean(defaultId) && usableRoutes.some((route) => route.route_id === defaultId);
 
   useEffect(() => {
-    if (defaultId && !usableModels.some((model) => model.model_id === defaultId)) setDefaultId(undefined);
-  }, [defaultId, usableModels]);
+    if (defaultId && !usableRoutes.some((route) => route.route_id === defaultId)) setDefaultId(undefined);
+  }, [defaultId, usableRoutes]);
 
   async function save() {
     if (!selectedIds.length) {
-      setError('请至少授权一个模型。');
+      setError('请至少授权一个模型路由。');
       return;
     }
     if (!defaultId) {
-      setError('请从已通过健康测试且可用的模型中选择一个默认模型。');
+      setError('请从可用模型路由中选择一个默认路由。');
       return;
     }
     setSaving(true);
     setError(null);
     try {
-      await apiJson(`/api/cloud/licenses/${licenseId}/models`, jsonRequest('PUT', { model_ids: selectedIds, default_model_id: defaultId }));
-      setNotice('许可证模型授权已更新');
+      await apiJson(`/api/cloud/licenses/${licenseId}/ai-routes`, jsonRequest('PUT', { route_ids: selectedIds, default_route_id: defaultId }));
+      setNotice('许可证模型路由授权已更新');
       await refresh();
     } catch (reason) {
       setError(errorMessage(reason));
@@ -373,46 +376,44 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
 
   return (
     <div className="license-model-access">
-      {error ? <Alert className="top-alert" type="warning" showIcon closable message="模型授权提示" description={error} onClose={() => setError(null)} /> : null}
+      {error ? <Alert className="top-alert" type="warning" showIcon closable message="模型路由授权提示" description={error} onClose={() => setError(null)} /> : null}
       {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
-      <Typography.Paragraph type="secondary">为该许可证配置可见模型和唯一默认模型。默认模型必须已启用且通过健康测试。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">为许可证配置允许使用的模型路由和唯一默认路由。真实模型与上游密钥只在云端模型网关维护。</Typography.Paragraph>
       <Select
         mode="multiple"
         allowClear
         loading={loading}
         value={selectedIds}
         onChange={(value) => setSelectedIds(value)}
-        placeholder="选择允许客户使用的模型"
+        placeholder="选择允许客户使用的模型路由"
         className="full-width"
-        options={models.map((model) => {
-          const provider = providerById.get(model.provider_id);
-          const assignment = assignedById.get(model.model_id);
-          const usable = isUsable(model, provider);
+        options={routes.map((route) => {
+          const assignment = assignedById.get(route.route_id);
+          const usable = route.enabled && route.targets.some((target) => target.available);
           return {
-            value: model.model_id,
-            label: `${model.display_name} | ${provider?.name ?? model.provider_id} | ${healthText(model.last_test_status)}${assignment?.is_default ? ' | 当前默认' : ''}`,
+            value: route.route_id,
+            label: `${route.name} | ${route.targets.length} 个模型目标${assignment?.is_default ? ' | 当前默认' : ''}`,
             disabled: !usable,
-            title: usable ? '可作为默认模型' : '未通过健康测试的模型不能作为默认模型',
+            title: usable ? '可作为默认路由' : '路由没有可用的健康模型',
           };
         })}
       />
       <div className="license-model-summary">
-        {selectedModels.length ? selectedModels.map((model) => {
-          const provider = providerById.get(model.provider_id);
-          return <div className="license-model-row" key={model.model_id}><div><strong>{model.display_name}</strong><span>{provider?.name ?? model.provider_id} · {model.capabilities.map(capabilityLabel).join('、') || '未标注能力'}</span></div><HealthSummary status={model.last_test_status} latency={model.last_test_latency_ms} errorCategory={model.last_test_error_category} /></div>;
-        }) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未选择模型" />}
+        {selectedRoutes.length ? selectedRoutes.map((route) => (
+          <div className="license-model-row" key={route.route_id}><div><strong>{route.name}</strong><span>{route.targets.length ? route.targets.map((target) => `${target.priority}. ${target.model_name}`).join('，') : '尚未配置模型目标'}</span></div><Tag color={route.enabled && route.targets.some((target) => target.available) ? 'green' : 'default'}>{route.enabled && route.targets.some((target) => target.available) ? '可用' : '不可用'}</Tag></div>
+        )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未选择模型路由" />}
       </div>
-      <Typography.Text className="license-model-label">默认模型</Typography.Text>
+      <Typography.Text className="license-model-label">默认模型路由</Typography.Text>
       <Select
         value={defaultId}
         onChange={setDefaultId}
         loading={loading}
-        placeholder="选择一个已通过健康测试的默认模型"
+        placeholder="选择一个可用的默认模型路由"
         className="full-width"
-        options={usableModels.map((model) => ({ value: model.model_id, label: `${model.display_name} | ${providerById.get(model.provider_id)?.name ?? model.provider_id}` }))}
+        options={usableRoutes.map((route) => ({ value: route.route_id, label: route.name }))}
       />
-      {!canSave ? <Typography.Text type="warning">请选择已通过健康测试且启用的默认模型后保存。</Typography.Text> : null}
-      <div className="license-model-actions"><Button icon={<RefreshCcw size={16} />} onClick={() => void refresh()}>刷新</Button><Button type="primary" icon={<Upload size={16} />} loading={saving} disabled={saving || !canSave} onClick={() => void save()}>保存授权</Button></div>
+      {!canSave ? <Typography.Text type="warning">请选择已启用且包含健康模型的默认路由后保存。</Typography.Text> : null}
+      <div className="license-model-actions"><Button icon={<RefreshCcw size={16} />} onClick={() => void refresh()}>刷新</Button><Button type="primary" loading={saving} disabled={saving || !canSave} onClick={() => void save()}>保存授权</Button></div>
     </div>
   );
 }
@@ -421,16 +422,6 @@ function HealthSummary({ status, latency, errorCategory }: { status: string | nu
   if (status === 'healthy') return <span className="health-summary health-ok"><CheckCircle2 size={15} />正常{latency !== null ? ` ${latency}ms` : ''}</span>;
   if (status === 'failed') return <span className="health-summary health-failed"><XCircle size={15} />失败{errorCategory ? `：${errorCategory}` : ''}</span>;
   return <span className="health-summary health-unknown"><CircleAlert size={15} />未测试</span>;
-}
-
-function isUsable(model: Model, provider?: Provider) {
-  return model.enabled && Boolean(provider?.enabled) && model.last_test_status === 'healthy';
-}
-
-function healthText(status: string | null) {
-  if (status === 'healthy') return '健康';
-  if (status === 'failed') return '失败';
-  return '未测试';
 }
 
 function capabilityLabel(value: string) {

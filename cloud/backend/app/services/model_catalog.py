@@ -5,7 +5,8 @@ import binascii
 import os
 import re
 import uuid
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from time import perf_counter
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -16,13 +17,27 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from cloud.backend.app.models import AIModel, AIProvider, CloudAuditLog, License, LicenseAIModel
+from cloud.backend.app.models import (
+    AIModel,
+    AIModelRoute,
+    AIModelRouteTarget,
+    AIProvider,
+    AIUsageRecord,
+    CloudAuditLog,
+    License,
+    LicenseAIModel,
+    LicenseAIModelRoute,
+)
 from cloud.backend.app.schemas import (
     AIModelCreate,
     AIModelUpdate,
+    AIModelRouteCreate,
+    AIModelRouteTargetsUpdate,
+    AIModelRouteUpdate,
     AIProviderCreate,
     AIProviderUpdate,
     LicenseAIModelsUpdate,
+    LicenseAIModelRoutesUpdate,
 )
 from cloud.backend.app.services.ai_gateway import CloudAIProviderError, CloudAITransport, OpenAICompatibleCloudAIConfig, OpenAICompatibleCloudAIProvider
 
@@ -35,6 +50,8 @@ class ModelCatalogError(Exception):
         *,
         provider_id: str | None = None,
         model_id: str | None = None,
+        route_id: str | None = None,
+        attempt_count: int = 0,
         status_category: str | None = None,
     ) -> None:
         super().__init__(detail)
@@ -42,7 +59,20 @@ class ModelCatalogError(Exception):
         self.status_code = status_code
         self.provider_id = provider_id
         self.model_id = model_id
+        self.route_id = route_id
+        self.attempt_count = attempt_count
         self.status_category = status_category
+
+
+@dataclass(frozen=True)
+class RoutedAnalysis:
+    response: dict[str, Any]
+    route_id: str | None
+    provider_id: str
+    model_id: str
+    attempt_count: int
+    latency_ms: int
+    usage: dict[str, int | None]
 
 
 def cloud_encryption_key() -> bytes:
@@ -107,6 +137,7 @@ class ModelCatalog:
             name=payload.name.strip(),
             endpoint=normalize_provider_endpoint(payload.endpoint),
             encrypted_api_key=encrypt_api_key(payload.api_key),
+            adapter_type=payload.adapter_type,
             enabled=payload.enabled,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
@@ -143,6 +174,8 @@ class ModelCatalog:
             provider.name = payload.name.strip()
         if "endpoint" in fields and payload.endpoint is not None:
             provider.endpoint = normalize_provider_endpoint(payload.endpoint)
+        if "adapter_type" in fields and payload.adapter_type is not None:
+            provider.adapter_type = payload.adapter_type
         if "api_key" in fields:
             provider.encrypted_api_key = encrypt_api_key(payload.api_key) if payload.api_key else ""
         if "enabled" in fields and payload.enabled is not None:
@@ -187,6 +220,135 @@ class ModelCatalog:
 
     def list_models(self) -> list[AIModel]:
         return list(self.session.scalars(select(AIModel).order_by(AIModel.created_at, AIModel.model_id)))
+
+    def create_route(self, payload: AIModelRouteCreate) -> AIModelRoute:
+        route = AIModelRoute(
+            route_id=f"route_{uuid.uuid4().hex}",
+            name=payload.name.strip(),
+            enabled=payload.enabled,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        self.session.add(route)
+        self._audit("ai_model_route_created", {"route_id": route.route_id})
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise ModelCatalogError("模型路由名称已存在", status_code=409) from exc
+        self.session.refresh(route)
+        return route
+
+    def list_routes(self) -> list[AIModelRoute]:
+        return list(self.session.scalars(select(AIModelRoute).order_by(AIModelRoute.created_at, AIModelRoute.route_id)))
+
+    def get_route(self, route_id: str) -> AIModelRoute:
+        route = self.session.get(AIModelRoute, route_id)
+        if route is None:
+            raise ModelCatalogError("模型路由不存在", status_code=404)
+        return route
+
+    def update_route(self, route_id: str, payload: AIModelRouteUpdate) -> AIModelRoute:
+        route = self.get_route(route_id)
+        fields = payload.model_fields_set
+        if "enabled" in fields and payload.enabled is False and self._route_is_referenced(route_id):
+            raise ModelCatalogError("模型路由仍被许可证授权引用，不能停用", status_code=409)
+        if "name" in fields and payload.name is not None:
+            route.name = payload.name.strip()
+        if "enabled" in fields and payload.enabled is not None:
+            route.enabled = payload.enabled
+        route.updated_at = datetime.utcnow()
+        self._audit("ai_model_route_updated", {"route_id": route_id})
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise ModelCatalogError("模型路由名称已存在", status_code=409) from exc
+        self.session.refresh(route)
+        return route
+
+    def delete_route(self, route_id: str) -> None:
+        route = self.get_route(route_id)
+        if self._route_is_referenced(route_id):
+            raise ModelCatalogError("模型路由仍被许可证授权引用，不能删除", status_code=409)
+        self.session.query(AIModelRouteTarget).filter(AIModelRouteTarget.route_id == route_id).delete(synchronize_session=False)
+        self.session.delete(route)
+        self._audit("ai_model_route_deleted", {"route_id": route_id})
+        self.session.commit()
+
+    def list_route_targets(self, route_id: str) -> list[tuple[AIModelRouteTarget, AIModel, AIProvider]]:
+        self.get_route(route_id)
+        return list(
+            self.session.execute(
+                select(AIModelRouteTarget, AIModel, AIProvider)
+                .join(AIModel, AIModel.model_id == AIModelRouteTarget.model_id)
+                .join(AIProvider, AIProvider.provider_id == AIModel.provider_id)
+                .where(AIModelRouteTarget.route_id == route_id)
+                .order_by(AIModelRouteTarget.priority, AIModelRouteTarget.model_id)
+            )
+        )
+
+    def replace_route_targets(self, route_id: str, payload: AIModelRouteTargetsUpdate) -> list[AIModelRouteTarget]:
+        self.get_route(route_id)
+        targets = list(payload.targets)
+        model_ids = [target.model_id for target in targets]
+        priorities = [target.priority for target in targets]
+        if len(model_ids) != len(set(model_ids)) or len(priorities) != len(set(priorities)):
+            raise ModelCatalogError("路由目标和优先级不能重复")
+        models = {model.model_id: model for model in self.session.scalars(select(AIModel).where(AIModel.model_id.in_(model_ids)))}
+        if len(models) != len(model_ids):
+            raise ModelCatalogError("路由目标包含不存在的模型")
+        for model_id in model_ids:
+            self._validate_license_model(models[model_id])
+        self.session.query(AIModelRouteTarget).filter(AIModelRouteTarget.route_id == route_id).delete(synchronize_session=False)
+        records = [
+            AIModelRouteTarget(route_id=route_id, model_id=target.model_id, priority=target.priority, created_at=datetime.utcnow())
+            for target in targets
+        ]
+        self.session.add_all(records)
+        self._audit("ai_model_route_targets_replaced", {"route_id": route_id, "model_ids": model_ids})
+        self.session.commit()
+        return records
+
+    def replace_license_routes(self, license_id: str, payload: LicenseAIModelRoutesUpdate) -> list[LicenseAIModelRoute]:
+        if self.session.get(License, license_id) is None:
+            raise ModelCatalogError("许可证不存在", status_code=404)
+        route_ids = list(dict.fromkeys(payload.route_ids))
+        if len(route_ids) != len(payload.route_ids) or payload.default_route_id not in route_ids:
+            raise ModelCatalogError("允许路由和默认路由配置无效")
+        routes = {route.route_id: route for route in self.session.scalars(select(AIModelRoute).where(AIModelRoute.route_id.in_(route_ids)))}
+        if len(routes) != len(route_ids):
+            raise ModelCatalogError("允许路由包含不存在的路由")
+        for route_id in route_ids:
+            route = routes[route_id]
+            if not route.enabled or not self.list_route_targets(route_id):
+                raise ModelCatalogError("路由必须启用且至少包含一个健康模型目标", status_code=409)
+        self.session.query(LicenseAIModelRoute).filter(LicenseAIModelRoute.license_id == license_id).delete(synchronize_session=False)
+        records = [
+            LicenseAIModelRoute(
+                license_id=license_id,
+                route_id=route_id,
+                is_default=route_id == payload.default_route_id,
+                created_at=datetime.utcnow(),
+            )
+            for route_id in route_ids
+        ]
+        self.session.add_all(records)
+        self._audit("license_ai_model_routes_updated", {"license_id": license_id, "route_ids": route_ids, "default_route_id": payload.default_route_id})
+        self.session.commit()
+        return records
+
+    def list_license_routes(self, license_id: str) -> list[tuple[LicenseAIModelRoute, AIModelRoute]]:
+        if self.session.get(License, license_id) is None:
+            raise ModelCatalogError("许可证不存在", status_code=404)
+        return list(
+            self.session.execute(
+                select(LicenseAIModelRoute, AIModelRoute)
+                .join(AIModelRoute, AIModelRoute.route_id == LicenseAIModelRoute.route_id)
+                .where(LicenseAIModelRoute.license_id == license_id)
+                .order_by(LicenseAIModelRoute.is_default.desc(), AIModelRoute.name)
+            )
+        )
 
     def get_model(self, model_id: str) -> AIModel:
         model = self.session.get(AIModel, model_id)
@@ -314,7 +476,9 @@ class ModelCatalog:
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
-        self.session.add_all([provider, model])
+        self.session.add(provider)
+        self.session.flush()
+        self.session.add(model)
         self.session.commit()
         try:
             self.test_provider(provider.provider_id, model.model_id, transport)
@@ -354,6 +518,174 @@ class ModelCatalog:
         self.session.commit()
         self.session.refresh(model)
         return model
+
+    def analyze_for_license(
+        self,
+        license_id: str,
+        installation_id: str,
+        context: dict[str, Any],
+        transport: CloudAITransport,
+    ) -> RoutedAnalysis:
+        route_association = self.session.scalar(
+            select(LicenseAIModelRoute)
+            .where(LicenseAIModelRoute.license_id == license_id, LicenseAIModelRoute.is_default.is_(True))
+            .limit(1)
+        )
+        if route_association is None:
+            provider, metadata = self.provider_for_license(license_id, transport)
+            started = perf_counter()
+            try:
+                response, usage = provider.analyze_with_usage(context)
+            except CloudAIProviderError as exc:
+                raise ModelCatalogError(
+                    "托管模型调用失败",
+                    status_code=502,
+                    provider_id=metadata["provider_id"],
+                    model_id=metadata["model_id"],
+                    status_category=exc.category,
+                ) from exc
+            return RoutedAnalysis(
+                response=response,
+                route_id=None,
+                provider_id=metadata["provider_id"],
+                model_id=metadata["model_id"],
+                attempt_count=1,
+                latency_ms=max(0, int((perf_counter() - started) * 1000)),
+                usage=usage,
+            )
+
+        route = self.get_route(route_association.route_id)
+        if not route.enabled:
+            raise ModelCatalogError(
+                "许可证默认模型路由不可用", status_code=503, route_id=route.route_id, status_category="routing_unavailable"
+            )
+        targets = self.list_route_targets(route.route_id)
+        if not targets:
+            raise ModelCatalogError(
+                "许可证默认模型路由未配置目标", status_code=503, route_id=route.route_id, status_category="routing_unassigned"
+            )
+
+        attempts = 0
+        last_error: CloudAIProviderError | None = None
+        last_provider_id: str | None = None
+        last_model_id: str | None = None
+        for _, model, provider in targets:
+            if not self._route_target_available(model, provider):
+                continue
+            attempts += 1
+            last_provider_id, last_model_id = provider.provider_id, model.model_id
+            started = perf_counter()
+            try:
+                upstream = self._provider_for_model(provider, model, transport)
+                response, usage = upstream.analyze_with_usage(context)
+            except CloudAIProviderError as exc:
+                last_error = exc
+                if exc.retryable:
+                    self._record_retryable_failure(provider)
+                    continue
+                raise ModelCatalogError(
+                    "托管模型调用失败",
+                    status_code=502,
+                    provider_id=provider.provider_id,
+                    model_id=model.model_id,
+                    route_id=route.route_id,
+                    attempt_count=attempts,
+                    status_category=exc.category,
+                ) from exc
+            self._record_provider_success(provider)
+            return RoutedAnalysis(
+                response=response,
+                route_id=route.route_id,
+                provider_id=provider.provider_id,
+                model_id=model.model_id,
+                attempt_count=attempts,
+                latency_ms=max(0, int((perf_counter() - started) * 1000)),
+                usage=usage,
+            )
+
+        status_category = last_error.category if last_error else "routing_unavailable"
+        raise ModelCatalogError(
+            "托管模型调用失败" if last_error else "托管模型路由当前没有可用目标",
+            status_code=502 if last_error else 503,
+            provider_id=last_provider_id,
+            model_id=last_model_id,
+            route_id=route.route_id,
+            attempt_count=attempts,
+            status_category=status_category,
+        )
+
+    def record_usage(
+        self,
+        *,
+        request_id: str,
+        license_id: str,
+        installation_id: str,
+        result: str,
+        status_category: str,
+        route_id: str | None,
+        provider_id: str | None,
+        model_id: str | None,
+        attempt_count: int,
+        latency_ms: int | None,
+        usage: dict[str, int | None] | None = None,
+    ) -> None:
+        values = usage or {}
+        self.session.add(
+            AIUsageRecord(
+                request_id=request_id,
+                license_id=license_id,
+                installation_id=installation_id,
+                route_id=route_id,
+                provider_id=provider_id,
+                model_id=model_id,
+                result=result,
+                status_category=status_category,
+                attempt_count=attempt_count,
+                latency_ms=latency_ms,
+                prompt_tokens=values.get("prompt_tokens"),
+                completion_tokens=values.get("completion_tokens"),
+                total_tokens=values.get("total_tokens"),
+                created_at=datetime.utcnow(),
+            )
+        )
+
+    def list_usage(self, *, license_id: str | None = None, installation_id: str | None = None, limit: int = 100) -> list[AIUsageRecord]:
+        statement = select(AIUsageRecord).order_by(AIUsageRecord.created_at.desc()).limit(max(1, min(limit, 500)))
+        if license_id:
+            statement = statement.where(AIUsageRecord.license_id == license_id)
+        if installation_id:
+            statement = statement.where(AIUsageRecord.installation_id == installation_id)
+        return list(self.session.scalars(statement))
+
+    def _provider_for_model(self, provider: AIProvider, model: AIModel, transport: CloudAITransport) -> OpenAICompatibleCloudAIProvider:
+        try:
+            api_key = decrypt_api_key(provider.encrypted_api_key)
+        except ModelCatalogError as exc:
+            raise CloudAIProviderError(exc.detail, retryable=False) from exc
+        return OpenAICompatibleCloudAIProvider(
+            OpenAICompatibleCloudAIConfig(endpoint=provider.endpoint, api_key=api_key, model=model.upstream_model_id),
+            transport=transport,
+        )
+
+    def _route_target_available(self, model: AIModel, provider: AIProvider) -> bool:
+        now = datetime.utcnow()
+        return bool(
+            provider.enabled
+            and model.enabled
+            and model.last_test_status == "healthy"
+            and (provider.circuit_open_until is None or provider.circuit_open_until <= now)
+        )
+
+    def _record_retryable_failure(self, provider: AIProvider) -> None:
+        provider.consecutive_retryable_failures += 1
+        if provider.consecutive_retryable_failures >= 3:
+            provider.circuit_open_until = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=2)
+        provider.updated_at = datetime.utcnow()
+
+    def _record_provider_success(self, provider: AIProvider) -> None:
+        provider.consecutive_retryable_failures = 0
+        provider.circuit_open_until = None
+        provider.updated_at = datetime.utcnow()
 
     def provider_for_license(self, license_id: str, transport: CloudAITransport) -> tuple[OpenAICompatibleCloudAIProvider, dict[str, str]]:
         if not self.session.scalar(select(AIProvider.provider_id).limit(1)):
@@ -419,6 +751,7 @@ class ModelCatalog:
         return bool(
             self.session.scalar(select(AIModel.model_id).where(AIModel.model_id == model_id, AIModel.is_global_default.is_(True)).limit(1))
             or self.session.scalar(select(LicenseAIModel.model_id).where(LicenseAIModel.model_id == model_id).limit(1))
+            or self.session.scalar(select(AIModelRouteTarget.model_id).where(AIModelRouteTarget.model_id == model_id).limit(1))
         )
 
     def _provider_is_referenced(self, provider_id: str) -> bool:
@@ -431,6 +764,19 @@ class ModelCatalog:
                 .join(AIModel, AIModel.model_id == LicenseAIModel.model_id)
                 .where(AIModel.provider_id == provider_id)
                 .limit(1)
+            )
+            or self.session.scalar(
+                select(AIModelRouteTarget.model_id)
+                .join(AIModel, AIModel.model_id == AIModelRouteTarget.model_id)
+                .where(AIModel.provider_id == provider_id)
+                .limit(1)
+            )
+        )
+
+    def _route_is_referenced(self, route_id: str) -> bool:
+        return bool(
+            self.session.scalar(
+                select(LicenseAIModelRoute.route_id).where(LicenseAIModelRoute.route_id == route_id).limit(1)
             )
         )
 
@@ -463,6 +809,7 @@ def provider_to_dict(provider: AIProvider) -> dict[str, object]:
         "provider_id": provider.provider_id,
         "name": provider.name,
         "endpoint": provider.endpoint,
+        "adapter_type": provider.adapter_type,
         "enabled": provider.enabled,
         "api_key_configured": bool(provider.encrypted_api_key),
         "created_at": provider.created_at.isoformat(),
@@ -471,6 +818,7 @@ def provider_to_dict(provider: AIProvider) -> dict[str, object]:
         "last_test_status": provider.last_test_status,
         "last_test_latency_ms": provider.last_test_latency_ms,
         "last_test_error_category": provider.last_test_error_category,
+        "circuit_open": bool(provider.circuit_open_until and provider.circuit_open_until > datetime.utcnow()),
     }
 
 
@@ -500,4 +848,55 @@ def license_model_to_dict(association: LicenseAIModel, model: AIModel) -> dict[s
         "health": model.last_test_status,
         "available": bool(model.enabled and model.last_test_status == "healthy"),
         "is_default": association.is_default,
+    }
+
+
+def route_to_dict(route: AIModelRoute, targets: list[tuple[AIModelRouteTarget, AIModel, AIProvider]] | None = None) -> dict[str, object]:
+    return {
+        "route_id": route.route_id,
+        "name": route.name,
+        "workload": route.workload,
+        "enabled": route.enabled,
+        "target_count": len(targets or []),
+        "targets": [
+            {
+                "model_id": model.model_id,
+                "model_name": model.display_name,
+                "provider_name": provider.name,
+                "priority": target.priority,
+                "available": bool(model.enabled and provider.enabled and model.last_test_status == "healthy" and not (provider.circuit_open_until and provider.circuit_open_until > datetime.utcnow())),
+            }
+            for target, model, provider in (targets or [])
+        ],
+        "created_at": route.created_at.isoformat(),
+        "updated_at": route.updated_at.isoformat(),
+    }
+
+
+def license_route_to_dict(association: LicenseAIModelRoute, route: AIModelRoute) -> dict[str, object]:
+    return {
+        "route_id": route.route_id,
+        "alias": route.name,
+        "workload": route.workload,
+        "enabled": route.enabled,
+        "is_default": association.is_default,
+    }
+
+
+def usage_to_dict(record: AIUsageRecord) -> dict[str, object]:
+    return {
+        "request_id": record.request_id,
+        "license_id": record.license_id,
+        "installation_id": record.installation_id,
+        "route_id": record.route_id,
+        "provider_id": record.provider_id,
+        "model_id": record.model_id,
+        "result": record.result,
+        "status_category": record.status_category,
+        "attempt_count": record.attempt_count,
+        "latency_ms": record.latency_ms,
+        "prompt_tokens": record.prompt_tokens,
+        "completion_tokens": record.completion_tokens,
+        "total_tokens": record.total_tokens,
+        "created_at": record.created_at.isoformat(),
     }

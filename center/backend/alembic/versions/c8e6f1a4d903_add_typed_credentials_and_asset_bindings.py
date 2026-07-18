@@ -21,6 +21,29 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _bindings_table() -> sa.TableClause:
+    return sa.table(
+        "asset_credential_bindings",
+        sa.column("binding_id", sa.String),
+        sa.column("asset_id", sa.String),
+        sa.column("credential_id", sa.String),
+        sa.column("protocol", sa.String),
+        sa.column("purpose", sa.String),
+        sa.column("username_override", sa.String),
+        sa.column("is_default", sa.Boolean),
+        sa.column("created_at", sa.DateTime),
+        sa.column("updated_at", sa.DateTime),
+    )
+
+
+def _default_ssh_bindings_query() -> sa.Select:
+    bindings = _bindings_table()
+    return sa.select(bindings.c.asset_id).where(
+        bindings.c.protocol == "ssh",
+        bindings.c.is_default.is_(True),
+    )
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     inspector = inspect(bind)
@@ -74,20 +97,9 @@ def upgrade() -> None:
     credentials = {row[0] for row in bind.execute(sa.text("SELECT credential_id FROM credentials"))}
     existing_asset_ids = {
         row[0]
-        for row in bind.execute(sa.text("SELECT asset_id FROM asset_credential_bindings WHERE protocol = 'ssh' AND is_default = 1"))
+        for row in bind.execute(_default_ssh_bindings_query())
     }
-    bindings = sa.table(
-        "asset_credential_bindings",
-        sa.column("binding_id", sa.String),
-        sa.column("asset_id", sa.String),
-        sa.column("credential_id", sa.String),
-        sa.column("protocol", sa.String),
-        sa.column("purpose", sa.String),
-        sa.column("username_override", sa.String),
-        sa.column("is_default", sa.Boolean),
-        sa.column("created_at", sa.DateTime),
-        sa.column("updated_at", sa.DateTime),
-    )
+    bindings = _bindings_table()
     rows = []
     for asset_id, credential_id in bind.execute(sa.text("SELECT asset_id, credential_id FROM assets WHERE credential_id IS NOT NULL")):
         if credential_id not in credentials or asset_id in existing_asset_ids:

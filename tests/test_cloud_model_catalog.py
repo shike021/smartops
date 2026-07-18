@@ -234,6 +234,8 @@ def test_cloud_model_catalog_revision_creates_relational_constraints(tmp_path: P
 
 def test_legacy_env_import_tests_provider_at_startup_then_promotes_and_associates_existing_licenses(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
     initialize_database(engine)
     captured: list[dict[str, object]] = []
 

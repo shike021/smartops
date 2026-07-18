@@ -10,6 +10,7 @@ from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import Column, Integer, Table, create_engine, inspect, text
+from sqlalchemy.dialects import postgresql
 
 from center.backend.app.models import Base as CenterBase
 from scripts.migration_contracts import CURRENT_BASELINE_CONTRACTS, SchemaContract
@@ -135,6 +136,24 @@ def test_center_and_cloud_revision_chains_create_empty_sqlite_databases(tmp_path
         assert f"{component}_alembic_version" in table_names
 
 
+def test_center_role_migration_converts_readonly_auditors_to_operations_users(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'center-role-migration.db'}"
+    _upgrade_center_revision(database_url, "9b1c7d4e2a60")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO users (username, password_hash, role, is_active, created_at) "
+                "VALUES ('legacy-audit', 'hash', 'readonly_auditor', 1, CURRENT_TIMESTAMP)"
+            )
+        )
+
+    _upgrade("center", database_url)
+
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT role FROM users WHERE username = 'legacy-audit'")) == "operations_user"
+
+
 def test_unversioned_current_schema_is_stamped_without_losing_existing_data(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'legacy-center.db'}"
     _upgrade_center_revision(database_url, "54e9a15b0d3a")
@@ -154,6 +173,45 @@ def test_unversioned_current_schema_is_stamped_without_losing_existing_data(tmp_
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT username FROM users")) == "legacy-admin"
         assert connection.scalar(text("SELECT version_num FROM center_alembic_version"))
+
+
+def test_unversioned_center_schema_normalizes_nullable_verification_result(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'nullable-verification-center.db'}"
+    _upgrade_center_revision(database_url, "54e9a15b0d3a")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE center_alembic_version"))
+        _replace_table(
+            connection,
+            "action_runs",
+            """
+            CREATE TABLE action_runs (
+                action_run_id VARCHAR(64) NOT NULL PRIMARY KEY,
+                approval_request_id VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                stdout TEXT,
+                stderr TEXT,
+                exit_code INTEGER,
+                verification_result JSON DEFAULT '{}'
+            )
+            """,
+        )
+        connection.execute(
+            text(
+                "INSERT INTO action_runs (action_run_id, approval_request_id, status, verification_result) "
+                "VALUES ('legacy-action', 'legacy-approval', 'success', NULL)"
+            )
+        )
+
+    import_module("scripts.migrate_database").upgrade_database("center", database_url)
+
+    verification_column = next(
+        column for column in inspect(engine).get_columns("action_runs") if column["name"] == "verification_result"
+    )
+    with engine.connect() as connection:
+        assert verification_column["nullable"] is False
+        assert connection.scalar(text("SELECT verification_result FROM action_runs")) == "{}"
+        assert connection.scalar(text("SELECT version_num FROM center_alembic_version")) == _head_revision("center")
 
 
 def test_current_baseline_stamps_when_future_orm_metadata_is_present(tmp_path: Path) -> None:
@@ -322,6 +380,20 @@ def test_legacy_normalization_emits_postgresql_assets_foreign_key(monkeypatch: p
     )
 
 
+def test_credential_binding_migration_uses_native_postgresql_boolean_expression() -> None:
+    revision = import_module(
+        "center.backend.alembic.versions.c8e6f1a4d903_add_typed_credentials_and_asset_bindings"
+    )
+
+    statement = revision._default_ssh_bindings_query()
+    compiled = str(
+        statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    ).lower()
+
+    assert "is_default is true" in compiled
+    assert "is_default = 1" not in compiled
+
+
 @pytest.mark.parametrize(
     ("component", "revision"),
     (("center", "54e9a15b0d3a"), ("cloud", "ceb23b0084cb")),
@@ -391,6 +463,22 @@ def test_partial_index_contract_accepts_equivalent_postgresql_any_predicate() ->
             ("collection_runs", "uq_collection_runs_one_active_per_job"): (
                 "(status)::text = ANY ((ARRAY['queued'::character varying, "
                 "'running'::character varying])::text[])"
+            )
+        },
+    )
+
+    assert contract.mismatch_details(inspector) == []
+
+
+def test_partial_index_contract_accepts_reflected_postgresql_outer_parentheses() -> None:
+    contract = CURRENT_BASELINE_CONTRACTS["center"]
+    inspector = _ContractInspector(
+        contract,
+        dialect_name="postgresql",
+        index_predicate_overrides={
+            ("collection_runs", "uq_collection_runs_one_active_per_job"): (
+                "((status)::text = ANY ((ARRAY['queued'::character varying, "
+                "'running'::character varying])::text[]))"
             )
         },
     )

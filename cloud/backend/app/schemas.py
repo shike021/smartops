@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -33,6 +35,7 @@ class AIProviderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     endpoint: str = Field(min_length=1, max_length=1024)
     api_key: str = Field(min_length=1, max_length=2048)
+    adapter_type: Literal["openai_compatible"] = "openai_compatible"
     enabled: bool = True
 
 
@@ -40,6 +43,7 @@ class AIProviderUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     endpoint: str | None = Field(default=None, min_length=1, max_length=1024)
     api_key: str | None = Field(default=None, max_length=2048)
+    adapter_type: Literal["openai_compatible"] | None = None
     enabled: bool | None = None
 
 
@@ -65,3 +69,27 @@ class AIProviderTestRequest(BaseModel):
 class LicenseAIModelsUpdate(BaseModel):
     model_ids: list[str] = Field(min_length=1)
     default_model_id: str = Field(min_length=1, max_length=64)
+
+
+class AIModelRouteCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    enabled: bool = True
+
+
+class AIModelRouteUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    enabled: bool | None = None
+
+
+class AIModelRouteTargetInput(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+    priority: int = Field(ge=1, le=100)
+
+
+class AIModelRouteTargetsUpdate(BaseModel):
+    targets: list[AIModelRouteTargetInput] = Field(min_length=1, max_length=10)
+
+
+class LicenseAIModelRoutesUpdate(BaseModel):
+    route_ids: list[str] = Field(min_length=1, max_length=20)
+    default_route_id: str = Field(min_length=1, max_length=64)

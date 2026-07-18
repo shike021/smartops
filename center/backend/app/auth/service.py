@@ -6,7 +6,7 @@ from datetime import datetime
 
 from fastapi import Depends, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.auth import hash_password, hash_session_token, new_session_token, session_expiry, verify_password
@@ -16,9 +16,15 @@ from center.backend.app.models import AuthSession, User
 
 
 CENTER_SESSION_COOKIE = "smartops_center_session"
-ROLE_LABELS = {"system_admin": "系统管理员", "readonly_auditor": "只读审计员"}
+ROLE_LABELS = {"system_admin": "系统管理员", "operations_user": "运维人员"}
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _PUBLIC_PATHS = {"/health", "/api/auth/login", "/api/license/activate", "/api/license/activate-key"}
+_OPERATIONS_WRITE_PREFIXES = (
+    "/api/assets",
+    "/api/asset-platforms",
+    "/api/asset-nodes",
+    "/api/collection/jobs",
+)
 
 
 class LoginRequest(BaseModel):
@@ -37,21 +43,11 @@ class AuthenticatedCenterUser:
 
 
 def authenticate(payload: LoginRequest, session: Session) -> tuple[AuthenticatedCenterUser, str]:
-    configured = _configured_accounts().get(payload.username)
-    if configured is None or not configured[1] or payload.password != configured[1]:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
-
-    role, configured_password = configured
+    _bootstrap_configured_accounts(session)
     user = session.scalar(select(User).where(User.username == payload.username))
-    if user is None:
-        user = User(username=payload.username, password_hash=hash_password(configured_password), role=role)
-        session.add(user)
-        session.flush()
-    else:
-        if not verify_password(user.password_hash, configured_password):
-            user.password_hash = hash_password(configured_password)
-        user.role = role
-        user.is_active = True
+    if user is None or not user.is_active or not verify_password(user.password_hash, payload.password):
+        session.rollback()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
 
     session.execute(delete(AuthSession).where(AuthSession.expires_at <= datetime.utcnow()))
     token = new_session_token()
@@ -79,8 +75,11 @@ def require_center_access(request: Request, session: Session = Depends(get_sessi
     current = _current_user(request, session)
     if current is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录 SmartOps 本地中心")
-    if current.role == "readonly_auditor" and request.method not in _SAFE_METHODS and request.url.path != "/api/auth/logout":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前账号为只读审计员，无权执行此操作")
+    if current.role == "operations_user" and not _operations_access_allowed(request.method, request.url.path):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="当前账号为运维人员，无权执行系统管理或审批操作",
+        )
     request.state.current_user = current
     set_authenticated_actor(current.id, current.username, current.role)
     return current
@@ -131,11 +130,44 @@ def _configured_accounts() -> dict[str, tuple[str, str]]:
             os.getenv("SMARTOPS_CENTER_ADMIN_PASSWORD", ""),
         )
     }
-    auditor_username = os.getenv("SMARTOPS_CENTER_AUDITOR_USERNAME", "audit")
-    auditor_password = os.getenv("SMARTOPS_CENTER_AUDITOR_PASSWORD", "")
-    if auditor_password:
-        accounts[auditor_username] = ("readonly_auditor", auditor_password)
+    operator_username = os.getenv("SMARTOPS_CENTER_OPERATOR_USERNAME") or os.getenv(
+        "SMARTOPS_CENTER_AUDITOR_USERNAME", "operator"
+    )
+    operator_password = os.getenv("SMARTOPS_CENTER_OPERATOR_PASSWORD") or os.getenv(
+        "SMARTOPS_CENTER_AUDITOR_PASSWORD", ""
+    )
+    if operator_password:
+        accounts[operator_username] = ("operations_user", operator_password)
     return accounts
+
+
+def _operations_access_allowed(method: str, path: str) -> bool:
+    if path == "/api/auth/logout":
+        return True
+    if path.startswith("/api/users"):
+        return False
+    if method in _SAFE_METHODS:
+        return True
+    if path.startswith(_OPERATIONS_WRITE_PREFIXES):
+        return True
+    if path.startswith("/api/incidents/") and path.endswith(("/analyze", "/approval-requests")):
+        return method == "POST"
+    if path == "/api/reports/weekly/run":
+        return method == "POST"
+    return False
+
+
+def is_builtin_username(username: str) -> bool:
+    return username in _configured_accounts()
+
+
+def _bootstrap_configured_accounts(session: Session) -> None:
+    if session.scalar(select(func.count()).select_from(User)):
+        return
+    for username, (role, password) in _configured_accounts().items():
+        if password:
+            session.add(User(username=username, password_hash=hash_password(password), role=role, is_active=True))
+    session.flush()
 
 
 def _session_ttl_hours() -> int:

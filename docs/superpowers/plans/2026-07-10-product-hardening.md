@@ -126,7 +126,7 @@
 - Create: Alembic revisions for users, roles, sessions and approval-token consumption
 - Test: `tests/test_center_auth.py`, `tests/test_cloud_auth.py`
 
-**Role scope:** 本地中心固定为`系统管理员`和`只读审计员`两级；云授权后台只保留一个内部管理员身份。完整约束见 `docs/superpowers/specs/2026-07-11-authentication-design.md`。
+**Role scope:** 本地中心固定为`系统管理员`和`运维人员`两种身份；云授权后台只保留一个内部管理员身份。完整约束见 `docs/superpowers/specs/2026-07-11-authentication-design.md`。
 
 - [ ] **Step 1: Add failing tests** for bootstrap admin, Argon2id password verification, login, logout, expired session and role denial.
 - [ ] **Step 2: Implement authenticated sessions** and require authentication on every management API except health, activation and one-time public approval.

@@ -72,6 +72,9 @@ from center.backend.app.schemas import (
     SMTPConfigurationUpdate,
     SMTPTestRequest,
     NotificationPoliciesUpdate,
+    UserCreate,
+    UserPasswordReset,
+    UserUpdate,
     WeeklyReportRunRequest,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
@@ -118,6 +121,7 @@ from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.services.smtp_notifications import SMTPNotificationError, SMTPNotificationRepository, delivery_to_dict, policies_to_dict, smtp_configuration_to_dict, smtp_password, test_smtp_configuration
+from center.backend.app.services.users import UserManagementError, UserRepository, user_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner, resolve_ssh_connection_config
 from center.backend.app.worker.collection import (
@@ -252,6 +256,60 @@ def auth_logout(request: Request, response: Response, session: Session = Depends
     logout(request, session)
     response.delete_cookie(CENTER_SESSION_COOKIE, path="/")
     return {"status": "ok"}
+
+
+def _user_repository(request: Request, session: Session) -> UserRepository:
+    return UserRepository(session, current_user(request, session))
+
+
+def _raise_user_error(exc: UserManagementError) -> None:
+    raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.get("/api/users")
+def list_users(request: Request, session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
+    repository = _user_repository(request, session)
+    return {"items": [user_to_dict(user, repository.actor.id) for user in repository.list()]}
+
+
+@app.post("/api/users", status_code=status.HTTP_201_CREATED)
+def create_user(payload: UserCreate, request: Request, session: Session = Depends(get_session)) -> dict[str, object]:
+    repository = _user_repository(request, session)
+    try:
+        user = repository.create(username=payload.username, password=payload.password, role=payload.role)
+    except UserManagementError as exc:
+        _raise_user_error(exc)
+    return user_to_dict(user, repository.actor.id)
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(user_id: int, payload: UserUpdate, request: Request, session: Session = Depends(get_session)) -> dict[str, object]:
+    repository = _user_repository(request, session)
+    try:
+        user = repository.update(user_id, role=payload.role, is_active=payload.is_active)
+    except UserManagementError as exc:
+        _raise_user_error(exc)
+    return user_to_dict(user, repository.actor.id)
+
+
+@app.post("/api/users/{user_id}/reset-password")
+def reset_user_password(user_id: int, payload: UserPasswordReset, request: Request, session: Session = Depends(get_session)) -> dict[str, object]:
+    repository = _user_repository(request, session)
+    try:
+        user = repository.reset_password(user_id, payload.password)
+    except UserManagementError as exc:
+        _raise_user_error(exc)
+    return user_to_dict(user, repository.actor.id)
+
+
+@app.delete("/api/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(user_id: int, request: Request, session: Session = Depends(get_session)) -> Response:
+    repository = _user_repository(request, session)
+    try:
+        repository.delete(user_id)
+    except UserManagementError as exc:
+        _raise_user_error(exc)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/api/license/activate", response_model=LicenseStatusResponse)

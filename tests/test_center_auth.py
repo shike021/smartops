@@ -23,8 +23,8 @@ def _client(monkeypatch) -> tuple[TestClient, object]:
     monkeypatch.setenv("SMARTOPS_AUTH_DISABLED", "0")
     monkeypatch.setenv("SMARTOPS_CENTER_ADMIN_USERNAME", "admin")
     monkeypatch.setenv("SMARTOPS_CENTER_ADMIN_PASSWORD", "Center-Admin-2026!")
-    monkeypatch.setenv("SMARTOPS_CENTER_AUDITOR_USERNAME", "audit")
-    monkeypatch.setenv("SMARTOPS_CENTER_AUDITOR_PASSWORD", "Center-Audit-2026!")
+    monkeypatch.setenv("SMARTOPS_CENTER_OPERATOR_USERNAME", "operator")
+    monkeypatch.setenv("SMARTOPS_CENTER_OPERATOR_PASSWORD", "Center-Operator-2026!")
     app.dependency_overrides[get_session] = override_session
     return TestClient(app), session_factory
 
@@ -70,23 +70,33 @@ def test_center_admin_login_logout_and_argon2_password(monkeypatch) -> None:
         app.dependency_overrides.clear()
 
 
-def test_center_auditor_can_read_but_cannot_write(monkeypatch) -> None:
+def test_center_operator_can_perform_daily_work_but_not_admin_actions(monkeypatch) -> None:
     client, _ = _client(monkeypatch)
     try:
         logged_in = client.post(
             "/api/auth/login",
-            json={"username": "audit", "password": "Center-Audit-2026!"},
+            json={"username": "operator", "password": "Center-Operator-2026!"},
         )
         assert logged_in.status_code == 200
-        assert logged_in.json()["role"] == "readonly_auditor"
+        assert logged_in.json()["role"] == "operations_user"
+        assert logged_in.json()["role_label"] == "运维人员"
         assert client.get("/api/assets").status_code == 200
 
-        denied = client.post(
+        daily_action = client.post("/api/assets/missing/test-ssh")
+        assert daily_action.status_code == 404
+
+        denied_user_management = client.get("/api/users")
+        assert denied_user_management.status_code == 403
+        assert denied_user_management.json()["detail"] == "当前账号为运维人员，无权执行系统管理或审批操作"
+
+        denied_credentials = client.post(
             "/api/credentials",
             json={"name": "blocked", "username": "root", "auth_type": "password", "secret_ref": "secret"},
         )
-        assert denied.status_code == 403
-        assert denied.json()["detail"] == "当前账号为只读审计员，无权执行此操作"
+        assert denied_credentials.status_code == 403
+
+        denied_approval = client.post("/api/approvals/apr_missing/approve")
+        assert denied_approval.status_code == 403
     finally:
         app.dependency_overrides.clear()
 
