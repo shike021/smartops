@@ -51,8 +51,7 @@ def test_online_compose_and_install_scripts_are_present() -> None:
     assert "/api/license/activate-key" in install_script
     assert "SMARTOPS_LICENSE_KEY" in install_script
     assert "SMARTOPS_CLOUD_URL" in install_script
-    assert "center.backend.app.db.session" in migrate_script
-    assert "cloud.backend.app.db.session" in migrate_script
+    assert "scripts.migrate_database" in migrate_script
     assert "docker compose down" in uninstall_script
 
 

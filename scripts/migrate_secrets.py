@@ -3,12 +3,11 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from aiops_common.secret_envelope import upgrade_secret_envelope
-from center.backend.app.db.session import SessionLocal, engine, initialize_database
+from center.backend.app.db.session import SessionLocal
 from center.backend.app.models import Credential, IMChannel, LicenseStatus
 
 
 def migrate_legacy_secrets() -> dict[str, int]:
-    initialize_database(engine)
     counts = {"credentials": 0, "im_channels": 0, "license_tokens": 0}
     with SessionLocal() as session:
         for credential in session.scalars(select(Credential)):

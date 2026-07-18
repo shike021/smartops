@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
-from center.backend.app.db.session import SessionLocal, engine, initialize_database
+from center.backend.app.db.session import SessionLocal
 from center.backend.app.im.webhook import send_webhook
 from center.backend.app.models import (
     IMChannel,
@@ -128,7 +128,6 @@ def send_incident_notification(
 
 
 def execute_incident_notification_message(delivery_id: str) -> dict[str, str]:
-    initialize_database(engine)
     return send_incident_notification(delivery_id)
 
 

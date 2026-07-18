@@ -555,7 +555,6 @@ def test_scheduled_collection_rolls_back_and_audits_sanitized_cycle_failure(
     session.rollback = recording_rollback  # type: ignore[method-assign]
     session.commit = recording_commit  # type: ignore[method-assign]
     monkeypatch.setattr(scheduler_service, "SessionLocal", lambda: session)
-    monkeypatch.setattr(scheduler_service, "initialize_database", lambda _engine: None)
     monkeypatch.setattr(
         scheduler_service,
         "dispatch_due_collection_jobs",

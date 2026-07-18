@@ -820,7 +820,6 @@ def test_production_collection_message_factory_passes_real_database_ssh_executor
         return {"run_id": run_id, "status": "ignored"}
 
     monkeypatch.setattr(collection_worker, "SessionLocal", session_factory)
-    monkeypatch.setattr(collection_worker, "initialize_database", lambda _engine: None)
     monkeypatch.setattr(collection_worker, "get_raw_log_store", lambda: FileRawLogStore(tmp_path))
     monkeypatch.setattr(collection_worker, "run_collection_job_worker", recording_worker)
 

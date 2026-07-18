@@ -43,6 +43,5 @@ SessionLocal = create_session_factory(engine)
 
 
 def get_session() -> Iterator[Session]:
-    initialize_database(engine)
     with SessionLocal() as session:
         yield session

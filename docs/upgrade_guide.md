@@ -7,11 +7,11 @@ Commercial v1 upgrades are online Docker Compose upgrades. Offline packages and 
 ## Upgrade Steps
 
 1. Review the new `deploy/release/manifest.yaml`.
-2. Back up the PostgreSQL volume or database before replacing files.
+2. Set `SMARTOPS_MIGRATION_BACKUP_DIR` when the default `backups/` directory is not suitable; `scripts/migrate.sh` creates a timestamped `pg_dump` and refuses to upgrade when that backup fails.
 3. Extract the new `smartops-commercial-v1-online-*.tar.gz` over a staging directory.
 4. Preserve the existing `deploy/docker-compose/.env`.
 5. Run `scripts/install.sh` to rebuild and restart services.
-6. Run `scripts/migrate.sh` to apply database schema updates.
+6. Run `scripts/migrate.sh all` to apply the combined deployment's center and cloud Alembic chains. For split deployments, run `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` or `SMARTOPS_MIGRATION_ENV_FILE=./.env.cloud scripts/migrate.sh cloud`.
 7. Verify:
    - `GET /health` on center and cloud backends.
    - `GET /api/license/status` on the local center.
@@ -32,4 +32,4 @@ If an upgrade fails before migrations, restore the previous package directory an
 
 ## Compatibility Notes
 
-Commercial v1 includes lightweight schema migration support for additive local-center columns used by SSH credentials, Playbook approval parameters, and action-run verification results. Destructive schema changes must be handled by explicit release notes in later versions.
+Center and cloud use independent Alembic version tables, so both chains can safely share the combined deployment database. An unversioned database is stamped only after its current tables, columns, and required indexes match the baseline; otherwise the migration fails without changing the schema. Destructive schema changes must be handled by explicit release notes in later versions.

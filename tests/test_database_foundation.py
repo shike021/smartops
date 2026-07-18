@@ -12,8 +12,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from center.backend.app.db import session as center_db_session
-
 from center.backend.app.db.session import (
     CollectionRunActiveConflictMigrationError,
     create_sqlite_memory_session_factory as create_center_session_factory,
@@ -78,11 +76,6 @@ def test_new_center_timestamp_columns_compile_with_timezone_on_postgresql() -> N
     assert "heartbeat_at DATETIME" in sqlite_ddl
 
 
-def test_lightweight_migration_timestamp_type_contract_is_dialect_specific() -> None:
-    assert center_db_session._timestamp_column_type("postgresql") == "TIMESTAMP WITH TIME ZONE"
-    assert center_db_session._timestamp_column_type("sqlite") == "DATETIME"
-
-
 def test_collection_run_active_unique_index_has_postgresql_and_sqlite_predicates() -> None:
     index = next(
         index
@@ -109,7 +102,7 @@ def test_collection_run_active_unique_index_migration_is_idempotent() -> None:
     assert indexes["uq_collection_runs_one_active_per_job"]["unique"] == 1
 
 
-def test_collection_run_lease_columns_migration_is_idempotent() -> None:
+def test_initialize_database_does_not_apply_legacy_schema_migrations() -> None:
     engine, _ = create_center_session_factory()
     with engine.begin() as connection:
         connection.execute(
@@ -125,14 +118,11 @@ def test_collection_run_lease_columns_migration_is_idempotent() -> None:
         )
 
     initialize_center_database(engine)
-    initialize_center_database(engine)
 
     columns = {column["name"]: column for column in inspect(engine).get_columns("collection_runs")}
-    assert "last_enqueued_at" in columns
-    assert str(columns["last_enqueued_at"]["type"]).upper() == "DATETIME"
-    assert "heartbeat_at" in columns
-    assert str(columns["heartbeat_at"]["type"]).upper() == "DATETIME"
-    assert "lease_token" in columns
+    assert "last_enqueued_at" not in columns
+    assert "heartbeat_at" not in columns
+    assert "lease_token" not in columns
 
 
 def test_collection_run_active_unique_index_migration_reports_existing_conflicts_without_deleting() -> None:
@@ -453,8 +443,8 @@ def test_collection_run_repository_finishes_running_run_with_each_allowed_termin
         assert finished_run.ended_at >= claimed_run.started_at
 
 
-def test_lightweight_migration_backfills_collection_job_timezone_to_asia_shanghai() -> None:
-    engine, session_factory = create_center_session_factory()
+def test_initialize_database_does_not_backfill_legacy_collection_job_columns() -> None:
+    engine, _ = create_center_session_factory()
 
     with engine.begin() as connection:
         connection.execute(
@@ -472,21 +462,10 @@ def test_lightweight_migration_backfills_collection_job_timezone_to_asia_shangha
                 """
             )
         )
-        connection.execute(
-            text(
-                """
-                INSERT INTO collection_jobs (job_id, name, asset_ids, template_id, schedule, enabled, created_at)
-                VALUES ('job_legacy', 'legacy job', '[]', 'nginx_basic_collect', 'manual', 1, '2026-07-15 00:00:00')
-                """
-            )
-        )
-
     initialize_center_database(engine)
 
-    with session_factory() as session:
-        stored_job = session.get(CollectionJob, "job_legacy")
-        assert stored_job is not None
-        assert stored_job.timezone == "Asia/Shanghai"
+    columns = {column["name"] for column in inspect(engine).get_columns("collection_jobs")}
+    assert "timezone" not in columns
 
 
 def test_cloud_database_metadata_contains_authorization_core_tables() -> None:

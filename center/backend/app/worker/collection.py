@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from aiops_common.crypto import sha256_hex
 from center.backend.app.collector.runner import CollectionResult, FileRawLogStore, SSHCommandExecutor
 from center.backend.app.models import CollectionJob, CollectionRun, SystemAuditLog
-from center.backend.app.db.session import SessionLocal, engine, initialize_database
+from center.backend.app.db.session import SessionLocal
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_claimed_collection_run
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 from center.backend.app.services.collection_results import (
@@ -188,7 +188,6 @@ def run_collection_job_worker(
 
 
 def execute_collection_run_message(run_id: str) -> dict[str, Any]:
-    initialize_database(engine)
     with SessionLocal() as session:
         return run_collection_job_worker(
             session=session,

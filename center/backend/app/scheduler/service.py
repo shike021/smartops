@@ -7,7 +7,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
-from center.backend.app.db.session import SessionLocal, engine, initialize_database
+from center.backend.app.db.session import SessionLocal
 from center.backend.app.models import SystemAuditLog
 from center.backend.app.scheduler.collection import dispatch_due_collection_jobs
 from center.backend.app.services.assets import AssetRepository
@@ -53,7 +53,6 @@ def run_heartbeat_cycle(
 
 
 def _scheduled_heartbeat() -> None:
-    initialize_database(engine)
     client = HTTPCloudHeartbeatClient(os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"))
     with SessionLocal() as session:
         try:
@@ -67,7 +66,6 @@ def _scheduled_collection() -> None:
     try:
         with SessionLocal() as session:
             try:
-                initialize_database(engine)
                 dispatch_due_collection_jobs(
                     session,
                     datetime.now(timezone.utc),
@@ -95,7 +93,6 @@ def _scheduled_notification_outbox() -> None:
     try:
         with SessionLocal() as session:
             try:
-                initialize_database(engine)
                 dispatch_notification_outbox(
                     session,
                     datetime.now(timezone.utc),

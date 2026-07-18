@@ -44,13 +44,10 @@ CLOUD_FRONTEND_BIND_IP=0.0.0.0
 CLOUD_FRONTEND_PORT=3001
 ```
 
-启动并迁移：
+备份并迁移：
 
 ```bash
-docker compose --env-file .env.cloud -f docker-compose.cloud.yaml up -d postgres
-docker compose --env-file .env.cloud -f docker-compose.cloud.yaml run --rm \
-  cloud-backend python -c \
-  'from cloud.backend.app.db.session import engine, initialize_database; initialize_database(engine)'
+SMARTOPS_MIGRATION_ENV_FILE=./.env.cloud scripts/migrate.sh cloud
 docker compose --env-file .env.cloud -f docker-compose.cloud.yaml up -d --no-build
 ```
 
@@ -69,7 +66,7 @@ SMARTOPS_CENTER_AUDITOR_PASSWORD=随机强密码
 CENTER_FRONTEND_PORT=3000
 ```
 
-启动 PostgreSQL、Redis 与 Guard，执行中心库迁移和许可证激活后，再启动全部中心服务。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
+启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。迁移脚本会先写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份失败时不会执行升级。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
 
 ## 验收
 

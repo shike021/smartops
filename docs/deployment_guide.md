@@ -66,7 +66,7 @@ docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/do
 scripts/install.sh
 ```
 
-安装脚本同时支持全新安装和升级：它会先停止 `center-worker` 与 `center-scheduler`，启动 PostgreSQL、Redis 和 Cloud Backend，调用 `scripts/migrate.sh --no-restart` 完成中心库、云端库和历史密文迁移，最后才构建或启动全服务。迁移失败或后续健康检查失败时流程会 fail-closed，两项消费者保持停止；不要手动启动 Worker，先修复命令输出中的数据库、Redis、镜像或配置问题，再重新执行 `scripts/install.sh`。仅需独立迁移数据库时可运行 `scripts/migrate.sh`，该脚本同样先暂停消费者，并仅在全部迁移成功后恢复服务。
+安装脚本同时支持全新安装和升级：它会先停止 `center-worker` 与 `center-scheduler`，启动 PostgreSQL、Redis 和 Cloud Backend，调用 `scripts/migrate.sh --no-restart` 完成中心库、云端库和历史密文迁移，最后才构建或启动全服务。每次 PostgreSQL 升级前会在 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）创建带时间戳的 `pg_dump`；备份失败时会 fail-closed，两项消费者保持停止。不要手动启动 Worker，先修复命令输出中的数据库、Redis、镜像或配置问题，再重新执行 `scripts/install.sh`。仅需独立迁移数据库时可运行 `scripts/migrate.sh center`、`scripts/migrate.sh cloud` 或 `scripts/migrate.sh all`，该脚本同样先暂停消费者，并仅在全部迁移成功后恢复服务。
 
 首次安装会在 `deploy/docker-compose/.env` 生成随机初始密码。客户本地中心只提供`系统管理员`和`只读审计员`两个角色；云授权后台只提供一个 SmartOps 内部管理员身份。使用以下命令在部署机本地查看首次登录配置：
 
