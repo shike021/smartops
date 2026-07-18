@@ -20,7 +20,6 @@ import {
   Select,
   Space,
   Statistic,
-  Switch,
   Table,
   Tag,
   Tooltip,
@@ -31,7 +30,6 @@ import type { FormInstance } from 'antd';
 import {
   Activity,
   Bell,
-  Bot,
   CheckCircle2,
   ClipboardCopy,
   Database,
@@ -39,10 +37,10 @@ import {
   KeyRound,
   ListChecks,
   Mail,
-  Play,
   Plus,
   RefreshCcw,
   Server,
+  Settings2,
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
@@ -51,10 +49,16 @@ import type { AssetRow, CredentialRow } from './assets/AssetManagement';
 import { CredentialManagement } from './credentials/CredentialManagement';
 import { OperationHistory } from './operations/OperationHistory';
 import { NotificationSettings } from './notifications/NotificationSettings';
+import { SystemSettings } from './settings/SystemSettings';
+import type { AIConfigStatus } from './settings/SystemSettings';
+import { InspectionManagement } from './inspections/InspectionManagement';
+import type { CollectionJobRow, CollectionRunRow, CollectionTemplate } from './inspections/InspectionManagement';
+import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
+import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'reports' | 'im' | 'notifications' | 'license' | 'ai' | 'audit';
+type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'settings';
 type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'readonly_auditor'; role_label: string };
 type LoginValues = { username: string; password: string };
@@ -95,31 +99,6 @@ type OverviewData = {
   recent_items: RecentItem[];
 };
 
-type CollectionJobRow = {
-  job_id: string;
-  name: string;
-  asset_ids: string[];
-  template_id: string;
-  schedule: string;
-  timezone: string;
-  next_run_at?: string | null;
-  last_run_at?: string | null;
-  enabled: boolean;
-  created_at?: string | null;
-};
-
-type CollectionRunRow = {
-  run_id: string;
-  job_id: string;
-  status: string;
-  trigger_source: 'manual' | 'schedule';
-  total_assets: number;
-  success_assets: number;
-  failed_assets: number;
-  started_at?: string | null;
-  ended_at?: string | null;
-};
-
 type CollectionScheduleFormValues = {
   name: string;
   asset_ids: string[];
@@ -128,12 +107,6 @@ type CollectionScheduleFormValues = {
   schedulePreset?: string;
   customCron?: string;
   timezone: string;
-};
-
-type CollectionTemplate = {
-  id: string;
-  target_asset_types: string[];
-  commands: Array<{ id: string; command: string; source_type: string; timeout: number }>;
 };
 
 type PlaybookOptionRow = {
@@ -147,37 +120,6 @@ type PlaybookOptionRow = {
   audit_category: string;
   safety_summary: string;
   default_params: Record<string, string | null>;
-};
-
-type IncidentRow = {
-  incident_id: string;
-  title: string;
-  severity: string;
-  status: string;
-  asset_ids: string[];
-  evidence: unknown[];
-};
-
-type ApprovalRow = {
-  approval_request_id: string;
-  incident_id: string;
-  playbook_id: string;
-  risk_level: string;
-  status: string;
-  channel_id: string;
-  approval_group: string;
-  params: Record<string, unknown>;
-  public_approval_token?: string;
-};
-
-type ActionRunRow = {
-  action_run_id: string;
-  approval_request_id: string;
-  status: string;
-  stdout?: string | null;
-  stderr?: string | null;
-  exit_code?: number | null;
-  verification_result?: { status: string; summary: string; checks: Array<{ name: string; status: string; message: string }> };
 };
 
 type WeeklyReportRow = {
@@ -197,18 +139,6 @@ type IMChannelRow = {
   channel_type: 'feishu' | 'dingtalk' | 'wecom';
   enabled: boolean;
   has_signing_secret: boolean;
-};
-
-type AIConfigStatus = {
-  configured: boolean;
-  status: string;
-  provider: string;
-  provider_label: string;
-  credential_policy: string;
-  customer_visible_secret: boolean;
-  model_alias: string;
-  message: string;
-  test_result?: string;
 };
 
 type CenterPayload = {
@@ -337,15 +267,15 @@ const centerSectionText: Record<CenterSection, string> = {
   overview: '总览',
   assets: '资产管理',
   credentials: '账号凭据',
-  collection: '采集任务',
-  incidents: '事件分析',
-  approvals: '审批执行',
+  collection: '巡检任务',
+  incidents: '事件中心',
+  approvals: '工单审批',
+  audit: '操作历史',
   reports: '报告中心',
   im: '消息接入',
   notifications: '通知设置',
   license: '许可证',
-  ai: 'AI 服务',
-  audit: '操作历史',
+  settings: '系统设置',
 };
 
 const loopLabels: Array<[keyof OverviewData['loop_summary'], string]> = [
@@ -562,15 +492,15 @@ function App() {
               { key: 'overview', icon: <Activity size={17} />, label: '总览' },
               { key: 'assets', icon: <Server size={17} />, label: '资产管理' },
               { key: 'credentials', icon: <KeyRound size={17} />, label: '账号凭据' },
-              { key: 'collection', icon: <Database size={17} />, label: '采集任务' },
-              { key: 'incidents', icon: <Bell size={17} />, label: '事件分析' },
-              { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '审批执行' },
+              { key: 'collection', icon: <Database size={17} />, label: '巡检任务' },
+              { key: 'incidents', icon: <Bell size={17} />, label: '事件中心' },
+              { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '工单审批' },
+              { key: 'audit', icon: <FileClock size={17} />, label: '操作历史' },
               { key: 'reports', icon: <ListChecks size={17} />, label: '报告中心' },
               { key: 'im', icon: <Bell size={17} />, label: '消息接入' },
               { key: 'notifications', icon: <Mail size={17} />, label: '通知设置' },
               { key: 'license', icon: <KeyRound size={17} />, label: '许可证' },
-              { key: 'ai', icon: <Bot size={17} />, label: 'AI 服务' },
-              { key: 'audit', icon: <FileClock size={17} />, label: '操作历史' },
+              { key: 'settings', icon: <Settings2 size={17} />, label: '系统设置' },
             ]}
           />
         </Layout.Sider>
@@ -610,6 +540,7 @@ function App() {
               runAction,
               openApprovalModal,
               role: currentUser.role,
+              roleLabel: currentUser.role_label,
             })}
           </Layout.Content>
         </Layout>
@@ -636,10 +567,10 @@ function App() {
         </Form>
       </Modal>
 
-      <Modal title="新建采集任务" open={modal === 'collection'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => collectionForm.submit()} okText="保存" cancelText="取消">
+      <Modal title="新建巡检任务" open={modal === 'collection'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => collectionForm.submit()} okText="保存" cancelText="取消">
         <Form form={collectionForm} layout="vertical" onFinish={async (values) => {
           const schedule = resolveCollectionSchedule(values);
-          const result = await runAction('采集任务已创建', () => apiJson('/api/collection/jobs', postBody({
+          const result = await runAction('巡检任务已创建', () => apiJson('/api/collection/jobs', postBody({
             name: values.name,
             asset_ids: values.asset_ids,
             template_id: values.template_id,
@@ -760,6 +691,7 @@ type RenderContext = {
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
   openApprovalModal: (incident: IncidentRow) => void;
   role: AuthUser['role'];
+  roleLabel: string;
 };
 
 type MetricTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger';
@@ -793,7 +725,7 @@ function renderCommandHero(ctx: RenderContext) {
         </Typography.Paragraph>
         <Space wrap>
           <Button type="primary" onClick={() => ctx.setActiveSection('incidents')}>处理事件</Button>
-          <Button onClick={() => ctx.setActiveSection('approvals')}>审批执行</Button>
+          <Button onClick={() => ctx.setActiveSection('approvals')}>工单审批</Button>
           <Button onClick={() => ctx.setActiveSection('collection')}>运行采集</Button>
         </Space>
       </div>
@@ -863,8 +795,8 @@ function renderCenterSection(ctx: RenderContext) {
       return renderNotificationSettings(ctx);
     case 'license':
       return renderLicense(ctx);
-    case 'ai':
-      return renderAIConfig(ctx);
+    case 'settings':
+      return renderSystemSettings(ctx);
     case 'audit':
       return renderAudit(ctx);
     case 'overview':
@@ -872,7 +804,7 @@ function renderCenterSection(ctx: RenderContext) {
       return (
         <>
           {renderCommandHero(ctx)}
-          {renderFirstUseWizard(ctx)}
+          {ctx.role === 'system_admin' ? renderFirstUseWizard(ctx) : null}
           <div className="summary-grid center-summary">
             <MetricCard
               title="授权状态"
@@ -949,7 +881,7 @@ function renderCenterSection(ctx: RenderContext) {
             </Card>
           </section>
           <section className="workbench">
-            <Card title="资产与采集" size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('collection')}>查看采集任务</Button>}>
+            <Card title="资产与巡检" size="small" loading={loading} extra={<Button size="small" onClick={() => ctx.setActiveSection('collection')}>查看巡检任务</Button>}>
               <Space direction="vertical" className="full-width" size={14}>
                 <Progress percent={overview?.collection_summary.health_percent ?? 0} size="small" />
                 <div className="metric-strip">
@@ -970,6 +902,11 @@ function renderAssetSection(ctx: RenderContext) {
   return <AssetManagement
     assets={ctx.payload.assets}
     credentials={ctx.payload.credentials}
+    collectionJobs={ctx.payload.collectionJobs}
+    collectionRuns={ctx.payload.collectionRuns}
+    incidents={ctx.payload.incidents}
+    approvals={ctx.payload.approvals}
+    actionRuns={ctx.payload.actionRuns}
     role={ctx.role}
     loading={ctx.loading}
     working={ctx.working}
@@ -1009,7 +946,7 @@ function renderFirstUseWizard(ctx: RenderContext) {
             <Progress type="circle" percent={percent} size={88} />
             <Space direction="vertical" size={4}>
               <Typography.Text strong>{nextStep ? `下一步：${nextStep.title}` : '基础闭环已就绪'}</Typography.Text>
-              <Typography.Text type="secondary">{nextStep?.description ?? '可以继续处理事件、审批执行和查看周报。'}</Typography.Text>
+              <Typography.Text type="secondary">{nextStep?.description ?? '可以继续处理事件、工单审批和查看周报。'}</Typography.Text>
             </Space>
           </div>
           <div className="first-use-steps">
@@ -1073,281 +1010,78 @@ function buildFirstUseSteps(ctx: RenderContext): FirstUseStep[] {
     },
     {
       key: 'collection-job',
-      title: '新建采集任务',
-      description: '选择资产和采集模板，形成固定采集任务。',
+      title: '新建巡检任务',
+      description: '选择资产和巡检模板，形成固定巡检任务。',
       done: hasCollectionJob,
       actionLabel: '新建',
       action: () => ctx.setModal('collection'),
     },
     {
       key: 'collection-run',
-      title: '运行采集',
+      title: '运行巡检',
       description: '运行任务，生成事件和闭环数据。',
       done: hasCollectionRun,
       actionLabel: '去运行',
       action: () => ctx.setActiveSection('collection'),
     },
     {
-      key: 'ai',
+      key: 'settings',
       title: '配置 AI',
       description: '完成大模型配置后，对事件进行 AI 分析。',
       done: hasAiAnalysis,
       actionLabel: '去配置',
-      action: () => ctx.setActiveSection('ai'),
+      action: () => ctx.setActiveSection('settings'),
     },
   ];
 }
 
 function renderCollection(ctx: RenderContext) {
-  const { payload, loading, working } = ctx;
-  return (
-    <>
-      <PageActions>
-        <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setModal('collection')}>新建采集任务</Button>
-      </PageActions>
-      <div className="summary-grid">
-        <Card size="small" loading={loading}><Statistic title="采集任务" value={payload.collectionJobs.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="采集运行" value={payload.collectionRuns.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="排队/运行" value={payload.collectionRuns.filter((run) => run.status === 'queued' || run.status === 'running').length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="失败采集" value={payload.collectionRuns.filter((run) => run.status === 'failed' || run.status === 'partial_failure').length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="采集健康度" value={payload.overview?.collection_summary.health_percent ?? 0} suffix="%" /></Card>
-      </div>
-      <section className="workbench">
-        <Card title="采集任务" size="small" loading={loading}>
-          <Table
-            rowKey="job_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.collectionJobs}
-            columns={[
-              { title: '任务', dataIndex: 'name' },
-              { title: '模板', dataIndex: 'template_id' },
-              { title: '资产数', dataIndex: 'asset_ids', render: (value: string[]) => value.length },
-              { title: '调度', dataIndex: 'schedule', render: (value: string) => collectionScheduleLabel(value) },
-              { title: '时区', dataIndex: 'timezone', render: (value: string) => value || '-' },
-              { title: '下一次运行', dataIndex: 'next_run_at', render: formatTime },
-              { title: '最近运行', dataIndex: 'last_run_at', render: formatTime },
-              {
-                title: '计划状态',
-                dataIndex: 'enabled',
-                render: (enabled: boolean, row: CollectionJobRow) => (
-                  <Tooltip title={enabled ? '停用计划' : '启用计划'}>
-                    <Switch
-                      size="small"
-                      checked={enabled}
-                      loading={working}
-                      aria-label={enabled ? '停用计划' : '启用计划'}
-                      onChange={() => {
-                        const endpoint = enabled
-                          ? `/api/collection/jobs/${row.job_id}/disable`
-                          : `/api/collection/jobs/${row.job_id}/enable`;
-                        return ctx.runAction(
-                          enabled ? '采集计划已停用' : '采集计划已启用',
-                          () => apiJson(endpoint, postBody({})),
-                        );
-                      }}
-                    />
-                  </Tooltip>
-                ),
-              },
-              {
-                title: '操作',
-                render: (_, row: CollectionJobRow) => (
-                  <Space size={6}>
-                    <Button size="small" icon={<Play size={14} />} loading={working} onClick={() => ctx.runAction('采集任务已运行', async () => {
-                      const result = await apiJson(`/api/collection/jobs/${row.job_id}/run`, postBody({}));
-                      ctx.setDetail({ title: `运行已入队：${row.name}`, content: <JsonView data={result} /> });
-                    })}>立即运行</Button>
-                    <Button size="small" onClick={() => ctx.setDetail({ title: `采集任务：${row.name}`, content: <JsonView data={row} /> })}>查看详情</Button>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        </Card>
-        <Card title="采集模板" size="small" loading={loading}>
-          <Table
-            rowKey="id"
-            size="small"
-            pagination={false}
-            dataSource={payload.collectionTemplates}
-            columns={[
-              { title: '模板 ID', dataIndex: 'id' },
-              { title: '适用资产', dataIndex: 'target_asset_types', render: (value: string[]) => value.map((item) => label(assetTypeText, item)).join('，') },
-              { title: '命令数', dataIndex: 'commands', render: (value: unknown[]) => value.length },
-              { title: '操作', render: (_, row: CollectionTemplate) => <Button size="small" onClick={() => ctx.setDetail({ title: `模板详情：${row.id}`, content: <JsonView data={row} /> })}>查看详情</Button> },
-            ]}
-          />
-        </Card>
-      </section>
-      <section className="single-panel">
-        <Card title="运行历史" size="small" loading={loading}>
-          <Table
-            rowKey="run_id"
-            size="small"
-            pagination={{ pageSize: 10, hideOnSinglePage: true }}
-            dataSource={payload.collectionRuns}
-            columns={[
-              { title: '运行 ID', dataIndex: 'run_id' },
-              { title: '任务 ID', dataIndex: 'job_id' },
-              { title: '触发方式', dataIndex: 'trigger_source', render: (value: string) => value === 'schedule' ? '计划调度' : '手动运行' },
-              { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              { title: '资产结果', render: (_, run: CollectionRunRow) => `共 ${run.total_assets}，成功 ${run.success_assets}，失败 ${run.failed_assets}` },
-              { title: '开始时间', dataIndex: 'started_at', render: formatTime },
-              { title: '结束时间', dataIndex: 'ended_at', render: formatTime },
-              {
-                title: '操作',
-                render: (_, run: CollectionRunRow) => (
-                  <Button size="small" onClick={() => ctx.runAction('运行详情已加载', async () => {
-                    const runDetail = await apiJson<CollectionRunRow>(`/api/collection/runs/${run.run_id}`);
-                    ctx.setDetail({
-                      title: `${run.status === 'failed' || run.status === 'partial_failure' ? '失败详情' : '运行详情'}：${run.run_id}`,
-                      content: <CollectionRunDetail run={runDetail} />,
-                    });
-                  }, false)}>{run.status === 'failed' || run.status === 'partial_failure' ? '失败详情' : '查看详情'}</Button>
-                ),
-              },
-            ]}
-          />
-        </Card>
-      </section>
-    </>
-  );
-}
-
-function CollectionRunDetail({ run }: { run: CollectionRunRow }) {
-  return (
-    <Descriptions column={1} bordered size="small">
-      <Descriptions.Item label="运行 ID">{run.run_id}</Descriptions.Item>
-      <Descriptions.Item label="任务 ID">{run.job_id}</Descriptions.Item>
-      <Descriptions.Item label="状态"><Tag color={statusColor(run.status)}>{label(statusText, run.status)}</Tag></Descriptions.Item>
-      <Descriptions.Item label="触发方式">{run.trigger_source === 'schedule' ? '计划调度' : '手动运行'}</Descriptions.Item>
-      <Descriptions.Item label="资产结果">共 {run.total_assets}，成功 {run.success_assets}，失败 {run.failed_assets}</Descriptions.Item>
-      <Descriptions.Item label="开始时间">{formatTime(run.started_at)}</Descriptions.Item>
-      <Descriptions.Item label="结束时间">{formatTime(run.ended_at)}</Descriptions.Item>
-      <Descriptions.Item label="运行说明">{collectionRunUserMessage(run)}</Descriptions.Item>
-    </Descriptions>
-  );
-}
-
-function collectionRunUserMessage(run: CollectionRunRow): string {
-  switch (run.status) {
-    case 'queued':
-      return '任务已进入队列，正在等待执行。';
-    case 'running':
-      return '任务正在执行，请稍候查看结果。';
-    case 'success':
-      return '全部资产采集成功。';
-    case 'partial_failure':
-      return '部分资产采集未完成，请检查资产连通性与凭据配置。';
-    case 'failed':
-      return '采集未完成，请检查资产连通性、凭据和任务配置后重试。';
-    case 'cancelled':
-      return '任务已取消，未继续执行。';
-    default:
-      return '运行状态已更新，请刷新后查看。';
-  }
+  return <InspectionManagement
+    jobs={ctx.payload.collectionJobs}
+    runs={ctx.payload.collectionRuns}
+    templates={ctx.payload.collectionTemplates}
+    healthPercent={ctx.payload.overview?.collection_summary.health_percent ?? 0}
+    role={ctx.role}
+    loading={ctx.loading}
+    working={ctx.working}
+    onCreate={() => ctx.setModal('collection')}
+    request={apiJson}
+    runAction={ctx.runAction}
+  />;
 }
 
 function renderIncidentSection(ctx: RenderContext) {
-  const { payload, loading, working } = ctx;
-  return (
-    <>
-      <div className="summary-grid">
-        <Card size="small" loading={loading}><Statistic title="事件总数" value={payload.incidents.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="未处理事件" value={payload.overview?.incident_summary.open ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="高危事件" value={payload.overview?.incident_summary.by_severity.high ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="AI 分析" value={payload.overview?.loop_summary.ai_analyses ?? 0} /></Card>
-      </div>
-      <section className="single-panel">
-        <Card title="事件列表" size="small" loading={loading}>
-          <Table
-            rowKey="incident_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.incidents}
-            columns={[
-              { title: '标题', dataIndex: 'title' },
-              { title: '级别', dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{label(severityText, value)}</Tag> },
-              { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              { title: '关联资产', dataIndex: 'asset_ids', render: (value: string[]) => value?.join(', ') || '-' },
-              {
-                title: '操作',
-                render: (_, row: IncidentRow) => (
-                  <Space size={6} wrap>
-                    <Button size="small" onClick={() => ctx.setDetail({ title: `事件详情：${row.title}`, content: <JsonView data={row} /> })}>查看详情</Button>
-                    <Button size="small" loading={working} onClick={() => ctx.runAction('AI 分析完成', async () => {
-                      const result = await apiJson(`/api/incidents/${row.incident_id}/analyze`, postBody({ data_policy: 'controlled_raw' }));
-                      ctx.setDetail({ title: `AI 分析：${row.title}`, content: <JsonView data={result} /> });
-                    })}>AI 分析</Button>
-                    <Button size="small" type="primary" onClick={() => ctx.openApprovalModal(row)}>发起审批</Button>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        </Card>
-      </section>
-    </>
-  );
+  return <EventCenter
+    incidents={ctx.payload.incidents}
+    openCount={ctx.payload.overview?.incident_summary.open ?? 0}
+    highCount={ctx.payload.overview?.incident_summary.by_severity.high ?? 0}
+    aiCount={ctx.payload.overview?.loop_summary.ai_analyses ?? 0}
+    role={ctx.role}
+    loading={ctx.loading}
+    working={ctx.working}
+    request={apiJson}
+    runAction={ctx.runAction}
+    onCreateApproval={ctx.openApprovalModal}
+  />;
 }
 
 function renderApprovalSection(ctx: RenderContext) {
-  const { payload, loading, working } = ctx;
-  return (
-    <>
-      <div className="summary-grid">
-        <Card size="small" loading={loading}><Statistic title="审批总数" value={payload.approvals.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="待审批" value={payload.overview?.approval_summary.pending ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="执行记录" value={payload.actionRuns.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="执行成功率" value={payload.overview?.action_summary.success_rate ?? 0} suffix="%" /></Card>
-      </div>
-      <section className="workbench">
-        <Card title="审批请求" size="small" loading={loading}>
-          <Table
-            rowKey="approval_request_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.approvals}
-            columns={[
-              { title: '审批 ID', dataIndex: 'approval_request_id' },
-              { title: 'Playbook', dataIndex: 'playbook_id' },
-              { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              {
-                title: '操作',
-                render: (_, row: ApprovalRow) => (
-                  <Space size={6} wrap>
-                    <Button size="small" onClick={() => ctx.setDetail({ title: `审批详情：${row.approval_request_id}`, content: <JsonView data={row} /> })}>查看详情</Button>
-                    <Button size="small" type="primary" disabled={row.status !== 'pending'} loading={working} onClick={() => ctx.runAction('审批已批准', () => apiJson(`/api/approvals/${row.approval_request_id}/approve`, postBody({})))}>批准</Button>
-                    <Button size="small" danger disabled={row.status !== 'pending'} loading={working} onClick={() => ctx.runAction('审批已拒绝', () => apiJson(`/api/approvals/${row.approval_request_id}/reject`, postBody({})))}>拒绝</Button>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        </Card>
-        <Card title="执行记录" size="small" loading={loading}>
-          <Table
-            rowKey="action_run_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.actionRuns}
-            columns={[
-              { title: '执行 ID', dataIndex: 'action_run_id' },
-              { title: '审批 ID', dataIndex: 'approval_request_id' },
-              { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-              { title: '验证', dataIndex: 'verification_result', render: (value: ActionRunRow['verification_result']) => value?.summary || '-' },
-              { title: '操作', render: (_, row: ActionRunRow) => <Button size="small" onClick={() => ctx.setDetail({ title: `执行详情：${row.action_run_id}`, content: renderActionRunDetail(row) })}>查看详情</Button> },
-            ]}
-          />
-        </Card>
-      </section>
-    </>
-  );
+  return <ApprovalCenter
+    approvals={ctx.payload.approvals}
+    actionRuns={ctx.payload.actionRuns}
+    pendingCount={ctx.payload.overview?.approval_summary.pending ?? 0}
+    successRate={ctx.payload.overview?.action_summary.success_rate ?? 0}
+    role={ctx.role}
+    loading={ctx.loading}
+    working={ctx.working}
+    request={apiJson}
+    runAction={ctx.runAction}
+  />;
 }
 
 function renderIMChannels(ctx: RenderContext) {
   const { payload, loading, working } = ctx;
+  const canManage = ctx.role === 'system_admin';
   const commandExamples = [
     '查看异常',
     '分析 inc_xxx',
@@ -1365,7 +1099,7 @@ function renderIMChannels(ctx: RenderContext) {
             showIcon
             message="当前已支持飞书、钉钉和企业微信群机器人通知、测试消息与审批链接；群内双向对话将在平台事件回调接入后开放。"
           />
-          <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setModal('im')}>新增通知通道</Button>
+          {canManage ? <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setModal('im')}>新增通知通道</Button> : null}
         </Space>
       </div>
       <section className="im-guide-grid">
@@ -1401,13 +1135,13 @@ function renderIMChannels(ctx: RenderContext) {
               {
                 title: '操作',
                 render: (_, row: IMChannelRow) => (
-                  <Button
+                  canManage ? <Button
                     size="small"
                     loading={working}
                     onClick={() => ctx.runAction('测试消息已发送', () => apiJson(`/api/im/channels/${row.channel_id}/test`, postBody({})))}
                   >
                     发送测试
-                  </Button>
+                  </Button> : '-'
                 ),
               },
             ]}
@@ -1418,64 +1152,14 @@ function renderIMChannels(ctx: RenderContext) {
   );
 }
 
-function renderActionRunDetail(row: ActionRunRow) {
-  const checks = row.verification_result?.checks ?? [];
-  const failedCheck = checks.find((check) => check.status !== 'success');
-  const failureReason = row.status === 'success'
-    ? '无'
-    : (failedCheck?.message || row.stderr || '执行失败，请检查错误输出和验证检查。');
-  return (
-    <Space direction="vertical" size={14} className="full-width">
-      <Card title="基础信息" size="small">
-        <Descriptions bordered size="small" column={1}>
-          <Descriptions.Item label="执行 ID">{row.action_run_id}</Descriptions.Item>
-          <Descriptions.Item label="审批 ID">{row.approval_request_id}</Descriptions.Item>
-          <Descriptions.Item label="状态"><Tag color={statusColor(row.status)}>{label(statusText, row.status)}</Tag></Descriptions.Item>
-          <Descriptions.Item label="退出码">{row.exit_code ?? '-'}</Descriptions.Item>
-          <Descriptions.Item label="验证结果">
-            {row.verification_result ? <Tag color={statusColor(row.verification_result.status)}>{row.verification_result.summary}</Tag> : '暂无'}
-          </Descriptions.Item>
-        </Descriptions>
-      </Card>
-      <Alert
-        type={row.status === 'success' ? 'success' : 'error'}
-        showIcon
-        message={row.status === 'success' ? '执行成功' : '失败原因'}
-        description={failureReason}
-      />
-      <Card title="验证检查" size="small">
-        <Table
-          className="verification-check-list"
-          rowKey="name"
-          size="small"
-          pagination={false}
-          dataSource={checks}
-          columns={[
-            { title: '检查项', dataIndex: 'name' },
-            { title: '检查结果', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{label(statusText, value)}</Tag> },
-            { title: '说明', dataIndex: 'message' },
-          ]}
-        />
-      </Card>
-      <section className="action-output">
-        <Card title="标准输出" size="small"><pre className="code-block">{row.stdout || '无'}</pre></Card>
-        <Card title="错误输出" size="small"><pre className="code-block">{row.stderr || '无'}</pre></Card>
-      </section>
-      <details>
-        <summary>查看原始数据</summary>
-        <JsonView data={row} />
-      </details>
-    </Space>
-  );
-}
-
 function renderReports(ctx: RenderContext) {
   const { payload, loading, working } = ctx;
+  const canManage = ctx.role === 'system_admin';
   return (
     <>
-      <PageActions>
+      {canManage ? <PageActions>
         <Button type="primary" loading={working} onClick={() => ctx.runAction('周报已生成', () => apiJson('/api/reports/weekly/run', postBody({})))}>生成周报</Button>
-      </PageActions>
+      </PageActions> : null}
       <div className="summary-grid">
         <Card size="small" loading={loading}><Statistic title="历史周报" value={payload.weeklyReports.length} /></Card>
         <Card size="small" loading={loading}><Statistic title="发现问题" value={payload.weeklyReports[0]?.stats?.problems_found ?? 0} /></Card>
@@ -1514,12 +1198,13 @@ function renderReports(ctx: RenderContext) {
 
 function renderLicense(ctx: RenderContext) {
   const { payload, loading, working } = ctx;
+  const canManage = ctx.role === 'system_admin';
   const license = payload.overview?.license;
   return (
     <>
       <PageActions>
-        <Button type="primary" onClick={() => ctx.setModal('license')}>激活许可证</Button>
-        <Button loading={working} onClick={() => ctx.runAction('心跳已发送', () => apiJson('/api/license/heartbeat', postBody({})))}>手动心跳</Button>
+        {canManage ? <Button type="primary" onClick={() => ctx.setModal('license')}>激活许可证</Button> : null}
+        {canManage ? <Button loading={working} onClick={() => ctx.runAction('心跳已发送', () => apiJson('/api/license/heartbeat', postBody({})))}>手动心跳</Button> : null}
         <Button onClick={() => ctx.copyText(JSON.stringify(license ?? {}, null, 2), '授权信息')}>复制授权信息</Button>
       </PageActions>
       <div className="summary-grid">
@@ -1542,55 +1227,15 @@ function renderLicense(ctx: RenderContext) {
   );
 }
 
-function renderAIConfig(ctx: RenderContext) {
-  const { payload, loading, working } = ctx;
-  const config = payload.aiConfig;
-  return (
-    <>
-      <PageActions>
-        <Button
-          type="primary"
-          loading={working}
-          onClick={() => ctx.runAction('AI 配置检查完成', async () => {
-            const result = await apiJson<AIConfigStatus>('/api/ai/test', postBody({}));
-            ctx.setDetail({ title: 'AI 配置检查', content: <JsonView data={result} /> });
-            return result;
-          }, false)}
-        >
-          测试连接
-        </Button>
-        <Button onClick={() => ctx.setActiveSection('incidents')}>去事件分析</Button>
-      </PageActions>
-      <div className="summary-grid">
-        <Card size="small" loading={loading}><Statistic title="配置状态" value={config?.configured ? '已启用' : '待开通'} /></Card>
-        <Card size="small" loading={loading}><Statistic title="服务模式" value="托管 AI" /></Card>
-        <Card size="small" loading={loading}><Statistic title="凭据策略" value={config?.customer_visible_secret ? '需检查' : '云端托管'} /></Card>
-        <Card size="small" loading={loading}><Statistic title="模型服务" value={config?.model_alias ?? '托管模型'} /></Card>
-      </div>
-      <section className="workbench">
-        <Card title="AI 配置" size="small" loading={loading}>
-          <Alert
-            type={config?.configured ? 'success' : 'warning'}
-            showIcon
-            message={config?.message ?? '正在读取 AI 配置状态'}
-          />
-          <Descriptions className="section-descriptions" bordered size="small" column={1}>
-            <Descriptions.Item label="服务提供方">{config?.provider_label ?? 'SmartOps 托管 AI'}</Descriptions.Item>
-            <Descriptions.Item label="服务模式">由 SmartOps 云授权后台统一托管和审计</Descriptions.Item>
-            <Descriptions.Item label="模型服务">{config?.model_alias ?? '托管模型'}</Descriptions.Item>
-            <Descriptions.Item label="凭据可见性">{config?.customer_visible_secret ? '需检查' : '不在浏览器展示'}</Descriptions.Item>
-          </Descriptions>
-        </Card>
-        <Card title="凭据由 SmartOps 云授权后台托管" size="small" loading={loading}>
-          <Space direction="vertical" className="full-width" size={12}>
-            <Typography.Text>供应商凭据由 SmartOps 云授权后台或托管 AI 网关保存，客户浏览器和本地中心页面不会展示。</Typography.Text>
-            <Typography.Text type="secondary">中心端只通过授权通道发起事件分析请求，并接受云端额度、频率和审计控制。</Typography.Text>
-            <Typography.Text type="secondary">需要启用或调整模型服务时，请在云授权后台为对应客户/安装实例开通托管 AI 能力。</Typography.Text>
-          </Space>
-        </Card>
-      </section>
-    </>
-  );
+function renderSystemSettings(ctx: RenderContext) {
+  return <SystemSettings
+    config={ctx.payload.aiConfig}
+    role={ctx.role}
+    roleLabel={ctx.roleLabel}
+    working={ctx.working}
+    request={apiJson}
+    runAction={ctx.runAction}
+  />;
 }
 
 function renderAudit(ctx: RenderContext) {
@@ -1731,11 +1376,6 @@ function validateCronExpression(_: unknown, value?: string) {
     return Promise.reject(new Error('五段 Cron 表达式格式无效'));
   }
   return Promise.resolve();
-}
-
-function collectionScheduleLabel(value: string) {
-  if (value === 'manual') return '手动运行';
-  return collectionSchedulePresets.find((preset) => preset.value === value)?.label ?? value;
 }
 
 function assetOptions() {

@@ -315,7 +315,7 @@ def test_compose_runs_center_scheduler_for_automatic_cloud_heartbeat() -> None:
 
 
 def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("center/frontend")
 
     for api_path in (
         "/api/collection/runs",
@@ -346,8 +346,8 @@ def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() 
         "运行历史",
         "失败详情",
         "部分失败",
-        "采集未完成，请检查资产连通性、凭据和任务配置后重试。",
-        "部分资产采集未完成，请检查资产连通性与凭据配置。",
+        "巡检未完成，请检查资产连通性、凭据和任务配置后重试。",
+        "部分资产巡检未完成，请检查资产连通性与凭据配置。",
     ):
         assert customer_copy in source
 
@@ -358,7 +358,7 @@ def test_automatic_inspection_ui_exposes_controlled_schedules_and_run_history() 
     assert "运行状态刷新失败，请稍后重试" in source
     assert "window.setInterval" not in source
     assert "run.status === 'queued' || run.status === 'running'" in source
-    assert "collectionRunUserMessage(run)" in source
+    assert "runMessage(run)" in source
     assert '<Descriptions.Item label="失败详情">{run.error_summary' not in source
     assert 'name="ssh_port"' in source
     assert 'label="SSH 端口"' in source
@@ -653,8 +653,69 @@ def test_management_sidebar_navigation_is_stateful_and_clickable() -> None:
         assert render_function in source
 
 
-def test_center_management_pages_expose_customer_operational_actions() -> None:
+def test_center_navigation_matches_product_information_architecture() -> None:
     source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    expected_labels = (
+        "总览",
+        "资产管理",
+        "账号凭据",
+        "巡检任务",
+        "事件中心",
+        "工单审批",
+        "操作历史",
+        "报告中心",
+        "消息接入",
+        "通知设置",
+        "许可证",
+        "系统设置",
+    )
+
+    positions = [source.index(f"label: '{label}'") for label in expected_labels]
+    assert positions == sorted(positions)
+    assert "label: 'AI 服务'" not in source
+    assert (ROOT / "center/frontend/src/settings/SystemSettings.tsx").exists()
+
+
+def test_frontend_entrypoints_delegate_feature_pages_to_modules() -> None:
+    center_main = (ROOT / "center/frontend/src/main.tsx").read_text()
+    cloud_main = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+
+    assert len(center_main.splitlines()) < 1500
+    assert len(cloud_main.splitlines()) < 1000
+    for module in (
+        "center/frontend/src/inspections/InspectionManagement.tsx",
+        "center/frontend/src/events/EventApprovalManagement.tsx",
+        "center/frontend/src/settings/SystemSettings.tsx",
+        "cloud/frontend/src/ModelManagement.tsx",
+    ):
+        assert (ROOT / module).exists()
+
+
+def test_asset_detail_tabs_use_real_related_operational_data() -> None:
+    source = _frontend_tsx_source("center/frontend")
+
+    for tab_label in ("基本信息", "账号凭据", "巡检记录", "关联事件", "审批执行", "活动记录"):
+        assert tab_label in source
+    for signal in (
+        "relatedCollectionRuns",
+        "relatedIncidents",
+        "relatedApprovals",
+        "/api/operations?object=",
+        "AssetRelatedRecords",
+    ):
+        assert signal in source
+
+
+def test_readonly_center_ui_hides_mutating_operational_actions() -> None:
+    source = _frontend_tsx_source("center/frontend")
+
+    assert "const canManage = role === 'system_admin'" in source
+    for action in ("新建巡检任务", "AI 分析", "发起审批", "批准", "拒绝", "生成周报", "激活许可证", "手动心跳"):
+        assert action in source
+
+
+def test_center_management_pages_expose_customer_operational_actions() -> None:
+    source = _frontend_tsx_source("center/frontend")
 
     for api_path in (
         "/api/assets",
@@ -674,7 +735,7 @@ def test_center_management_pages_expose_customer_operational_actions() -> None:
         "新增资产",
         "新增凭据",
         "测试 SSH",
-        "新建采集任务",
+        "新建巡检任务",
         "立即运行",
         "AI 分析",
         "发起审批",
@@ -812,8 +873,8 @@ def test_center_overview_exposes_first_use_wizard() -> None:
         "新增资产",
         "新增凭据",
         "测试 SSH",
-        "新建采集任务",
-        "运行采集",
+        "新建巡检任务",
+        "运行巡检",
         "配置 AI",
     ):
         assert copy in source
@@ -829,24 +890,24 @@ def test_center_overview_exposes_first_use_wizard() -> None:
 
 
 def test_center_ai_config_page_exposes_status_and_test_action() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("center/frontend")
     guide = (ROOT / "docs/deployment_guide.md").read_text()
     env_template = (ROOT / "deploy/docker-compose/.env.example").read_text()
     compose = (ROOT / "deploy/docker-compose/docker-compose.yaml").read_text()
 
     assert "type AIConfigStatus" in source
-    assert "'ai'" in source
+    assert "'settings'" in source
     assert "/api/ai/config" in source
     assert "/api/ai/test" in source
-    assert "renderAIConfig" in source
+    assert "SystemSettings" in source
     for copy in (
-        "AI 服务",
-        "配置状态",
-        "测试连接",
+        "系统设置",
+        "服务状态",
+        "检查服务",
         "托管 AI",
-        "凭据由 SmartOps 云授权后台托管",
-        "不在浏览器展示",
-        "去事件分析",
+        "模型和供应商凭据由 SmartOps 云授权后台统一托管",
+        "本地中心不可见",
+        "安全边界",
     ):
         assert copy in source
 
@@ -892,7 +953,7 @@ def test_ai_credential_security_design_is_documented() -> None:
 
 
 def test_center_action_run_detail_is_customer_readable() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("center/frontend")
 
     assert "renderActionRunDetail" in source
     for copy in (
@@ -910,7 +971,7 @@ def test_center_action_run_detail_is_customer_readable() -> None:
 
     assert "verification-check-list" in source
     assert "action-output" in source
-    assert "ctx.setDetail({ title: `执行详情：${row.action_run_id}`, content: renderActionRunDetail(row) })" in source
+    assert "setDetail({ title: `执行详情：${row.action_run_id}`, content: renderActionRunDetail(row) })" in source
 
 
 def test_center_ui_visual_baseline_is_product_grade() -> None:

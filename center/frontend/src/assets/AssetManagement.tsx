@@ -4,7 +4,6 @@ import {
   Alert,
   Descriptions,
   Drawer,
-  Empty,
   Form,
   Input,
   InputNumber,
@@ -24,6 +23,8 @@ import type { DataNode } from 'antd/es/tree';
 import { ClipboardCopy, FolderTree, ListPlus, ListTree, Pencil, Plus, Settings2, Trash2 } from 'lucide-react';
 import { AssetCredentialBindings } from './AssetCredentialBindings';
 import { AssetBatchEntry } from './AssetBatchEntry';
+import { AssetRelatedRecords } from './AssetRelatedRecords';
+import type { RelatedActionRun, RelatedApproval, RelatedCollectionJob, RelatedCollectionRun, RelatedIncident } from './AssetRelatedRecords';
 
 export type AssetRow = {
   asset_id: string;
@@ -84,6 +85,11 @@ type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 type Props = {
   assets: AssetRow[];
   credentials: CredentialRow[];
+  collectionJobs: RelatedCollectionJob[];
+  collectionRuns: RelatedCollectionRun[];
+  incidents: RelatedIncident[];
+  approvals: RelatedApproval[];
+  actionRuns: RelatedActionRun[];
   role: 'system_admin' | 'readonly_auditor';
   loading: boolean;
   working: boolean;
@@ -174,11 +180,7 @@ function platformTree(platforms: AssetPlatform[]): DataNode[] {
   }));
 }
 
-function truthfulEmpty(title: string) {
-  return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`${title}暂无已接入的数据`} />;
-}
-
-export function AssetManagement({ assets, credentials, role, loading, working, request, runAction, copyText }: Props) {
+export function AssetManagement({ assets, credentials, collectionJobs, collectionRuns, incidents, approvals, actionRuns, role, loading, working, request, runAction, copyText }: Props) {
   const [platforms, setPlatforms] = useState<AssetPlatform[]>([]);
   const [nodes, setNodes] = useState<AssetNode[]>([]);
   const [structureLoading, setStructureLoading] = useState(true);
@@ -403,10 +405,10 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
             <Descriptions.Item label="技术 ID"><Typography.Text code>{assetDetail.asset_id}</Typography.Text></Descriptions.Item>
           </Descriptions> },
           { key: 'credential', label: '账号凭据', children: <AssetCredentialBindings asset={assetDetail} credentials={credentials} role={role} working={working} request={request} runAction={runAction} /> },
-          { key: 'inspection', label: '巡检记录', children: truthfulEmpty('巡检记录') },
-          { key: 'incident', label: '关联事件', children: truthfulEmpty('关联事件') },
-          { key: 'approval', label: '审批执行', children: truthfulEmpty('审批执行') },
-          { key: 'activity', label: '活动记录', children: truthfulEmpty('活动记录') },
+          { key: 'inspection', label: '巡检记录', children: <AssetRelatedRecords kind="inspection" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'incident', label: '关联事件', children: <AssetRelatedRecords kind="incident" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'approval', label: '审批执行', children: <AssetRelatedRecords kind="approval" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
+          { key: 'activity', label: '活动记录', children: <AssetRelatedRecords kind="activity" assetId={assetDetail.asset_id} collectionJobs={collectionJobs} collectionRuns={collectionRuns} incidents={incidents} approvals={approvals} actionRuns={actionRuns} request={request} /> },
         ]} /> : null}
       </Drawer>
 

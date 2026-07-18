@@ -785,6 +785,20 @@ body {
   min-width: 0;
 }
 
+.system-settings {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.system-settings-details {
+  margin-top: 14px;
+}
+
+.asset-activity-alert {
+  margin-bottom: 12px;
+}
+
 .settings-section {
   min-width: 0;
   padding: 18px;
