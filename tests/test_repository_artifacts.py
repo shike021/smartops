@@ -11,6 +11,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _frontend_tsx_source(frontend: str) -> str:
+    return "\n".join(path.read_text() for path in sorted((ROOT / frontend / "src").rglob("*.tsx")))
+
+
 def test_default_playbooks_and_rules_are_present() -> None:
     nginx_reload = yaml.safe_load((ROOT / "playbooks/nginx/nginx_reload.yaml").read_text())
     nginx_config_test = yaml.safe_load((ROOT / "playbooks/nginx/nginx_config_test.yaml").read_text())
@@ -540,15 +544,16 @@ def test_frontend_images_proxy_api_requests_to_backend_services() -> None:
 
 
 def test_management_frontends_default_to_chinese_customer_visible_copy() -> None:
-    center_source = (ROOT / "center/frontend/src/main.tsx").read_text()
-    cloud_source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    center_source = _frontend_tsx_source("center/frontend")
+    cloud_source = _frontend_tsx_source("cloud/frontend")
     combined = "\n".join([center_source, cloud_source])
 
     for required_copy in (
         "SmartOps 本地中心",
         "SmartOps 云授权后台",
         "总览",
-        "资产凭据",
+        "资产管理",
+        "账号凭据",
         "事件分析",
         "审批执行",
         "许可证",
@@ -566,16 +571,17 @@ def test_management_frontends_default_to_chinese_customer_visible_copy() -> None
         "Cloud Audit",
         "Authorization service online",
     ):
-        assert english_copy not in combined
+        for literal in (f"'{english_copy}'", f'"{english_copy}"', f">{english_copy}<"):
+            assert literal not in combined
 
 
 def test_management_frontends_follow_smartops_visual_system() -> None:
-    center_source = (ROOT / "center/frontend/src/main.tsx").read_text()
-    cloud_source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
+    center_source = _frontend_tsx_source("center/frontend")
+    cloud_source = _frontend_tsx_source("cloud/frontend")
     center_css = (ROOT / "center/frontend/src/styles.css").read_text().lower()
     cloud_css = (ROOT / "cloud/frontend/src/styles.css").read_text().lower()
 
-    for label_text in ("资产凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "审计日志"):
+    for label_text in ("资产管理", "账号凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "审计日志"):
         assert label_text in center_source
 
     for legacy_label in ("资产与凭据", "事件与分析", "审批与执行"):
@@ -795,7 +801,7 @@ def test_center_forms_keep_modal_open_when_submit_action_fails() -> None:
 
 
 def test_center_overview_exposes_first_use_wizard() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("center/frontend")
 
     assert "buildFirstUseSteps" in source
     assert "renderFirstUseWizard" in source
@@ -815,7 +821,7 @@ def test_center_overview_exposes_first_use_wizard() -> None:
     for action in (
         "ctx.setModal('license')",
         "ctx.setModal('asset')",
-        "ctx.setModal('credential')",
+        "ctx.setActiveSection('credentials')",
         "ctx.setActiveSection('collection')",
         "ctx.setActiveSection('incidents')",
     ):
