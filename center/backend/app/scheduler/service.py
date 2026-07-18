@@ -21,6 +21,7 @@ from center.backend.app.services.licenses import LicenseStatusRepository
 from center.backend.app.services.notification_outbox import dispatch_notification_outbox
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.reports import WeeklyReportEmailEnqueuer, generate_scheduled_weekly_report
+from center.backend.app.services.smtp_notifications import process_due_email_deliveries
 from center.backend.app.worker.collection import enqueue_collection_run
 from center.backend.app.worker.notifications import enqueue_incident_notification
 
@@ -118,6 +119,13 @@ def _scheduled_notification_outbox() -> None:
         return
 
 
+def _scheduled_email_outbox() -> None:
+    try:
+        process_due_email_deliveries(SessionLocal)
+    except Exception:
+        return
+
+
 def run_weekly_report_cycle(
     session: Session,
     *,
@@ -182,6 +190,15 @@ def main() -> None:
         "interval",
         seconds=30,
         id="smartops-notification-outbox",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        _scheduled_email_outbox,
+        "interval",
+        seconds=60,
+        id="smartops-email-outbox",
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(timezone.utc),

@@ -9,8 +9,15 @@ from sqlalchemy.orm import Session
 
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
-from center.backend.app.models import EmailOutboxDelivery, SMTPConfiguration, SystemAuditLog
-from center.backend.app.services.smtp_notifications import SMTPNotificationRepository, process_due_email_deliveries
+from center.backend.app.models import ActionRun, EmailOutboxDelivery, Incident, SMTPConfiguration, SystemAuditLog
+from center.backend.app.schemas import ApprovalRequestCreate
+from center.backend.app.services.incidents import ApprovalRepository
+from center.backend.app.services.reports import WeeklyReportRepository
+from center.backend.app.services.smtp_notifications import (
+    SMTPNotificationRepository,
+    enqueue_policy_email,
+    process_due_email_deliveries,
+)
 
 
 def _client() -> tuple[TestClient, object]:
@@ -122,3 +129,124 @@ def test_notification_policies_and_delivery_list_are_persistent_and_chinese_safe
         assert "body_text" not in deliveries[0]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_policy_events_enqueue_business_email_once_in_the_business_transaction(monkeypatch) -> None:
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        repository = SMTPNotificationRepository(session)
+        repository.save_configuration(
+            host="smtp.example.test",
+            port=587,
+            tls_mode="starttls",
+            username="ops",
+            password="smtp-password",
+            sender="ops@example.test",
+            reply_to=None,
+            enabled=True,
+        )
+        repository.save_policies(
+            {"运维组": ["ops@example.test"], "负责人": ["owner@example.test", "ops@example.test"]},
+            {
+                "high_incident": ["运维组", "负责人"],
+                "pending_approval": ["负责人"],
+                "action_result": ["运维组"],
+                "weekly_report": ["运维组"],
+            },
+            {"high_incident": True, "pending_approval": True, "action_result": True, "weekly_report": True},
+        )
+
+        incident = Incident(
+            incident_id="inc_email",
+            title="Web 服务异常",
+            severity="high",
+            status="open",
+            asset_ids=["asset_1"],
+            evidence={},
+        )
+        session.add(incident)
+        enqueue_policy_email(
+            session,
+            "high_incident",
+            "SmartOps 高危事件：Web 服务异常",
+            "事件 inc_email 等级为高危。",
+            idempotency_key="high_incident:inc_email:run_1:new:high",
+        )
+        enqueue_policy_email(
+            session,
+            "high_incident",
+            "不应重复",
+            "不应重复",
+            idempotency_key="high_incident:inc_email:run_1:new:high",
+        )
+        session.commit()
+
+        approvals = ApprovalRepository(session)
+        approval = approvals.create(
+            "apr_email",
+            incident.incident_id,
+            ApprovalRequestCreate(
+                playbook_id="nginx_reload",
+                risk_level="R1",
+                channel_id="console",
+                approval_group="系统管理员",
+                params={},
+            ),
+        )
+        action = ActionRun(
+            action_run_id="act_email",
+            approval_request_id=approval.approval_request_id,
+            status="running",
+            stdout=None,
+            stderr=None,
+            exit_code=None,
+        )
+        session.add(action)
+        session.commit()
+        approvals.complete_action_run("act_email", {"status": "success", "steps": []})
+        WeeklyReportRepository(session).generate(target_date=datetime(2026, 7, 15).date())
+
+        deliveries = list(session.scalars(select(EmailOutboxDelivery).order_by(EmailOutboxDelivery.event_type)))
+        assert [item.event_type for item in deliveries] == [
+            "action_result",
+            "high_incident",
+            "pending_approval",
+            "weekly_report",
+        ]
+        high_incident = next(item for item in deliveries if item.event_type == "high_incident")
+        assert high_incident.recipients == ["ops@example.test", "owner@example.test"]
+        assert all(item.status == "pending" for item in deliveries)
+
+
+def test_policy_email_is_skipped_when_smtp_or_event_is_disabled(monkeypatch) -> None:
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        repository = SMTPNotificationRepository(session)
+        repository.save_configuration(
+            host="smtp.example.test",
+            port=587,
+            tls_mode="starttls",
+            username=None,
+            password=None,
+            sender="ops@example.test",
+            reply_to=None,
+            enabled=False,
+        )
+        repository.save_policies(
+            {"运维组": ["ops@example.test"]},
+            {"high_incident": ["运维组"]},
+            {"high_incident": True},
+        )
+
+        assert enqueue_policy_email(
+            session,
+            "high_incident",
+            "高危事件",
+            "正文",
+            idempotency_key="disabled-event",
+        ) is None
+        assert list(session.scalars(select(EmailOutboxDelivery))) == []

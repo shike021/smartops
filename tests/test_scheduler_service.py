@@ -524,6 +524,7 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
         "smartops-cloud-heartbeat",
         "smartops-collection-dispatch",
         "smartops-notification-outbox",
+        "smartops-email-outbox",
         "smartops-weekly-report",
     }
     assert jobs["smartops-cloud-heartbeat"]["func"] is scheduler_service._scheduled_heartbeat
@@ -540,6 +541,12 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert outbox_job["seconds"] == 30
     assert outbox_job["max_instances"] == 1
     assert outbox_job["coalesce"] is True
+    email_job = jobs["smartops-email-outbox"]
+    assert email_job["func"] is scheduler_service._scheduled_email_outbox
+    assert email_job["trigger"] == "interval"
+    assert email_job["seconds"] == 60
+    assert email_job["max_instances"] == 1
+    assert email_job["coalesce"] is True
     assert scheduler.started is True
 
 

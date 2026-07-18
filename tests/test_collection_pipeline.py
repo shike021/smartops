@@ -21,6 +21,7 @@ from center.backend.app.db.session import create_sqlite_memory_session_factory, 
 from center.backend.app.models import (
     Asset,
     CollectionJob,
+    EmailOutboxDelivery,
     IMChannel,
     NotificationOutboxDelivery,
     NotificationOutboxEvent,
@@ -36,6 +37,7 @@ from center.backend.app.services.collection_results import persist_collection_re
 from center.backend.app.services.im_channels import seal_webhook_url
 from center.backend.app.services.incidents import build_incidents_from_log_events
 from center.backend.app.services.notification_outbox import publish_notification_deliveries
+from center.backend.app.services.smtp_notifications import SMTPNotificationRepository
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
 from center.backend.app.worker import collection as collection_worker
 
@@ -952,6 +954,7 @@ def test_persist_collection_result_commits_outbox_before_publishing_enabled_chan
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     published: list[str] = []
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
 
     with session_factory() as session:
         session.add_all(
@@ -962,6 +965,22 @@ def test_persist_collection_result_commits_outbox_before_publishing_enabled_chan
             ]
         )
         session.commit()
+        smtp = SMTPNotificationRepository(session)
+        smtp.save_configuration(
+            host="smtp.example.test",
+            port=587,
+            tls_mode="starttls",
+            username=None,
+            password=None,
+            sender="ops@example.test",
+            reply_to=None,
+            enabled=True,
+        )
+        smtp.save_policies(
+            {"运维组": ["ops@example.test"]},
+            {"high_incident": ["运维组"]},
+            {"high_incident": True},
+        )
         committed = False
         original_commit = session.commit
 
@@ -998,6 +1017,11 @@ def test_persist_collection_result_commits_outbox_before_publishing_enabled_chan
         assert delivery.event_id == event.event_id
         assert delivery.channel_id == "enabled"
         assert delivery.status == "queued"
+        email_delivery = session.scalar(select(EmailOutboxDelivery))
+        assert email_delivery is not None
+        assert email_delivery.event_type == "high_incident"
+        assert email_delivery.recipients == ["ops@example.test"]
+        assert email_delivery.status == "pending"
 
     assert published == [delivery.delivery_id]
 

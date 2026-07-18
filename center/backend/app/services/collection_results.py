@@ -16,6 +16,7 @@ from center.backend.app.services.notification_outbox import (
     create_incident_notification_event,
     publish_notification_deliveries,
 )
+from center.backend.app.services.smtp_notifications import enqueue_policy_email
 
 
 NotificationPublisher = DeliveryPublisher
@@ -59,6 +60,15 @@ def persist_collection_result(
                     severity=incident.severity,
                 )
             )
+            if incident.severity.lower() in {"high", "critical"}:
+                severity_label = "严重" if incident.severity.lower() == "critical" else "高危"
+                enqueue_policy_email(
+                    session,
+                    "high_incident",
+                    f"SmartOps {severity_label}事件：{incident.title}",
+                    f"巡检发现{severity_label}事件 {incident.incident_id}，关联资产：{', '.join(incident.asset_ids or []) or '未识别'}。请登录本地中心查看分析与处置建议。",
+                    idempotency_key=f"high_incident:{incident.incident_id}:{result.collection_run_id}:{event_kind}:{incident.severity}",
+                )
     record_audit(
         session,
         "collection_result_persisted",

@@ -16,6 +16,7 @@ from center.backend.app.analyzer.provider import AIAnalysisProvider
 from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident, LogEvent
 from center.backend.app.schemas import ApprovalRequestCreate
 from center.backend.app.services.audit import record_audit as record_structured_audit
+from center.backend.app.services.smtp_notifications import enqueue_policy_email
 
 
 def build_incidents_from_log_events(events: list[RuleLogEvent]) -> list[RuleIncident]:
@@ -139,6 +140,13 @@ class ApprovalRepository:
         )
         self.session.add(approval)
         record_audit(self.session, "approval_requested", {"approval_request_id": approval_request_id, "incident_id": incident_id})
+        enqueue_policy_email(
+            self.session,
+            "pending_approval",
+            f"SmartOps 待审批：{payload.playbook_id}",
+            f"事件 {incident_id} 请求执行 {payload.playbook_id}，风险等级 {payload.risk_level}，请登录本地中心处理。",
+            idempotency_key=f"pending_approval:{approval_request_id}",
+        )
         self.session.commit()
         self.session.refresh(approval)
         return approval
@@ -224,6 +232,14 @@ class ApprovalRepository:
             self.session,
             "action_run_completed",
             {"action_run_id": action_run_id, "status": action_run.status, "step_count": len(steps)},
+        )
+        status_label = "成功" if action_run.status == "success" else "失败"
+        enqueue_policy_email(
+            self.session,
+            "action_result",
+            f"SmartOps 执行{status_label}：{action_run_id}",
+            f"执行记录 {action_run_id} 已结束，结果：{status_label}。请登录本地中心查看验证详情。",
+            idempotency_key=f"action_result:{action_run_id}:{action_run.status}",
         )
         self.session.commit()
         self.session.refresh(action_run)

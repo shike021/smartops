@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from center.backend.app.models import Incident, SystemAuditLog, WeeklyReport
 from center.backend.app.report.generator import build_weekly_report_markdown, render_safe_report_html
 from center.backend.app.services.audit import record_audit
+from center.backend.app.services.smtp_notifications import enqueue_policy_email
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -66,6 +67,14 @@ class WeeklyReportRepository:
             object_id=report.report_id,
             result="success",
             summary=f"生成周报：{local_start.date().isoformat()} 至 {local_end.date().isoformat()}",
+        )
+        enqueue_policy_email(
+            self.session,
+            "weekly_report",
+            f"SmartOps 运维周报：{stats['week_label']}",
+            markdown,
+            body_html=report.content_html,
+            idempotency_key=f"weekly_report:{report.report_id}",
         )
         self.session.commit()
         self.session.refresh(report)

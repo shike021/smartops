@@ -50,6 +50,29 @@ class SMTPNotificationRepository:
         return config
 
     def enqueue(self, event_type: str, recipients: list[str], subject: str, body_text: str, *, body_html: str | None = None, idempotency_key: str) -> EmailOutboxDelivery:
+        delivery = self.enqueue_in_transaction(
+            event_type,
+            recipients,
+            subject,
+            body_text,
+            body_html=body_html,
+            idempotency_key=idempotency_key,
+        )
+        self.session.commit()
+        self.session.refresh(delivery)
+        return delivery
+
+    def enqueue_in_transaction(self, event_type: str, recipients: list[str], subject: str, body_text: str, *, body_html: str | None = None, idempotency_key: str) -> EmailOutboxDelivery:
+        pending = next(
+            (
+                item
+                for item in self.session.new
+                if isinstance(item, EmailOutboxDelivery) and item.idempotency_key == idempotency_key
+            ),
+            None,
+        )
+        if pending is not None:
+            return pending
         existing = self.session.scalar(select(EmailOutboxDelivery).where(EmailOutboxDelivery.idempotency_key == idempotency_key))
         if existing is not None:
             return existing
@@ -59,8 +82,6 @@ class SMTPNotificationRepository:
         delivery = EmailOutboxDelivery(delivery_id=f"email_{uuid4().hex}", event_type=event_type, recipients=recipients, subject=subject, body_text=body_text, body_html=body_html, idempotency_key=idempotency_key, status="pending", next_attempt_at=now, created_at=now, updated_at=now)
         self.session.add(delivery)
         record_audit(self.session, "email_delivery_enqueued", {"delivery_id": delivery.delivery_id, "event_type": event_type, "recipient_count": len(recipients)}, source="system", action="email.enqueue", object_type="email_delivery", object_id=delivery.delivery_id, summary="邮件已进入发送队列")
-        self.session.commit()
-        self.session.refresh(delivery)
         return delivery
 
     def get_policies(self) -> NotificationPolicyConfiguration | None:
@@ -97,6 +118,45 @@ def policies_to_dict(config: NotificationPolicyConfiguration | None) -> dict[str
     if config is None:
         return {"recipient_groups": {}, "event_groups": {}, "enabled_events": {}}
     return {"recipient_groups": config.recipient_groups or {}, "event_groups": config.event_groups or {}, "enabled_events": config.enabled_events or {}}
+
+
+def enqueue_policy_email(
+    session: Session,
+    event_type: str,
+    subject: str,
+    body_text: str,
+    *,
+    idempotency_key: str,
+    body_html: str | None = None,
+) -> EmailOutboxDelivery | None:
+    repository = SMTPNotificationRepository(session)
+    smtp_config = repository.get_configuration()
+    policy = repository.get_policies()
+    if smtp_config is None or not smtp_config.enabled or policy is None:
+        return None
+    if not (policy.enabled_events or {}).get(event_type, False):
+        return None
+
+    group_names = (policy.event_groups or {}).get(event_type, [])
+    recipient_groups = policy.recipient_groups or {}
+    recipients: list[str] = []
+    seen: set[str] = set()
+    for group_name in group_names:
+        for recipient in recipient_groups.get(group_name, []):
+            normalized = str(recipient).strip()
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                recipients.append(normalized)
+    if not recipients:
+        return None
+    return repository.enqueue_in_transaction(
+        event_type,
+        recipients,
+        subject,
+        body_text,
+        body_html=body_html,
+        idempotency_key=idempotency_key,
+    )
 
 
 def delivery_to_dict(delivery: EmailOutboxDelivery) -> dict[str, object]:

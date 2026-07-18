@@ -38,6 +38,7 @@ import {
   FileClock,
   KeyRound,
   ListChecks,
+  Mail,
   Play,
   Plus,
   RefreshCcw,
@@ -49,10 +50,11 @@ import { AssetManagement } from './assets/AssetManagement';
 import type { AssetRow, CredentialRow } from './assets/AssetManagement';
 import { CredentialManagement } from './credentials/CredentialManagement';
 import { OperationHistory } from './operations/OperationHistory';
+import { NotificationSettings } from './notifications/NotificationSettings';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'reports' | 'im' | 'license' | 'ai' | 'audit';
+type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'reports' | 'im' | 'notifications' | 'license' | 'ai' | 'audit';
 type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'readonly_auditor'; role_label: string };
 type LoginValues = { username: string; password: string };
@@ -340,6 +342,7 @@ const centerSectionText: Record<CenterSection, string> = {
   approvals: '审批执行',
   reports: '报告中心',
   im: '消息接入',
+  notifications: '通知设置',
   license: '许可证',
   ai: 'AI 服务',
   audit: '操作历史',
@@ -564,6 +567,7 @@ function App() {
               { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '审批执行' },
               { key: 'reports', icon: <ListChecks size={17} />, label: '报告中心' },
               { key: 'im', icon: <Bell size={17} />, label: '消息接入' },
+              { key: 'notifications', icon: <Mail size={17} />, label: '通知设置' },
               { key: 'license', icon: <KeyRound size={17} />, label: '许可证' },
               { key: 'ai', icon: <Bot size={17} />, label: 'AI 服务' },
               { key: 'audit', icon: <FileClock size={17} />, label: '操作历史' },
@@ -855,6 +859,8 @@ function renderCenterSection(ctx: RenderContext) {
       return renderReports(ctx);
     case 'im':
       return renderIMChannels(ctx);
+    case 'notifications':
+      return renderNotificationSettings(ctx);
     case 'license':
       return renderLicense(ctx);
     case 'ai':
@@ -1589,6 +1595,10 @@ function renderAIConfig(ctx: RenderContext) {
 
 function renderAudit(ctx: RenderContext) {
   return <OperationHistory request={apiJson} />;
+}
+
+function renderNotificationSettings(ctx: RenderContext) {
+  return <NotificationSettings role={ctx.role} working={ctx.working} request={apiJson} runAction={ctx.runAction} />;
 }
 
 function renderRecentItems(ctx: RenderContext) {
