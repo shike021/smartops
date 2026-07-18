@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from threading import Barrier
 
 import pytest
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, create_mock_engine, inspect, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -46,6 +46,23 @@ def test_center_database_metadata_contains_commercial_v1_core_tables() -> None:
     }
 
     assert expected_tables.issubset(set(CenterBase.metadata.tables))
+
+
+@pytest.mark.parametrize(
+    ("initializer", "database_url"),
+    (
+        (initialize_center_database, "postgresql+psycopg://"),
+        (initialize_cloud_database, "postgresql+psycopg://"),
+    ),
+)
+def test_initialize_database_rejects_non_sqlite_engines_before_emitting_ddl(initializer, database_url: str) -> None:
+    emitted_ddl: list[str] = []
+    engine = create_mock_engine(database_url, lambda statement, *_args, **_kwargs: emitted_ddl.append(str(statement)))
+
+    with pytest.raises(ValueError, match="SQLite"):
+        initializer(engine)
+
+    assert emitted_ddl == []
 
 
 def test_new_center_timestamp_columns_compile_with_timezone_on_postgresql() -> None:

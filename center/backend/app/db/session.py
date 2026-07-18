@@ -44,6 +44,8 @@ def create_sqlite_memory_session_factory() -> tuple[Engine, sessionmaker[Session
 
 
 def initialize_database(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        raise ValueError("initialize_database is a SQLite test helper; use Alembic for production databases")
     Base.metadata.create_all(bind=engine)
     _ensure_collection_run_active_unique_index(engine)
 

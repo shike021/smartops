@@ -6,8 +6,9 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
-from sqlalchemy import MetaData, create_engine, inspect
+from sqlalchemy import create_engine, inspect
+
+from scripts.migration_contracts import CURRENT_BASELINE_CONTRACTS, LEGACY_FLOOR_CONTRACTS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,16 +19,6 @@ class LegacySchemaError(RuntimeError):
     pass
 
 
-def _metadata_for(component: str) -> MetaData:
-    if component == "center":
-        from center.backend.app.models import Base
-    elif component == "cloud":
-        from cloud.backend.app.models import Base
-    else:
-        raise ValueError(f"unknown migration component: {component}")
-    return Base.metadata
-
-
 def _config_for(component: str, database_url: str) -> Config:
     config = Config(str(ROOT / component / "backend" / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / component / "backend" / "alembic"))
@@ -35,42 +26,25 @@ def _config_for(component: str, database_url: str) -> Config:
     return config
 
 
-def _is_current_schema(component: str, database_url: str) -> bool:
-    metadata = _metadata_for(component)
+def _stamp_revision_for(component: str, database_url: str) -> str:
     inspector = inspect(create_engine(database_url, future=True))
-    existing_tables = set(inspector.get_table_names())
-    missing_tables = sorted(set(metadata.tables) - existing_tables)
-    missing_columns = {
-        table_name: sorted({column.name for column in table.columns} - {column["name"] for column in inspector.get_columns(table_name)})
-        for table_name, table in metadata.tables.items()
-        if table_name in existing_tables
-    }
-    missing_columns = {table_name: columns for table_name, columns in missing_columns.items() if columns}
-    missing_indexes = {
-        table_name: sorted(
-            {index.name for index in table.indexes if index.name}
-            - {index["name"] for index in inspector.get_indexes(table_name)}
+    current_contract = CURRENT_BASELINE_CONTRACTS[component]
+    if not current_contract.mismatch_details(inspector):
+        return current_contract.revision
+
+    legacy_contract = LEGACY_FLOOR_CONTRACTS.get(component)
+    if legacy_contract and not legacy_contract.mismatch_details(inspector):
+        has_legacy_only_columns = any(
+            expected_columns - {column["name"] for column in inspector.get_columns(table_name)}
+            for table_name, expected_columns in current_contract.tables.items()
         )
-        for table_name, table in metadata.tables.items()
-        if table_name in existing_tables
-    }
-    missing_indexes = {table_name: indexes for table_name, indexes in missing_indexes.items() if indexes}
-    if missing_tables or missing_columns or missing_indexes:
-        details = []
-        if missing_tables:
-            details.append(f"missing tables: {', '.join(missing_tables)}")
-        if missing_columns:
-            details.append(
-                "missing columns: " + "; ".join(f"{table} ({', '.join(columns)})" for table, columns in missing_columns.items())
-            )
-        if missing_indexes:
-            details.append(
-                "missing indexes: " + "; ".join(f"{table} ({', '.join(indexes)})" for table, indexes in missing_indexes.items())
-            )
-        raise LegacySchemaError(
-            f"refusing to stamp unversioned {component} database because it does not match the baseline: {'; '.join(details)}"
-        )
-    return True
+        if has_legacy_only_columns:
+            return legacy_contract.revision
+
+    details = current_contract.mismatch_details(inspector)
+    raise LegacySchemaError(
+        f"refusing to stamp unversioned {component} database because it does not match a known baseline: {'; '.join(details)}"
+    )
 
 
 def upgrade_database(component: str, database_url: str) -> None:
@@ -81,13 +55,12 @@ def upgrade_database(component: str, database_url: str) -> None:
     if version_table in tables:
         command.upgrade(config, "head")
         return
-    component_tables = set(_metadata_for(component).tables)
+    component_tables = set(CURRENT_BASELINE_CONTRACTS[component].tables)
     if not (tables & component_tables):
         command.upgrade(config, "head")
         return
 
-    _is_current_schema(component, database_url)
-    command.stamp(config, ScriptDirectory.from_config(config).get_base())
+    command.stamp(config, _stamp_revision_for(component, database_url))
     command.upgrade(config, "head")
 
 
