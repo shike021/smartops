@@ -108,6 +108,7 @@ from center.backend.app.services.credentials import (
     credential_to_dict,
 )
 from center.backend.app.services.incidents import (
+    ApprovalEligibilityError,
     ApprovalRepository,
     IncidentRepository,
     action_run_to_dict,
@@ -950,15 +951,23 @@ def _set_collection_job_enabled(job_id: str, enabled: bool, session: Session) ->
 
 @app.get("/api/incidents")
 def list_incidents(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
-    return {"items": [incident_to_dict(item) for item in IncidentRepository(session).list()]}
+    repository = IncidentRepository(session)
+    analyses_by_incident = repository.latest_analyses_by_incident()
+    return {
+        "items": [
+            incident_to_dict(item, analyses_by_incident.get(item.incident_id))
+            for item in repository.list()
+        ]
+    }
 
 
 @app.get("/api/incidents/{incident_id}")
 def get_incident(incident_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
-    incident = IncidentRepository(session).get(incident_id)
+    repository = IncidentRepository(session)
+    incident = repository.get(incident_id)
     if incident is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
-    return incident_to_dict(incident)
+    return incident_to_dict(incident, repository.latest_analysis(incident_id))
 
 
 @app.post("/api/incidents/{incident_id}/analyze")
@@ -984,6 +993,11 @@ def create_approval_request(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _require_capability("playbook_execution", session)
+    incident_repository = IncidentRepository(session)
+    try:
+        incident_repository.ensure_approval_is_actionable(incident_id, payload.playbook_id)
+    except ApprovalEligibilityError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()
     token = state.approval_tokens().issue(

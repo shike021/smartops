@@ -33,6 +33,33 @@ class IncidentRepository:
     def get(self, incident_id: str) -> Incident | None:
         return self.session.get(Incident, incident_id)
 
+    def latest_analysis(self, incident_id: str) -> AIAnalysisRecord | None:
+        return self.session.scalar(
+            select(AIAnalysisRecord)
+            .where(AIAnalysisRecord.incident_id == incident_id)
+            .order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
+            .limit(1)
+        )
+
+    def latest_analyses_by_incident(self) -> dict[str, AIAnalysisRecord]:
+        analyses: dict[str, AIAnalysisRecord] = {}
+        records = self.session.scalars(
+            select(AIAnalysisRecord).order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
+        )
+        for record in records:
+            analyses.setdefault(record.incident_id, record)
+        return analyses
+
+    def ensure_approval_is_actionable(self, incident_id: str, playbook_id: str) -> None:
+        analysis = self.latest_analysis(incident_id)
+        if analysis is None:
+            raise ApprovalEligibilityError("请先完成 AI 分析；当前事件没有可审批的处理建议。")
+        payload = analysis.response_payload if isinstance(analysis.response_payload, dict) else {}
+        if not analysis_requires_approval(payload):
+            raise ApprovalEligibilityError("该事件最新 AI 分析显示无需审批，不能创建审批请求。")
+        if playbook_id not in recommended_playbook_ids(payload):
+            raise ApprovalEligibilityError("所选 Playbook 不在最新 AI 分析的推荐执行项中。")
+
     def get_or_create_manual(self, incident_id: str) -> Incident:
         incident = self.get(incident_id)
         if incident is not None:
@@ -66,6 +93,7 @@ class IncidentRepository:
             "data_policy": data_policy,
             "created_at": datetime.utcnow().isoformat(),
         }
+        analysis["approval_required"] = analysis_requires_approval(analysis)
         request_audit = {**asdict(outbound_audit), **provider.audit_metadata()}
         self.session.add(
             AIAnalysisRecord(
@@ -250,8 +278,12 @@ class ApprovalRepository:
         return f"act_{count + 1:06d}"
 
 
-def incident_to_dict(incident: Incident) -> dict[str, Any]:
-    return {
+class ApprovalEligibilityError(ValueError):
+    pass
+
+
+def incident_to_dict(incident: Incident, latest_analysis: AIAnalysisRecord | None = None) -> dict[str, Any]:
+    result: dict[str, Any] = {
         "incident_id": incident.incident_id,
         "title": incident.title,
         "severity": incident.severity,
@@ -259,6 +291,47 @@ def incident_to_dict(incident: Incident) -> dict[str, Any]:
         "asset_ids": incident.asset_ids or [],
         "evidence": _evidence_items(incident.evidence),
     }
+    if latest_analysis is not None:
+        result["latest_analysis"] = analysis_to_dict(latest_analysis)
+    return result
+
+
+def analysis_to_dict(analysis: AIAnalysisRecord) -> dict[str, Any]:
+    payload = analysis.response_payload if isinstance(analysis.response_payload, dict) else {}
+    return {
+        "analysis_id": analysis.analysis_id,
+        "summary": str(payload.get("summary") or "暂无 AI 摘要"),
+        "severity": str(payload.get("severity") or "unknown"),
+        "confidence": payload.get("confidence"),
+        "possible_causes": _analysis_items(payload.get("possible_causes")),
+        "evidence": _analysis_items(payload.get("evidence")),
+        "suggested_actions": _analysis_items(payload.get("suggested_actions")),
+        "recommended_playbooks": _analysis_items(payload.get("recommended_playbooks")),
+        "need_human_approval": bool(payload.get("need_human_approval")),
+        "approval_required": analysis_requires_approval(payload),
+        "data_policy": analysis.data_policy,
+        "created_at": analysis.created_at.isoformat(),
+    }
+
+
+def analysis_requires_approval(payload: dict[str, Any]) -> bool:
+    return (
+        bool(payload.get("need_human_approval"))
+        and bool(_analysis_items(payload.get("suggested_actions")))
+        and bool(recommended_playbook_ids(payload))
+    )
+
+
+def recommended_playbook_ids(payload: dict[str, Any]) -> set[str]:
+    return {
+        str(item["playbook_id"])
+        for item in _analysis_items(payload.get("recommended_playbooks"))
+        if isinstance(item, dict) and isinstance(item.get("playbook_id"), str) and item["playbook_id"]
+    }
+
+
+def _analysis_items(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list) else []
 
 
 def approval_to_dict(approval: ApprovalRequest, public_approval_token: str | None = None) -> dict[str, Any]:

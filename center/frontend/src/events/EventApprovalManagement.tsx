@@ -10,6 +10,21 @@ export type IncidentRow = {
   status: string;
   asset_ids: string[];
   evidence: unknown[];
+  latest_analysis?: LatestAnalysis;
+};
+
+export type LatestAnalysis = {
+  analysis_id: string;
+  summary: string;
+  severity: string;
+  confidence?: number | null;
+  possible_causes: unknown[];
+  evidence: unknown[];
+  suggested_actions: unknown[];
+  recommended_playbooks: Array<{ playbook_id?: string; risk_level?: string }>;
+  need_human_approval: boolean;
+  approval_required: boolean;
+  created_at: string;
 };
 
 export type ApprovalRow = {
@@ -80,8 +95,56 @@ function severityColor(value: string) {
   return 'blue';
 }
 
+function aiAnalysisStatus(analysis?: LatestAnalysis) {
+  if (!analysis) return { color: 'default', label: '未分析' };
+  if (analysis.approval_required) return { color: 'gold', label: '可发起审批' };
+  return { color: 'green', label: '无需审批' };
+}
+
+function listText(items: unknown[]) {
+  const text = items.map((item) => {
+    if (typeof item === 'string') return item;
+    if (item && typeof item === 'object') {
+      const value = item as Record<string, unknown>;
+      return String(value.title ?? value.name ?? value.message ?? value.reason ?? value.playbook_id ?? JSON.stringify(value));
+    }
+    return String(item);
+  }).filter(Boolean);
+  return text.length ? text.join('；') : '无';
+}
+
 function JsonDetail({ value }: { value: unknown }) {
   return <pre className="code-block">{JSON.stringify(value, null, 2)}</pre>;
+}
+
+function EventDetail({ incident }: { incident: IncidentRow }) {
+  const analysis = incident.latest_analysis;
+  const status = aiAnalysisStatus(analysis);
+  return <Space direction="vertical" size={16} className="full-width">
+    <Descriptions bordered size="small" column={1}>
+      <Descriptions.Item label="事件 ID">{incident.incident_id}</Descriptions.Item>
+      <Descriptions.Item label="风险级别"><Tag color={severityColor(incident.severity)}>{severityText[incident.severity] ?? incident.severity}</Tag></Descriptions.Item>
+      <Descriptions.Item label="处理状态"><Tag color={statusColor(incident.status)}>{statusText[incident.status] ?? incident.status}</Tag></Descriptions.Item>
+      <Descriptions.Item label="关联资产">{incident.asset_ids.join('，') || '无'}</Descriptions.Item>
+    </Descriptions>
+    {analysis ? <>
+      <Alert
+        type={analysis.approval_required ? 'warning' : 'success'}
+        showIcon
+        message={analysis.approval_required ? 'AI 已给出可执行处理建议，需要人工审批后才能执行。' : 'AI 分析已完成，当前无需发起审批。'}
+        description={analysis.summary}
+      />
+      <Descriptions bordered size="small" column={1} title="AI 分析结果">
+        <Descriptions.Item label="分析时间">{new Date(analysis.created_at).toLocaleString('zh-CN', { hour12: false })}</Descriptions.Item>
+        <Descriptions.Item label="AI 风险判断"><Tag color={severityColor(analysis.severity)}>{severityText[analysis.severity] ?? analysis.severity}</Tag></Descriptions.Item>
+        <Descriptions.Item label="置信度">{analysis.confidence === null || analysis.confidence === undefined ? '无' : `${Math.round(analysis.confidence * 100)}%`}</Descriptions.Item>
+        <Descriptions.Item label="可能原因">{listText(analysis.possible_causes)}</Descriptions.Item>
+        <Descriptions.Item label="处理建议">{listText(analysis.suggested_actions)}</Descriptions.Item>
+        <Descriptions.Item label="推荐执行项">{analysis.recommended_playbooks.length ? analysis.recommended_playbooks.map((item) => item.playbook_id).filter(Boolean).join('，') : '无'}</Descriptions.Item>
+        <Descriptions.Item label="审批判断"><Tag color={status.color}>{status.label}</Tag></Descriptions.Item>
+      </Descriptions>
+    </> : <Alert type="info" showIcon message="尚未进行 AI 分析" description="完成 AI 分析后，这里会保留分析结论、处理建议和审批判断。" />}
+  </Space>;
 }
 
 export function EventCenter({ incidents, openCount, highCount, aiCount, role, loading, working, request, runAction, onCreateApproval }: EventProps) {
@@ -100,15 +163,16 @@ export function EventCenter({ incidents, openCount, highCount, aiCount, role, lo
           { title: '标题', dataIndex: 'title' },
           { title: '级别', dataIndex: 'severity', render: (value: string) => <Tag color={severityColor(value)}>{severityText[value] ?? value}</Tag> },
           { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
+          { title: 'AI 判断', dataIndex: 'latest_analysis', render: (value: LatestAnalysis | undefined) => { const status = aiAnalysisStatus(value); return <Tag color={status.color}>{status.label}</Tag>; } },
           { title: '关联资产', dataIndex: 'asset_ids', render: (value: string[]) => value?.join('，') || '-' },
           { title: '操作', render: (_, row: IncidentRow) => <Space size={6} wrap>
-            <Button size="small" onClick={() => setDetail({ title: `事件详情：${row.title}`, content: <JsonDetail value={row} /> })}>查看详情</Button>
+            <Button size="small" onClick={() => setDetail({ title: `事件详情：${row.title}`, content: <EventDetail incident={row} /> })}>查看详情</Button>
             {canManage ? <Button size="small" loading={working} onClick={() => runAction('AI 分析完成', async () => {
-              const result = await request(`/api/incidents/${row.incident_id}/analyze`, postBody({ data_policy: 'controlled_raw' }));
-              setDetail({ title: `AI 分析：${row.title}`, content: <JsonDetail value={result} /> });
+              const result = await request<LatestAnalysis>(`/api/incidents/${row.incident_id}/analyze`, postBody({ data_policy: 'controlled_raw' }));
+              setDetail({ title: `AI 分析：${row.title}`, content: <EventDetail incident={{ ...row, latest_analysis: result }} /> });
               return result;
             })}>AI 分析</Button> : null}
-            {canManage ? <Button size="small" type="primary" onClick={() => onCreateApproval(row)}>发起审批</Button> : null}
+            {canManage && row.latest_analysis?.approval_required ? <Button size="small" type="primary" onClick={() => onCreateApproval(row)}>发起审批</Button> : null}
           </Space> },
         ]} />
       </Card>

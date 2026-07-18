@@ -416,6 +416,9 @@ function App() {
 
   const overview = payload.overview;
   const pendingItems = useMemo(() => buildPendingItems(overview), [overview]);
+  const approvalPlaybooks = selectedIncident?.latest_analysis?.approval_required
+    ? payload.playbooks.filter((item) => selectedIncident.latest_analysis?.recommended_playbooks.some((recommendation) => recommendation.playbook_id === item.playbook_id))
+    : [];
 
   async function runAction(successMessage: string, action: () => Promise<unknown>, refresh = true) {
     setWorking(true);
@@ -442,7 +445,7 @@ function App() {
   function openApprovalModal(incident: IncidentRow) {
     setSelectedIncident(incident);
     approvalForm.setFieldsValue({
-      playbook_id: defaultPlaybookForIncident(incident),
+      playbook_id: incident.latest_analysis?.recommended_playbooks.find((item) => item.playbook_id)?.playbook_id,
       risk_level: 'R1',
       channel_id: 'console',
       approval_group: '运维审批组',
@@ -653,8 +656,8 @@ function App() {
           });
         }}>
           <Form.Item label="事件"><Input value={selectedIncident?.title} disabled /></Form.Item>
-          <Form.Item name="playbook_id" label="执行剧本" rules={[{ required: true, message: '请选择执行剧本' }]}>
-            <Select options={payload.playbooks.map((item) => ({ value: item.playbook_id, label: `${playbookName(item)} · ${item.risk_label} · ${playbookAuditCategory(item)}` }))} />
+          <Form.Item name="playbook_id" label="执行剧本" rules={[{ required: true, message: '请选择 AI 推荐的执行剧本' }]}>
+            <Select options={approvalPlaybooks.map((item) => ({ value: item.playbook_id, label: `${playbookName(item)} · ${item.risk_label} · ${playbookAuditCategory(item)}` }))} />
           </Form.Item>
           <Form.Item noStyle shouldUpdate={(previous, current) => previous.playbook_id !== current.playbook_id}>
             {({ getFieldValue }) => renderPlaybookSafetyNote(payload.playbooks.find((item) => item.playbook_id === getFieldValue('playbook_id')))}

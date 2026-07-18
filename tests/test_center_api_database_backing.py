@@ -1357,7 +1357,7 @@ def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatc
                 "channel_id": "im_000001",
                 "conversation_id": "oc_demo",
                 "sender_id": "user_demo",
-                "text": "@SmartOps 执行 nginx_config_test inc_im_nginx",
+                "text": "@SmartOps 执行 nginx_reload inc_im_nginx",
             },
         )
         assert suggested.status_code == 200
@@ -1367,7 +1367,7 @@ def test_im_command_endpoint_lists_analyzes_and_creates_safe_approval(monkeypatc
 
         approvals = client.get("/api/approvals").json()["items"]
         assert approvals[0]["incident_id"] == "inc_im_nginx"
-        assert approvals[0]["playbook_id"] == "nginx_config_test"
+        assert approvals[0]["playbook_id"] == "nginx_reload"
         assert approvals[0]["channel_id"] == "im_000001"
         assert approvals[0]["params"]["asset_id"] == "asset_im_nginx"
 
@@ -1494,6 +1494,8 @@ def test_approval_request_sends_im_notification_with_public_token_link(monkeypat
         )
         assert channel_response.status_code == 201
         channel_id = channel_response.json()["channel_id"]
+        with session_factory() as session:
+            _seed_actionable_analysis(session, "inc_notify", "nginx_reload")
 
         approval_response = client.post(
             "/api/incidents/inc_notify/approval-requests",
@@ -1537,6 +1539,8 @@ def test_public_approval_get_previews_token_without_consuming_it() -> None:
 
     try:
         client = TestClient(app)
+        with session_factory() as session:
+            _seed_actionable_analysis(session, "inc_public_preview", "nginx_config_test")
         approval_response = client.post(
             "/api/incidents/inc_public_preview/approval-requests",
             json={
@@ -1613,6 +1617,8 @@ def test_public_approval_executes_playbook_through_asset_ssh_runner() -> None:
         )
         assert asset_response.status_code == 201
         asset_id = asset_response.json()["asset_id"]
+        with session_factory() as session:
+            _seed_actionable_analysis(session, "inc_playbook_ssh", "nginx_reload")
 
         approval_response = client.post(
             "/api/incidents/inc_playbook_ssh/approval-requests",
@@ -1793,6 +1799,73 @@ def test_incident_analysis_uses_provider_context_and_persists_outbound_audit() -
         app.dependency_overrides.clear()
 
 
+def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_ai_provider] = lambda: _NoActionAIProvider()
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+
+    try:
+        client = TestClient(app)
+        analysis_response = client.post("/api/incidents/inc_no_action/analyze", json={"data_policy": "controlled_raw"})
+        assert analysis_response.status_code == 200
+        assert analysis_response.json()["approval_required"] is False
+
+        incidents = client.get("/api/incidents").json()["items"]
+        incident = next(item for item in incidents if item["incident_id"] == "inc_no_action")
+        assert incident["latest_analysis"]["summary"] == "未发现需要执行处理的异常。"
+        assert incident["latest_analysis"]["approval_required"] is False
+
+        rejected = client.post(
+            "/api/incidents/inc_no_action/approval-requests",
+            json={
+                "playbook_id": "nginx_reload",
+                "risk_level": "R1",
+                "channel_id": "console",
+                "approval_group": "运维审批组",
+            },
+        )
+        assert rejected.status_code == 409
+        assert "无需审批" in rejected.json()["detail"]
+
+        app.dependency_overrides[center_main.get_ai_provider] = lambda: _RecordingAIProvider()
+        actionable = client.post("/api/incidents/inc_actionable/analyze", json={"data_policy": "controlled_raw"})
+        assert actionable.status_code == 200
+        assert actionable.json()["approval_required"] is True
+
+        wrong_playbook = client.post(
+            "/api/incidents/inc_actionable/approval-requests",
+            json={
+                "playbook_id": "nginx_config_test",
+                "risk_level": "R1",
+                "channel_id": "console",
+                "approval_group": "运维审批组",
+            },
+        )
+        assert wrong_playbook.status_code == 409
+        assert "推荐" in wrong_playbook.json()["detail"]
+
+        approval = client.post(
+            "/api/incidents/inc_actionable/approval-requests",
+            json={
+                "playbook_id": "nginx_reload",
+                "risk_level": "R1",
+                "channel_id": "console",
+                "approval_group": "运维审批组",
+            },
+        )
+        assert approval.status_code == 201
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_console_approval_executes_playbook_and_writes_action_run() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -1809,6 +1882,8 @@ def test_console_approval_executes_playbook_and_writes_action_run() -> None:
 
     try:
         client = TestClient(app)
+        with session_factory() as session:
+            _seed_actionable_analysis(session, "inc_console", "nginx_reload")
         approval_response = client.post(
             "/api/incidents/inc_console/approval-requests",
             json={
@@ -2358,6 +2433,56 @@ class _RecordingAIProvider:
 
     def audit_metadata(self) -> dict[str, Any]:
         return {"provider": "fake_ai", "model": "fixture"}
+
+
+class _NoActionAIProvider:
+    def analyze(self, _context: dict[str, object]) -> dict[str, Any]:
+        return {
+            "summary": "未发现需要执行处理的异常。",
+            "severity": "low",
+            "confidence": 0.86,
+            "possible_causes": [],
+            "evidence": [],
+            "suggested_actions": ["继续观察后续巡检结果。"],
+            "recommended_playbooks": [],
+            "need_human_approval": False,
+        }
+
+    def audit_metadata(self) -> dict[str, Any]:
+        return {"provider": "fake_ai", "model": "no_action_fixture"}
+
+
+def _seed_actionable_analysis(session: Session, incident_id: str, playbook_id: str) -> None:
+    if session.get(Incident, incident_id) is None:
+        session.add(
+            Incident(
+                incident_id=incident_id,
+                title="需要处理的测试事件",
+                severity="high",
+                status="open",
+                asset_ids=[],
+                evidence={"items": []},
+            )
+        )
+    session.add(
+        AIAnalysisRecord(
+            analysis_id=f"analysis_{incident_id}",
+            incident_id=incident_id,
+            data_policy="controlled_raw",
+            request_audit={"provider": "fixture"},
+            response_payload={
+                "summary": "发现需要处理的异常。",
+                "severity": "high",
+                "confidence": 0.9,
+                "possible_causes": ["测试异常"],
+                "evidence": [{"message": "测试证据"}],
+                "suggested_actions": ["执行推荐的处理动作。"],
+                "recommended_playbooks": [{"playbook_id": playbook_id, "risk_level": "R1"}],
+                "need_human_approval": True,
+            },
+        )
+    )
+    session.commit()
 
 
 class _RecordingCloudLicenseActivator:

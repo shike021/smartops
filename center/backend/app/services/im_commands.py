@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
 from center.backend.app.analyzer.provider import AIAnalysisProvider
 from center.backend.app.schemas import ApprovalRequestCreate, IMCommandRequest
-from center.backend.app.services.incidents import ApprovalRepository, IncidentRepository, action_run_to_dict, approval_to_dict, incident_to_dict, record_audit
+from center.backend.app.services.incidents import ApprovalEligibilityError, ApprovalRepository, IncidentRepository, action_run_to_dict, approval_to_dict, incident_to_dict, record_audit
 
 
 PlaybookExecutorFactory = Callable[[dict[str, Any]], PlaybookCommandExecutor]
@@ -91,13 +91,18 @@ def _reply_analyze_incident(session: Session, text: str, ai_provider: AIAnalysis
     analysis = IncidentRepository(session).create_analysis(incident_id, "controlled_raw", ai_provider)
     playbooks = analysis.get("recommended_playbooks") or []
     playbook_text = "、".join(str(item.get("playbook_id")) for item in playbooks if isinstance(item, dict) and item.get("playbook_id")) or "暂无"
+    approval_hint = (
+        "已给出可执行处理建议，可发送“执行 <推荐 Playbook> <事件 ID>”发起审批。"
+        if analysis.get("approval_required")
+        else "AI 未给出需要审批的可执行处理建议，无需发起审批。"
+    )
     reply = "\n".join(
         [
             f"事件 {incident_id} 分析完成：",
             str(analysis.get("summary") or "暂无摘要"),
             f"风险等级：{analysis.get('severity', 'unknown')}，置信度：{analysis.get('confidence', '-')}",
             f"推荐 Playbook：{playbook_text}",
-            "执行类动作仍需要人工审批。",
+            approval_hint,
         ]
     )
     return {"intent": "analyze_incident", "reply_text": reply, "data": analysis}
@@ -108,7 +113,16 @@ def _reply_request_playbook_approval(session: Session, text: str, command: IMCom
     playbook_id = _extract_playbook_id(text)
     if not incident_id or not playbook_id:
         return {"intent": "request_playbook_approval", "reply_text": "请使用：执行 nginx_config_test inc_xxx。", "data": {}}
-    incident = IncidentRepository(session).get_or_create_manual(incident_id)
+    incident_repository = IncidentRepository(session)
+    try:
+        incident_repository.ensure_approval_is_actionable(incident_id, playbook_id)
+    except ApprovalEligibilityError as exc:
+        return {
+            "intent": "request_playbook_approval",
+            "reply_text": str(exc),
+            "data": {"incident_id": incident_id, "playbook_id": playbook_id},
+        }
+    incident = incident_repository.get_or_create_manual(incident_id)
     params = {"asset_id": incident.asset_ids[0]} if incident.asset_ids else {}
     repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()

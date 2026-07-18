@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from aiops_common.license import LicenseClaims, sign_license_token
 from center.backend.app.main import app as center_app
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
+from center.backend.app.models import AIAnalysisRecord, Incident
 from center.backend.app.state import state as center_state
 from cloud.backend.app.main import app as cloud_app
 
@@ -113,6 +114,37 @@ def test_center_activation_assets_and_public_approval_contract() -> None:
         )
         assert caddy_asset.status_code == 201
         assert caddy_asset.json()["asset_type"] == "caddy"
+
+        with session_factory() as session:
+            session.add(
+                Incident(
+                    incident_id="inc_001",
+                    title="需要处理的测试事件",
+                    severity="high",
+                    status="open",
+                    asset_ids=[],
+                    evidence={"items": []},
+                )
+            )
+            session.add(
+                AIAnalysisRecord(
+                    analysis_id="analysis_contract_001",
+                    incident_id="inc_001",
+                    data_policy="controlled_raw",
+                    request_audit={"provider": "fixture"},
+                    response_payload={
+                        "summary": "发现需要处理的异常。",
+                        "severity": "high",
+                        "confidence": 0.9,
+                        "possible_causes": ["测试异常"],
+                        "evidence": [{"message": "测试证据"}],
+                        "suggested_actions": ["执行推荐的处理动作。"],
+                        "recommended_playbooks": [{"playbook_id": "nginx_reload", "risk_level": "R1"}],
+                        "need_human_approval": True,
+                    },
+                )
+            )
+            session.commit()
 
         approval = client.post(
             "/api/incidents/inc_001/approval-requests",
