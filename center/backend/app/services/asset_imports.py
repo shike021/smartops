@@ -101,6 +101,7 @@ class AssetImportRepository:
             )
             if claimed.rowcount != 1:
                 self.session.rollback()
+                self._audit_and_commit("asset_import_commit_rejected", {"import_id": import_id, "reason": "already_committed_or_expired"})
                 raise AssetImportError("导入预检已经提交或已过期", 409)
             record.status = "committing"
             _lock_asset_quota(self.session)

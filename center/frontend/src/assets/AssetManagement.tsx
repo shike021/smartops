@@ -348,7 +348,7 @@ export function AssetManagement({ assets, credentials, role, loading, working, r
       </div>
 
       <Drawer title="批量导入资产" width="min(960px, 100vw)" open={assetImportOpen} onClose={() => setAssetImportOpen(false)} destroyOnClose>
-        <AssetImportWizard open={assetImportOpen} working={working} request={request} runAction={runAction} onClose={() => setAssetImportOpen(false)} />
+        <AssetImportWizard open={assetImportOpen} working={working} request={request} runAction={runAction} onImported={loadStructure} onClose={() => setAssetImportOpen(false)} />
       </Drawer>
 
       <Modal

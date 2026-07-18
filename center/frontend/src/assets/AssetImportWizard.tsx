@@ -44,11 +44,19 @@ type Props = {
   working: boolean;
   request: ApiRequest;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
+  onImported: () => Promise<void>;
   onClose: () => void;
 };
 
 const maxUploadBytes = 5 * 1024 * 1024;
 const importSteps = ['下载模板', '上传预检', '修正错误', '确认导入'];
+const importStatusText: Record<ImportStatus, string> = {
+  previewed: '可提交',
+  expired: '已到期',
+  committing: '提交中',
+  committed: '已完成',
+  failed: '提交失败',
+};
 
 function expiryText(expiresAt: string, now: number) {
   const remaining = Math.max(0, new Date(expiresAt).getTime() - now);
@@ -63,7 +71,7 @@ function safeFileName(value: string | null) {
   return match?.[1] ? decodeURIComponent(match[1].trim()) : '资产导入模板';
 }
 
-export function AssetImportWizard({ open, working, request, runAction, onClose }: Props) {
+export function AssetImportWizard({ open, working, request, runAction, onImported, onClose }: Props) {
   const [mode, setMode] = useState<ImportMode>('create');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -82,6 +90,15 @@ export function AssetImportWizard({ open, working, request, runAction, onClose }
   );
   const currentStep = result ? 3 : step;
   const expiry = useMemo(() => preview ? expiryText(preview.expires_at, now) : '', [now, preview]);
+  const previewMessage = preview?.status === 'previewed'
+    ? expiry
+    : preview?.status === 'expired'
+      ? '预检已到期，请重新上传。'
+      : preview?.status === 'failed'
+        ? '本次提交已失败并终结，请重新上传预检。'
+        : preview?.status === 'committing'
+          ? '导入正在提交，请稍后刷新状态。'
+          : '资产导入已经完成。';
 
   useEffect(() => {
     if (!preview || preview.status !== 'previewed') return undefined;
@@ -183,7 +200,13 @@ export function AssetImportWizard({ open, working, request, runAction, onClose }
       `资产导入完成：新增 ${preview.summary.create} 台，更新 ${preview.summary.update} 台。`,
       () => request<ImportCommit>(`/api/assets/imports/${preview.import_id}/commit`, { method: 'POST' }),
     );
-    if (imported) setResult(imported as ImportCommit);
+    if (!imported) {
+      await refreshPreview();
+      setStep(2);
+      return;
+    }
+    await onImported();
+    setResult(imported as ImportCommit);
   }
 
   return (
@@ -223,11 +246,11 @@ export function AssetImportWizard({ open, working, request, runAction, onClose }
           <div className="asset-import-preview-heading">
             <div><Typography.Text strong>预检结果</Typography.Text><Typography.Paragraph type="secondary">导入编号：<Typography.Text code copyable={{ text: preview.import_id }}>{preview.import_id}</Typography.Text></Typography.Paragraph></div>
             <Space wrap>
-              <Tag color={preview.status === 'previewed' ? 'blue' : preview.status === 'committed' ? 'green' : 'gold'}>{preview.status === 'previewed' ? '可提交' : preview.status === 'expired' ? '已到期' : preview.status}</Tag>
+              <Tag color={preview.status === 'previewed' ? 'blue' : preview.status === 'committed' ? 'green' : preview.status === 'failed' ? 'red' : 'gold'}>{importStatusText[preview.status]}</Tag>
               <Button size="small" icon={<RefreshCcw size={14} />} onClick={() => void refreshPreview()}>刷新状态</Button>
             </Space>
           </div>
-          <Alert type={canCommit ? 'success' : 'warning'} showIcon icon={canCommit ? <CheckCircle2 size={17} /> : <Clock3 size={17} />} message={expiry} description={canCommit ? '全部数据通过预检，可进入确认导入。' : preview.summary.invalid ? `发现 ${preview.summary.invalid} 条错误，请修正源文件后重新上传预检。` : '预检不可提交，请刷新状态或重新上传。'} />
+          <Alert type={canCommit ? 'success' : preview.status === 'failed' ? 'error' : 'warning'} showIcon icon={canCommit ? <CheckCircle2 size={17} /> : <Clock3 size={17} />} message={previewMessage} description={canCommit ? '全部数据通过预检，可进入确认导入。' : preview.summary.invalid ? `发现 ${preview.summary.invalid} 条错误，请修正源文件后重新上传预检。` : '预检不可提交，请刷新状态或重新上传。'} />
           <Descriptions size="small" bordered column={{ xs: 2, sm: 3, md: 6 }} className="asset-import-summary">
             <Descriptions.Item label="总计">{preview.summary.total}</Descriptions.Item>
             <Descriptions.Item label="有效"><Typography.Text type="success">{preview.summary.valid}</Typography.Text></Descriptions.Item>
