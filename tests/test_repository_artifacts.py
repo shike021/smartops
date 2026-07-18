@@ -133,10 +133,13 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
     assert "center-raw-logs" in compose["volumes"]
 
 
-def test_model_assignment_ui_blocks_save_until_the_selected_default_is_healthy_and_usable() -> None:
+def test_model_assignment_ui_disables_every_unusable_option_and_requires_all_selected_models_to_be_usable() -> None:
     source = (ROOT / "cloud/frontend/src/ModelManagement.tsx").read_text()
 
-    assert "const canSave = Boolean(defaultId) && usableModels.some" in source
+    assert "const selectedModelsAreUsable = selectedIds.length > 0" in source
+    assert "selectedModels.every((model) => isUsable(model, providerById.get(model.provider_id)))" in source
+    assert "const canSave = selectedModelsAreUsable && Boolean(defaultId) && usableModels.some" in source
+    assert "disabled: !usable" in source
     assert "disabled={saving || !canSave}" in source
     assert "请选择已通过健康测试且启用的默认模型后保存。" in source
 

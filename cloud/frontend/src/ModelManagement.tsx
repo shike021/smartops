@@ -340,7 +340,10 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
   const assignedById = useMemo(() => new Map(assigned.map((item) => [item.model_id, item])), [assigned]);
   const selectedModels = models.filter((model) => selectedIds.includes(model.model_id));
   const usableModels = selectedModels.filter((model) => isUsable(model, providerById.get(model.provider_id)));
-  const canSave = Boolean(defaultId) && usableModels.some((model) => model.model_id === defaultId);
+  const selectedModelsAreUsable = selectedIds.length > 0
+    && selectedModels.length === selectedIds.length
+    && selectedModels.every((model) => isUsable(model, providerById.get(model.provider_id)));
+  const canSave = selectedModelsAreUsable && Boolean(defaultId) && usableModels.some((model) => model.model_id === defaultId);
 
   useEffect(() => {
     if (defaultId && !usableModels.some((model) => model.model_id === defaultId)) setDefaultId(undefined);
@@ -388,7 +391,7 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
           return {
             value: model.model_id,
             label: `${model.display_name} | ${provider?.name ?? model.provider_id} | ${healthText(model.last_test_status)}${assignment?.is_default ? ' | 当前默认' : ''}`,
-            disabled: !model.enabled || !provider?.enabled,
+            disabled: !usable,
             title: usable ? '可作为默认模型' : '未通过健康测试的模型不能作为默认模型',
           };
         })}

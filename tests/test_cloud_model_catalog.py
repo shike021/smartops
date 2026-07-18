@@ -232,7 +232,7 @@ def test_cloud_model_catalog_revision_creates_relational_constraints(tmp_path: P
     )
 
 
-def test_legacy_env_import_runs_at_startup_once_and_only_associates_existing_licenses(monkeypatch) -> None:
+def test_legacy_env_import_tests_provider_at_startup_then_promotes_and_associates_existing_licenses(monkeypatch) -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     captured: list[dict[str, object]] = []
@@ -266,6 +266,8 @@ def test_legacy_env_import_runs_at_startup_once_and_only_associates_existing_lic
             },
         ).json()
         with TestClient(app) as started_client:
+            assert captured
+            assert '"provider_test": true' in captured[0]["payload"]["messages"][1]["content"]
             activated = started_client.post(
                 "/api/cloud/installations/activate",
                 json={
@@ -308,18 +310,102 @@ def test_legacy_env_import_runs_at_startup_once_and_only_associates_existing_lic
                 model = session.scalar(select(AIModel))
                 association = session.get(LicenseAIModel, {"license_id": created_license["license_id"], "model_id": model.model_id})
                 assert provider is not None and provider.encrypted_api_key != "sk-legacy-key"
-                assert model is not None and model.is_global_default is True
+                assert model is not None and model.last_test_status == "healthy" and model.is_global_default is True
                 assert association is not None and association.is_default is True
                 assert session.get(LicenseAIModel, {"license_id": later_license["license_id"], "model_id": model.model_id}) is None
                 assert len(list(session.scalars(select(AIProvider)))) == 1
                 assert len(list(session.scalars(select(AIModel)))) == 1
+                analysis_audit = session.scalar(
+                    select(CloudAuditLog)
+                    .where(CloudAuditLog.event_type == "managed_ai_analysis_requested")
+                    .order_by(CloudAuditLog.audit_id.desc())
+                )
+                assert analysis_audit is not None
+                assert analysis_audit.payload["result"] == "success"
+                assert analysis_audit.payload["status_category"] == "success"
+                assert analysis_audit.payload["provider_id"] == provider.provider_id
+                assert analysis_audit.payload["model_id"] == model.model_id
 
             rejected_reassignment = started_client.put(
                 f"/api/cloud/licenses/{later_license['license_id']}/models",
                 json={"model_ids": [model.model_id], "default_model_id": model.model_id},
             )
-            assert rejected_reassignment.status_code == 409
-            assert rejected_reassignment.json()["detail"] == "模型尚未通过健康测试，不能设为默认模型"
+            assert rejected_reassignment.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_failed_legacy_startup_import_stays_unassigned_and_cannot_route(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    captured: list[dict[str, object]] = []
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    def failing_transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
+        captured.append({"url": url, "headers": headers, "payload": payload})
+        raise CloudAIProviderError("upstream body includes sk-legacy-key and https://legacy.example/v1?token=hidden")
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[cloud_main.get_cloud_ai_transport] = lambda: failing_transport
+    monkeypatch.setattr(cloud_main, "SessionLocal", session_factory)
+    monkeypatch.setenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+    monkeypatch.setenv("SMARTOPS_CLOUD_AI_ENDPOINT", "https://legacy.example/v1")
+    monkeypatch.setenv("SMARTOPS_CLOUD_AI_API_KEY", "sk-legacy-key")
+    monkeypatch.setenv("SMARTOPS_CLOUD_AI_MODEL", "legacy-ops-model")
+    try:
+        client = TestClient(app)
+        created_license = client.post(
+            "/api/cloud/licenses",
+            json={
+                "customer_id": "cust_failed_import",
+                "partner_id": "partner_import",
+                "max_assets": 10,
+                "enabled_features": ["ai_analysis"],
+                "allowed_modes": ["playbook"],
+                "expires_in_days": 30,
+            },
+        ).json()
+
+        with TestClient(app) as started_client:
+            assert len(captured) == 1
+            assert '"provider_test": true' in captured[0]["payload"]["messages"][1]["content"]
+            activated = started_client.post(
+                "/api/cloud/installations/activate",
+                json={
+                    "license_key": created_license["license_key"],
+                    "machine_fingerprint_hash": "fp-failed-import",
+                    "center_version": "0.1.0",
+                    "asset_count": 1,
+                },
+            ).json()
+            response = started_client.post(
+                "/api/cloud/ai/analyze",
+                headers={"Authorization": f"Bearer {activated['signed_license_token']}"},
+                json={"context": {"incident_id": "inc_failed_import"}},
+            )
+            assert response.status_code == 503
+            assert response.json()["detail"] == "许可证未授权可用托管模型"
+            assert len(captured) == 1
+
+        with session_factory() as session:
+            provider = session.scalar(select(AIProvider))
+            model = session.scalar(select(AIModel))
+            assert provider is not None and provider.last_test_status == "failed"
+            assert model is not None and model.last_test_status == "failed" and model.is_global_default is False
+            assert not list(session.scalars(select(LicenseAIModel)))
+            startup_audit = session.scalar(
+                select(CloudAuditLog)
+                .where(CloudAuditLog.event_type == "legacy_ai_environment_imported")
+                .order_by(CloudAuditLog.audit_id.desc())
+            )
+            assert startup_audit is not None
+            assert startup_audit.payload["result"] == "failed"
+            assert startup_audit.payload["status_category"] == "provider_request_failed"
+            assert "sk-legacy-key" not in str(startup_audit.payload)
+            assert "legacy.example" not in str(startup_audit.payload)
     finally:
         app.dependency_overrides.clear()
 

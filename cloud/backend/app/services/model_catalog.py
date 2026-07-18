@@ -28,10 +28,21 @@ from cloud.backend.app.services.ai_gateway import CloudAIProviderError, CloudAIT
 
 
 class ModelCatalogError(Exception):
-    def __init__(self, detail: str, status_code: int = 400) -> None:
+    def __init__(
+        self,
+        detail: str,
+        status_code: int = 400,
+        *,
+        provider_id: str | None = None,
+        model_id: str | None = None,
+        status_category: str | None = None,
+    ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
+        self.provider_id = provider_id
+        self.model_id = model_id
+        self.status_category = status_category
 
 
 def cloud_encryption_key() -> bytes:
@@ -272,7 +283,7 @@ class ModelCatalog:
             )
         )
 
-    def import_legacy_environment_if_empty(self) -> AIModel | None:
+    def import_legacy_environment_if_empty(self, transport: CloudAITransport) -> AIModel | None:
         if self.session.scalar(select(AIProvider.provider_id).limit(1)):
             return None
         endpoint = os.getenv("SMARTOPS_CLOUD_AI_ENDPOINT", "").strip()
@@ -300,11 +311,28 @@ class ModelCatalog:
             display_name="托管模型",
             capabilities=["analysis"],
             enabled=True,
-            is_global_default=True,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
         self.session.add_all([provider, model])
+        self.session.commit()
+        try:
+            self.test_provider(provider.provider_id, model.model_id, transport)
+        except ModelCatalogError:
+            self._audit(
+                "legacy_ai_environment_imported",
+                {
+                    "provider_id": provider.provider_id,
+                    "model_id": model.model_id,
+                    "result": "failed",
+                    "status_category": "provider_request_failed",
+                },
+            )
+            self.session.commit()
+            self.session.refresh(model)
+            return model
+
+        model.is_global_default = True
         for license_record in self.session.scalars(select(License)):
             self.session.add(
                 LicenseAIModel(
@@ -314,34 +342,62 @@ class ModelCatalog:
                     created_at=datetime.utcnow(),
                 )
             )
-        self._audit("legacy_ai_environment_imported", {"provider_id": provider.provider_id, "model_id": model.model_id})
+        self._audit(
+            "legacy_ai_environment_imported",
+            {
+                "provider_id": provider.provider_id,
+                "model_id": model.model_id,
+                "result": "success",
+                "status_category": "healthy",
+            },
+        )
         self.session.commit()
         self.session.refresh(model)
         return model
 
     def provider_for_license(self, license_id: str, transport: CloudAITransport) -> tuple[OpenAICompatibleCloudAIProvider, dict[str, str]]:
         if not self.session.scalar(select(AIProvider.provider_id).limit(1)):
-            raise ModelCatalogError("SmartOps 托管 AI 尚未配置真实模型服务", status_code=503)
+            raise ModelCatalogError("SmartOps 托管 AI 尚未配置真实模型服务", status_code=503, status_category="routing_unconfigured")
         association = self.session.scalar(
             select(LicenseAIModel)
             .where(LicenseAIModel.license_id == license_id, LicenseAIModel.is_default.is_(True))
             .limit(1)
         )
         if association is None:
-            raise ModelCatalogError("许可证未授权可用托管模型", status_code=503)
+            raise ModelCatalogError("许可证未授权可用托管模型", status_code=503, status_category="routing_unassigned")
         model = self.get_model(association.model_id)
         provider = self.get_provider(model.provider_id)
         if not provider.enabled or not model.enabled:
-            raise ModelCatalogError("托管模型当前不可用", status_code=503)
-        if model.last_test_status == "failed":
-            raise ModelCatalogError("托管模型健康检查失败", status_code=503)
-        if model.last_test_status != "healthy" and not model.is_global_default:
-            raise ModelCatalogError("托管模型尚未通过健康检查", status_code=503)
+            raise ModelCatalogError(
+                "托管模型当前不可用",
+                status_code=503,
+                provider_id=provider.provider_id,
+                model_id=model.model_id,
+                status_category="routing_unavailable",
+            )
+        if model.last_test_status != "healthy":
+            raise ModelCatalogError(
+                "托管模型尚未通过健康检查",
+                status_code=503,
+                provider_id=provider.provider_id,
+                model_id=model.model_id,
+                status_category="routing_unhealthy",
+            )
+        try:
+            api_key = decrypt_api_key(provider.encrypted_api_key)
+        except ModelCatalogError as exc:
+            raise ModelCatalogError(
+                exc.detail,
+                status_code=exc.status_code,
+                provider_id=provider.provider_id,
+                model_id=model.model_id,
+                status_category="routing_credential_failed",
+            ) from exc
         return (
             OpenAICompatibleCloudAIProvider(
                 OpenAICompatibleCloudAIConfig(
                     endpoint=provider.endpoint,
-                    api_key=decrypt_api_key(provider.encrypted_api_key),
+                    api_key=api_key,
                     model=model.upstream_model_id,
                 ),
                 transport=transport,

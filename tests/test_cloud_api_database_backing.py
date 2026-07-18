@@ -158,7 +158,93 @@ def test_cloud_managed_ai_gateway_validates_installation_token_and_fails_without
             audit = session.scalar(
                 select(CloudAuditLog).where(CloudAuditLog.event_type == "managed_ai_analysis_requested").order_by(CloudAuditLog.audit_id.desc())
             )
-            assert audit is None
+            assert audit is not None
+            assert audit.payload["result"] == "failed"
+            assert audit.payload["status_category"] == "routing_unconfigured"
+            assert "provider_id" not in audit.payload
+            assert "model_id" not in audit.payload
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_cloud_managed_ai_provider_failure_commits_safe_audit_with_routing_ids(monkeypatch) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    def transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
+        if '"provider_test": true' in payload["messages"][1]["content"]:
+            return {"summary": "测试成功", "severity": "low", "confidence": 0.9}
+        raise cloud_main.CloudAIProviderError("upstream body includes sk-provider-secret and https://provider.example/v1?token=hidden")
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[cloud_main.get_cloud_ai_transport] = lambda: transport
+    monkeypatch.setenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+    monkeypatch.delenv("SMARTOPS_CLOUD_AI_ENDPOINT", raising=False)
+    monkeypatch.delenv("SMARTOPS_CLOUD_AI_API_KEY", raising=False)
+    monkeypatch.delenv("SMARTOPS_CLOUD_AI_MODEL", raising=False)
+    try:
+        client = TestClient(app)
+        provider = client.post(
+            "/api/cloud/ai/providers",
+            json={"name": "Provider", "endpoint": "https://provider.example/v1", "api_key": "sk-provider-secret"},
+        ).json()
+        model = client.post(
+            "/api/cloud/ai/models",
+            json={"provider_id": provider["provider_id"], "upstream_model_id": "ops-model", "display_name": "运维模型"},
+        ).json()
+        assert client.post(f"/api/cloud/ai/providers/{provider['provider_id']}/test", json={"model_id": model["model_id"]}).status_code == 200
+        license_record = client.post(
+            "/api/cloud/licenses",
+            json={
+                "customer_id": "cust_provider_failure",
+                "partner_id": "partner_provider_failure",
+                "max_assets": 10,
+                "enabled_features": ["ai_analysis"],
+                "allowed_modes": ["playbook"],
+                "expires_in_days": 30,
+            },
+        ).json()
+        assert client.put(
+            f"/api/cloud/licenses/{license_record['license_id']}/models",
+            json={"model_ids": [model["model_id"]], "default_model_id": model["model_id"]},
+        ).status_code == 200
+        installation = client.post(
+            "/api/cloud/installations/activate",
+            json={
+                "license_key": license_record["license_key"],
+                "machine_fingerprint_hash": "fp-provider-failure",
+                "center_version": "0.1.0",
+                "asset_count": 1,
+            },
+        ).json()
+
+        response = client.post(
+            "/api/cloud/ai/analyze",
+            headers={"Authorization": f"Bearer {installation['signed_license_token']}"},
+            json={"context": {"incident_id": "inc_provider_failure"}},
+        )
+
+        assert response.status_code == 502
+        assert response.json()["detail"] == "托管模型调用失败"
+        assert "sk-provider-secret" not in response.text
+        assert "provider.example" not in response.text
+        with session_factory() as session:
+            audit = session.scalar(
+                select(CloudAuditLog)
+                .where(CloudAuditLog.event_type == "managed_ai_analysis_requested")
+                .order_by(CloudAuditLog.audit_id.desc())
+            )
+            assert audit is not None
+            assert audit.payload["result"] == "failed"
+            assert audit.payload["status_category"] == "provider_request_failed"
+            assert audit.payload["provider_id"] == provider["provider_id"]
+            assert audit.payload["model_id"] == model["model_id"]
+            assert "sk-provider-secret" not in str(audit.payload)
+            assert "provider.example" not in str(audit.payload)
     finally:
         app.dependency_overrides.clear()
 
@@ -244,6 +330,12 @@ def test_cloud_managed_ai_gateway_never_uses_plaintext_environment_provider_fall
             audit = session.scalar(
                 select(CloudAuditLog).where(CloudAuditLog.event_type == "managed_ai_analysis_requested").order_by(CloudAuditLog.audit_id.desc())
             )
-            assert audit is None
+            assert audit is not None
+            assert audit.payload["result"] == "failed"
+            assert audit.payload["status_category"] == "routing_unconfigured"
+            assert "provider_id" not in audit.payload
+            assert "model_id" not in audit.payload
+            assert "sk-cloud-provider-secret" not in str(audit.payload)
+            assert "provider.smartops.test" not in str(audit.payload)
     finally:
         app.dependency_overrides.clear()

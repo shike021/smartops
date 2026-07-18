@@ -52,7 +52,7 @@ from cloud.backend.app.state import CLOUD_SIGNING_SECRET
 async def lifespan(_: FastAPI):
     try:
         with SessionLocal() as session:
-            ModelCatalog(session).import_legacy_environment_if_empty()
+            ModelCatalog(session).import_legacy_environment_if_empty(get_startup_cloud_ai_transport())
     except ModelCatalogError as exc:
         raise RuntimeError(exc.detail) from exc
     yield
@@ -98,6 +98,11 @@ def list_licenses(session: Session = Depends(get_session)) -> dict[str, list[dic
 
 def get_cloud_ai_transport() -> CloudAITransport:
     return default_cloud_ai_transport
+
+
+def get_startup_cloud_ai_transport() -> CloudAITransport:
+    factory = app.dependency_overrides.get(get_cloud_ai_transport, get_cloud_ai_transport)
+    return factory()
 
 
 @app.post("/api/cloud/ai/providers", status_code=status.HTTP_201_CREATED)
@@ -284,29 +289,49 @@ def analyze_with_managed_ai(
     incident_id = str(context.get("incident_id") or "unknown")
     raw_log_snippets = context.get("raw_log_snippets")
     sent_raw_event_count = len(raw_log_snippets) if isinstance(raw_log_snippets, list) else 0
+    audit_payload = {
+        "installation_id": claims.installation_id,
+        "license_id": claims.license_id,
+        "customer_id": claims.customer_id,
+        "partner_id": claims.partner_id,
+        "incident_id": incident_id,
+        "data_policy": context.get("data_policy"),
+        "sent_raw_event_count": sent_raw_event_count,
+    }
     try:
         routed = ModelCatalog(session).provider_for_license(license_record.license_id, transport)
     except ModelCatalogError as exc:
+        _record_managed_ai_analysis_audit(
+            session,
+            audit_payload,
+            result="failed",
+            status_category=exc.status_category or "routing_failed",
+            provider_id=exc.provider_id,
+            model_id=exc.model_id,
+        )
+        session.commit()
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     try:
         response = routed[0].analyze(context)
     except CloudAIProviderError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    provider_audit = routed[1]
-    session.add(
-        CloudAuditLog(
-            event_type="managed_ai_analysis_requested",
-            payload={
-                "installation_id": claims.installation_id,
-                "license_id": claims.license_id,
-                "customer_id": claims.customer_id,
-                "partner_id": claims.partner_id,
-                "incident_id": incident_id,
-                "data_policy": context.get("data_policy"),
-                "sent_raw_event_count": sent_raw_event_count,
-                **provider_audit,
-            },
+        _record_managed_ai_analysis_audit(
+            session,
+            audit_payload,
+            result="failed",
+            status_category="provider_request_failed",
+            provider_id=routed[1]["provider_id"],
+            model_id=routed[1]["model_id"],
         )
+        session.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="托管模型调用失败") from exc
+    provider_audit = routed[1]
+    _record_managed_ai_analysis_audit(
+        session,
+        audit_payload,
+        result="success",
+        status_category="success",
+        provider_id=provider_audit["provider_id"],
+        model_id=provider_audit["model_id"],
     )
     session.commit()
     return response
@@ -321,6 +346,23 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _record_managed_ai_analysis_audit(
+    session: Session,
+    payload: dict[str, object],
+    *,
+    result: str,
+    status_category: str,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+) -> None:
+    safe_payload = {**payload, "result": result, "status_category": status_category}
+    if provider_id:
+        safe_payload["provider_id"] = provider_id
+    if model_id:
+        safe_payload["model_id"] = model_id
+    session.add(CloudAuditLog(event_type="managed_ai_analysis_requested", payload=safe_payload))
 
 
 def _claims_from_authorization(authorization: str | None) -> LicenseClaims:
