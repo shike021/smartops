@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 
 from aiops_common.secret_envelope import open_secret, seal_secret
 
-from center.backend.app.models import Asset, AssetCredentialBinding, AssetPlatform, Credential, SystemAuditLog
+from center.backend.app.models import Asset, AssetCredentialBinding, AssetPlatform, Credential
 from center.backend.app.schemas import AssetCredentialBindingCreate, CredentialCreate, CredentialUpdate, validate_credential_secret
+from center.backend.app.services.audit import record_audit
 
 
 class CredentialServiceError(Exception):
@@ -105,7 +106,7 @@ class CredentialRepository:
         )
 
     def _audit(self, event_type: str, payload: dict[str, object]) -> None:
-        self.session.add(SystemAuditLog(event_type=event_type, payload=payload))
+        record_audit(self.session, event_type, payload)
 
 
 class AssetCredentialBindingRepository:
@@ -276,7 +277,7 @@ class AssetCredentialBindingRepository:
             raise CredentialServiceError("资产平台不支持该协议", 422)
 
     def _audit(self, event_type: str, payload: dict[str, object]) -> None:
-        self.session.add(SystemAuditLog(event_type=event_type, payload=payload))
+        record_audit(self.session, event_type, payload)
 
 
 def credential_to_dict(credential: Credential, *, binding_count: int = 0) -> dict[str, object]:

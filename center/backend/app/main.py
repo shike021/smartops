@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from time import monotonic
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -19,6 +19,7 @@ from center.backend.app.action.playbook_executor import (
     list_playbook_metadata,
     unavailable_playbook_executor,
 )
+from center.backend.app.audit.context import begin_request_context, end_request_context, normalize_request_id
 from center.backend.app.auth.service import (
     CENTER_SESSION_COOKIE,
     LoginRequest,
@@ -40,7 +41,6 @@ from center.backend.app.collector.runner import CommandOutput, SSHCommandExecuto
 from center.backend.app.collector.templates import default_collection_templates
 from center.backend.app.db.session import get_session
 from center.backend.app.im.webhook import IMWebhookError, build_approval_message, send_webhook
-from center.backend.app.models import SystemAuditLog
 from center.backend.app.schemas import (
     AIAnalyzeRequest,
     ApprovalRequestCreate,
@@ -64,6 +64,7 @@ from center.backend.app.schemas import (
     LicenseKeyActivateRequest,
     LicenseStatusResponse,
     PublicApprovalDecision,
+    WeeklyReportRunRequest,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
 from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository, import_to_dict, template_bytes
@@ -103,6 +104,8 @@ from center.backend.app.services.incidents import (
 from center.backend.app.services.im_channels import IMChannelRepository, im_channel_to_dict, open_signing_secret, open_webhook_url
 from center.backend.app.services.im_commands import handle_im_command
 from center.backend.app.services.licenses import CloudLicenseActivationError, CloudLicenseActivator, HTTPCloudLicenseActivator, LicenseStatusRepository
+from center.backend.app.services.audit import audit_log_to_dict, record_audit
+from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner, resolve_ssh_connection_config
@@ -113,6 +116,20 @@ from center.backend.app.worker.collection import (
 
 
 app = FastAPI(title="SmartOps Center", version="0.1.0", dependencies=[Depends(require_center_access)])
+
+
+@app.middleware("http")
+async def attach_audit_request_context(request: Request, call_next):
+    request_id = normalize_request_id(request.headers.get("X-Request-ID"))
+    source_ip = request.client.host if request.client else None
+    token = begin_request_context(request_id, source_ip)
+    request.state.request_id = request_id
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
+        end_request_context(token)
 
 
 def get_playbook_command_executor() -> PlaybookCommandExecutor | None:
@@ -176,18 +193,19 @@ def deliver_im_notification(session: Session, channel_id: str, message: dict[str
             message,
             signing_secret=open_signing_secret(channel.signing_secret_encrypted),
         )
-        session.add(
-            SystemAuditLog(
-                event_type="im_notification_sent",
-                payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type, "title": message["title"]},
-            )
+        record_audit(
+            session,
+            "im_notification_sent",
+            {"channel_id": channel.channel_id, "channel_type": channel.channel_type, "title": message["title"]},
+            source="im",
         )
     except (IMWebhookError, ValueError) as exc:
-        session.add(
-            SystemAuditLog(
-                event_type="im_notification_failed",
-                payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type, "error": str(exc)},
-            )
+        record_audit(
+            session,
+            "im_notification_failed",
+            {"channel_id": channel.channel_id, "channel_type": channel.channel_type, "error": str(exc)},
+            source="im",
+            result="failed",
         )
     session.commit()
 
@@ -270,11 +288,11 @@ def heartbeat(
             enabled_features=list(state.license_claims.enabled_features),
         )
     except CloudHeartbeatError as exc:
-        session.add(
-            SystemAuditLog(
-                event_type="license_heartbeat_failed",
-                payload={"installation_id": state.license_claims.installation_id, "error": str(exc)},
-            )
+        record_audit(
+            session,
+            "license_heartbeat_failed",
+            {"installation_id": state.license_claims.installation_id, "error": str(exc)},
+            result="failed",
         )
         session.commit()
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
@@ -493,11 +511,11 @@ def test_ssh(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
     output = DatabaseSSHCommandExecutor(session, ssh_runner)(asset_id, "echo smartops-ssh-ok", 5)
     ssh_status = "success" if output.exit_code == 0 else "failed"
-    session.add(
-        SystemAuditLog(
-            event_type="asset_ssh_tested",
-            payload={"asset_id": asset_id, "ssh_status": ssh_status, "exit_code": output.exit_code},
-        )
+    record_audit(
+        session,
+        "asset_ssh_tested",
+        {"asset_id": asset_id, "ssh_status": ssh_status, "exit_code": output.exit_code},
+        result=ssh_status,
     )
     session.commit()
     return {
@@ -660,7 +678,7 @@ def test_im_channel(channel_id: str, session: Session = Depends(get_session)) ->
         ),
         signing_secret=open_signing_secret(channel.signing_secret_encrypted),
     )
-    session.add(SystemAuditLog(event_type="im_channel_test_sent", payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type}))
+    record_audit(session, "im_channel_test_sent", {"channel_id": channel.channel_id, "channel_type": channel.channel_type}, source="im")
     session.commit()
     return {"channel_id": channel.channel_id, "status": "sent"}
 
@@ -752,16 +770,16 @@ def run_collection_job(
         runs.mark_enqueued(run.run_id, datetime.now(timezone.utc))
     except Exception as exc:
         session.rollback()
-        session.add(
-            SystemAuditLog(
-                event_type="collection_enqueue_failed",
-                payload={
-                    "job_id": job_id,
-                    "run_id": run.run_id,
-                    "trigger_source": "manual",
-                    "error_type": type(exc).__name__,
-                },
-            )
+        record_audit(
+            session,
+            "collection_enqueue_failed",
+            {
+                "job_id": job_id,
+                "run_id": run.run_id,
+                "trigger_source": "manual",
+                "error_type": type(exc).__name__,
+            },
+            result="failed",
         )
         session.commit()
         raise HTTPException(
@@ -937,15 +955,125 @@ def list_action_runs(session: Session = Depends(get_session)) -> dict[str, list[
     return {"items": [action_run_to_dict(item) for item in ApprovalRepository(session).list_action_runs()]}
 
 
+def _operation_filters(
+    start: datetime | None,
+    end: datetime | None,
+    actor: str | None,
+    object_filter: str | None,
+    source: str | None,
+    action: str | None,
+    result: str | None,
+) -> OperationFilters:
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="结束时间必须晚于开始时间")
+    return OperationFilters(
+        start=start,
+        end=end,
+        actor=actor,
+        object=object_filter,
+        source=source,
+        action=action,
+        result=result,
+    )
+
+
+@app.get("/api/operations")
+def list_operations(
+    start: datetime | None = None,
+    end: datetime | None = None,
+    actor: str | None = None,
+    object_filter: str | None = Query(default=None, alias="object"),
+    source: str | None = None,
+    action: str | None = None,
+    result: str | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    filters = _operation_filters(start, end, actor, object_filter, source, action, result)
+    items, total = OperationRepository(session).list(filters, page, page_size)
+    return {
+        "items": [audit_log_to_dict(item) for item in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@app.get("/api/operations/export")
+def export_operations(
+    start: datetime | None = None,
+    end: datetime | None = None,
+    actor: str | None = None,
+    object_filter: str | None = Query(default=None, alias="object"),
+    source: str | None = None,
+    action: str | None = None,
+    result: str | None = None,
+    session: Session = Depends(get_session),
+) -> Response:
+    filters = _operation_filters(start, end, actor, object_filter, source, action, result)
+    content = operations_csv(OperationRepository(session).all(filters))
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="smartops-operations.csv"'},
+    )
+
+
+@app.get("/api/operations/{audit_id}")
+def get_operation(audit_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    record = OperationRepository(session).get(audit_id)
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="操作记录不存在")
+    return audit_log_to_dict(record, include_payload=True)
+
+
 @app.get("/api/reports/weekly")
 def list_weekly_reports(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
     return {"items": [weekly_report_to_dict(item) for item in WeeklyReportRepository(session).list()]}
 
 
 @app.post("/api/reports/weekly/run", status_code=status.HTTP_201_CREATED)
-def run_weekly_report(session: Session = Depends(get_session)) -> dict[str, Any]:
+def run_weekly_report(
+    payload: WeeklyReportRunRequest | None = None,
+    target_date: date | None = None,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
     _require_capability("weekly_report", session)
-    return weekly_report_to_dict(WeeklyReportRepository(session).generate())
+    selected_date = payload.target_date if payload and payload.target_date else target_date
+    return weekly_report_to_dict(WeeklyReportRepository(session).generate(target_date=selected_date, source="manual"))
+
+
+@app.get("/api/reports/weekly/{report_id}/export")
+def export_weekly_report(
+    report_id: str,
+    format: str = Query(default="markdown", pattern="^(markdown|html)$"),
+    session: Session = Depends(get_session),
+) -> Response:
+    report = WeeklyReportRepository(session).get(report_id)
+    if report is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周报不存在")
+    if format == "html":
+        content = weekly_report_to_dict(report)["content_html"]
+        media_type = "text/html; charset=utf-8"
+        suffix = "html"
+    else:
+        content = report.content_markdown
+        media_type = "text/markdown; charset=utf-8"
+        suffix = "md"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{report.report_id}.{suffix}"'},
+    )
+
+
+@app.get("/api/reports/weekly/{report_id}")
+def get_weekly_report(report_id: str, session: Session = Depends(get_session)) -> dict[str, Any]:
+    report = WeeklyReportRepository(session).get(report_id)
+    if report is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周报不存在")
+    return weekly_report_to_dict(report)
 
 
 def _license_status_response() -> LicenseStatusResponse:
@@ -996,19 +1124,19 @@ def _record_connection_test_audit(
     error_category: str | None,
     duration_ms: int,
 ) -> None:
-    session.add(
-        SystemAuditLog(
-            event_type="asset_connection_tested",
-            payload={
-                "asset_id": asset_id,
-                "binding_id": binding_id,
-                "protocol": protocol,
-                "status": test_status,
-                "exit_code": exit_code,
-                "error_category": error_category,
-                "duration_ms": duration_ms,
-            },
-        )
+    record_audit(
+        session,
+        "asset_connection_tested",
+        {
+            "asset_id": asset_id,
+            "binding_id": binding_id,
+            "protocol": protocol,
+            "status": test_status,
+            "exit_code": exit_code,
+            "error_category": error_category,
+            "duration_ms": duration_ms,
+        },
+        result=test_status,
     )
     session.commit()
 

@@ -10,6 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from aiops_common.auth import hash_password, hash_session_token, new_session_token, session_expiry, verify_password
+from center.backend.app.audit.context import set_authenticated_actor
 from center.backend.app.db.session import get_session
 from center.backend.app.models import AuthSession, User
 
@@ -81,6 +82,7 @@ def require_center_access(request: Request, session: Session = Depends(get_sessi
     if current.role == "readonly_auditor" and request.method not in _SAFE_METHODS and request.url.path != "/api/auth/logout":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前账号为只读审计员，无权执行此操作")
     request.state.current_user = current
+    set_authenticated_actor(current.id, current.username, current.role)
     return current
 
 

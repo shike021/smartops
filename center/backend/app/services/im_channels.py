@@ -5,8 +5,9 @@ from sqlalchemy.orm import Session
 
 from aiops_common.secret_envelope import open_secret, seal_secret
 
-from center.backend.app.models import IMChannel, SystemAuditLog
+from center.backend.app.models import IMChannel
 from center.backend.app.schemas import IMChannelCreate
+from center.backend.app.services.audit import record_audit
 
 
 class IMChannelRepository:
@@ -28,11 +29,10 @@ class IMChannelRepository:
             enabled=payload.enabled,
         )
         self.session.add(channel)
-        self.session.add(
-            SystemAuditLog(
-                event_type="im_channel_created",
-                payload={"channel_id": channel.channel_id, "channel_type": channel.channel_type, "enabled": channel.enabled},
-            )
+        record_audit(
+            self.session,
+            "im_channel_created",
+            {"channel_id": channel.channel_id, "channel_type": channel.channel_type, "enabled": channel.enabled},
         )
         self.session.commit()
         self.session.refresh(channel)

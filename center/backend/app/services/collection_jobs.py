@@ -195,6 +195,39 @@ class CollectionRunRepository:
         self.session.commit()
         return marked_run_id is not None
 
+    def claim_enqueue(self, run_id: str, enqueued_at: datetime, *, stale_before: datetime) -> bool:
+        result = self.session.execute(
+            update(CollectionRun)
+            .where(
+                CollectionRun.run_id == run_id,
+                CollectionRun.status == "queued",
+                (
+                    CollectionRun.last_enqueued_at.is_(None)
+                    | (CollectionRun.last_enqueued_at <= stale_before)
+                ),
+            )
+            .values(last_enqueued_at=enqueued_at)
+            .returning(CollectionRun.run_id)
+        )
+        claimed_run_id = result.scalar_one_or_none()
+        if claimed_run_id is None:
+            self.session.rollback()
+            return False
+        self.session.commit()
+        return True
+
+    def release_enqueue_claim(self, run_id: str, enqueued_at: datetime) -> None:
+        self.session.execute(
+            update(CollectionRun)
+            .where(
+                CollectionRun.run_id == run_id,
+                CollectionRun.status == "queued",
+                CollectionRun.last_enqueued_at == enqueued_at,
+            )
+            .values(last_enqueued_at=None)
+        )
+        self.session.commit()
+
     def finish(
         self,
         run_id: str,

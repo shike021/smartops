@@ -14,7 +14,8 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import Asset, AssetImport, AssetNode, AssetPlatform, Credential, SystemAuditLog
+from center.backend.app.models import Asset, AssetImport, AssetNode, AssetPlatform, Credential
+from center.backend.app.services.audit import record_audit
 from center.backend.app.services.asset_catalog import ensure_asset_catalog
 from center.backend.app.services.credentials import AssetCredentialBindingRepository, CredentialServiceError, credential_supports_protocol
 
@@ -67,7 +68,7 @@ class AssetImportRepository:
             committed_asset_ids=[],
         )
         self.session.add(record)
-        self.session.add(SystemAuditLog(event_type="asset_import_previewed", payload={"import_id": record.import_id, "mode": mode, **summary}))
+        record_audit(self.session, "asset_import_previewed", {"import_id": record.import_id, "mode": mode, **summary})
         self.session.commit()
         self.session.refresh(record)
         return record
@@ -78,7 +79,7 @@ class AssetImportRepository:
             raise AssetImportError("导入预检不存在", 404)
         if record.status == "previewed" and record.expires_at <= datetime.utcnow():
             record.status = "expired"
-            self.session.add(SystemAuditLog(event_type="asset_import_expired", payload={"import_id": import_id}))
+            record_audit(self.session, "asset_import_expired", {"import_id": import_id})
             self.session.commit()
         return record
 
@@ -120,7 +121,7 @@ class AssetImportRepository:
             record.status = "committed"
             record.committed_at = datetime.utcnow()
             record.committed_asset_ids = asset_ids
-            self.session.add(SystemAuditLog(event_type="asset_import_committed", payload={"import_id": import_id, "created": record.summary["create"], "updated": record.summary["update"]}))
+            record_audit(self.session, "asset_import_committed", {"import_id": import_id, "created": record.summary["create"], "updated": record.summary["update"]})
             self.session.commit()
             self.session.refresh(record)
             return record
@@ -135,7 +136,7 @@ class AssetImportRepository:
             record.status = "failed"
             record.rows = rows
             record.summary = summarize_rows(rows)
-            self.session.add(SystemAuditLog(event_type="asset_import_commit_rejected", payload={"import_id": import_id, "reason": detail}))
+            record_audit(self.session, "asset_import_commit_rejected", {"import_id": import_id, "reason": detail})
             self.session.commit()
             raise AssetImportError(detail, status_code) from exc
 
@@ -201,12 +202,12 @@ class AssetImportRepository:
                 asset.os_type, asset.tags = asset_data["os_type"], asset_data["tags"]
             if asset_data["credential_id"]:
                 binding_repository.ensure_default_ssh_binding_in_transaction(asset.asset_id, asset_data["credential_id"])
-            self.session.add(SystemAuditLog(event_type="asset_import_row_applied", payload={"import_id": import_id, "asset_id": asset.asset_id, "action": mode}))
+            record_audit(self.session, "asset_import_row_applied", {"import_id": import_id, "asset_id": asset.asset_id, "action": mode})
             asset_ids.append(asset.asset_id)
         return asset_ids
 
     def _audit_and_commit(self, event_type: str, payload: dict[str, Any]) -> None:
-        self.session.add(SystemAuditLog(event_type=event_type, payload=payload))
+        record_audit(self.session, event_type, payload)
         self.session.commit()
 
 

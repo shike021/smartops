@@ -8,7 +8,8 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import CollectionJob, CollectionRun, SystemAuditLog
+from center.backend.app.models import CollectionJob, CollectionRun
+from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import ActiveCollectionRunConflict, CollectionRunRepository
 
 
@@ -66,21 +67,28 @@ def dispatch_due_collection_jobs(
 
     dispatched_run_ids: list[str] = []
     for run_id, job_id, trigger_source in pending_publications:
+        if not CollectionRunRepository(session).claim_enqueue(
+            run_id,
+            now_utc,
+            stale_before=recovery_cutoff,
+        ):
+            continue
         try:
             enqueue(run_id)
-            CollectionRunRepository(session).mark_enqueued(run_id, now_utc)
         except Exception as exc:
             session.rollback()
-            session.add(
-                SystemAuditLog(
-                    event_type="collection_enqueue_failed",
-                    payload={
-                        "job_id": job_id,
-                        "run_id": run_id,
-                        "trigger_source": trigger_source,
-                        "error_type": type(exc).__name__,
-                    },
-                )
+            CollectionRunRepository(session).release_enqueue_claim(run_id, now_utc)
+            record_audit(
+                session,
+                "collection_enqueue_failed",
+                {
+                    "job_id": job_id,
+                    "run_id": run_id,
+                    "trigger_source": trigger_source,
+                    "error_type": type(exc).__name__,
+                },
+                source="scheduler",
+                result="failed",
             )
             continue
         dispatched_run_ids.append(run_id)
@@ -115,12 +123,7 @@ def _recover_stale_running_runs(session: Session, now: datetime, lease_seconds: 
         )
     )
     for run_id, job_id in recovered:
-        session.add(
-            SystemAuditLog(
-                event_type="collection_running_lease_recovered",
-                payload={"job_id": job_id, "run_id": run_id},
-            )
-        )
+        record_audit(session, "collection_running_lease_recovered", {"job_id": job_id, "run_id": run_id}, source="scheduler")
     session.commit()
 
 
@@ -164,16 +167,17 @@ def _record_schedule_skip(session: Session, job_id: str, next_run_at: datetime) 
     }
     if active_run is not None:
         payload.update(active_run_id=active_run.run_id, active_status=active_run.status)
-    session.add(SystemAuditLog(event_type="collection_schedule_skipped", payload=payload))
+    record_audit(session, "collection_schedule_skipped", payload, source="scheduler", result="skipped")
     session.commit()
 
 
 def _record_job_failure(session: Session, job_id: str, exc: Exception) -> None:
-    session.add(
-        SystemAuditLog(
-            event_type="collection_schedule_job_failed",
-            payload={"job_id": job_id, "error_type": type(exc).__name__},
-        )
+    record_audit(
+        session,
+        "collection_schedule_job_failed",
+        {"job_id": job_id, "error_type": type(exc).__name__},
+        source="scheduler",
+        result="failed",
     )
     session.commit()
 

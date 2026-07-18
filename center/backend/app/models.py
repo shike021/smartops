@@ -12,6 +12,8 @@ class Base(DeclarativeBase):
 
 ACTIVE_COLLECTION_RUN_INDEX_NAME = "uq_collection_runs_one_active_per_job"
 ACTIVE_COLLECTION_RUN_INDEX_PREDICATE = "status IN ('queued', 'running')"
+SCHEDULED_WEEKLY_REPORT_INDEX_NAME = "uq_weekly_reports_scheduled_week"
+SCHEDULED_WEEKLY_REPORT_INDEX_PREDICATE = "generation_source = 'scheduler'"
 
 
 class User(Base):
@@ -153,6 +155,7 @@ class CollectionJob(Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class CollectionRun(Base):
@@ -178,8 +181,10 @@ class CollectionRun(Base):
     last_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_token: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class LogEvent(Base):
@@ -204,6 +209,9 @@ class Incident(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     asset_ids: Mapped[list] = mapped_column(JSON, default=list)
     evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class AIAnalysisRecord(Base):
@@ -228,6 +236,9 @@ class ApprovalRequest(Base):
     channel_id: Mapped[str] = mapped_column(String(128), nullable=False)
     approval_group: Mapped[str] = mapped_column(String(128), nullable=False)
     params: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class ActionRun(Base):
@@ -240,15 +251,35 @@ class ActionRun(Base):
     stderr: Mapped[str | None] = mapped_column(Text)
     exit_code: Mapped[int | None] = mapped_column(Integer)
     verification_result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class WeeklyReport(Base):
     __tablename__ = "weekly_reports"
+    __table_args__ = (
+        Index(
+            SCHEDULED_WEEKLY_REPORT_INDEX_NAME,
+            "week_start",
+            unique=True,
+            sqlite_where=text(SCHEDULED_WEEKLY_REPORT_INDEX_PREDICATE),
+            postgresql_where=text(SCHEDULED_WEEKLY_REPORT_INDEX_PREDICATE),
+        ),
+    )
 
     report_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     week_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    week_end: Mapped[datetime | None] = mapped_column(DateTime)
     health_score: Mapped[int] = mapped_column(Integer, nullable=False)
     content_markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    content_html: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    stats: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    generation_status: Mapped[str] = mapped_column(String(32), default="completed", nullable=False)
+    generation_source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class IMChannel(Base):
@@ -321,4 +352,16 @@ class SystemAuditLog(Base):
     audit_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     event_type: Mapped[str] = mapped_column(String(128), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    actor_id: Mapped[str | None] = mapped_column(String(128))
+    actor_name: Mapped[str] = mapped_column(String(128), default="系统", nullable=False)
+    actor_role: Mapped[str | None] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(32), default="legacy", nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(128))
+    action: Mapped[str | None] = mapped_column(String(128))
+    object_type: Mapped[str | None] = mapped_column(String(64))
+    object_id: Mapped[str | None] = mapped_column(String(128))
+    result: Mapped[str] = mapped_column(String(32), default="neutral", nullable=False)
+    risk_level: Mapped[str | None] = mapped_column(String(16))
+    source_ip: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[str | None] = mapped_column(String(512))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

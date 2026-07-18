@@ -11,8 +11,9 @@ from sqlalchemy import select
 
 from aiops_common.license import LicenseClaims
 
-from center.backend.app.models import LicenseStatus, SystemAuditLog
+from center.backend.app.models import LicenseStatus
 from center.backend.app.schemas import LicenseKeyActivateRequest
+from center.backend.app.services.audit import record_audit
 from center.backend.app.services.credentials import decrypt_secret_ref, encrypt_secret_ref
 
 
@@ -79,11 +80,12 @@ class LicenseStatusRepository:
             record.token_payload = claims.to_payload()
             if signed_license_token:
                 record.encrypted_license_token = encrypt_secret_ref(signed_license_token)
-        self.session.add(
-            SystemAuditLog(
-                event_type="license_status_updated",
-                payload={"license_id": claims.license_id, "installation_id": claims.installation_id, "status": status},
-            )
+        record_audit(
+            self.session,
+            "license_status_updated",
+            {"license_id": claims.license_id, "installation_id": claims.installation_id, "status": status},
+            object_type="license",
+            object_id=claims.license_id,
         )
         self.session.commit()
         self.session.refresh(record)

@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 
 from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
 from center.backend.app.analyzer.provider import AIAnalysisProvider
-from center.backend.app.models import SystemAuditLog
 from center.backend.app.schemas import ApprovalRequestCreate, IMCommandRequest
 from center.backend.app.services.incidents import ApprovalRepository, IncidentRepository, action_run_to_dict, approval_to_dict, incident_to_dict, record_audit
 
@@ -32,8 +31,8 @@ def handle_im_command(
             "conversation_id": command.conversation_id,
             "sender_id": command.sender_id,
             "intent": intent,
-            "text": text,
         },
+        source="im",
     )
 
     if intent == "list_incidents":
@@ -63,6 +62,7 @@ def handle_im_command(
             "sender_id": command.sender_id,
             "intent": result["intent"],
         },
+        source="im",
     )
     session.commit()
     return result

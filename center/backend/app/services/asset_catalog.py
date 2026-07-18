@@ -16,9 +16,9 @@ from center.backend.app.models import (
     CollectionJob,
     Incident,
     LogEvent,
-    SystemAuditLog,
 )
 from center.backend.app.schemas import AssetNodeCreate, AssetNodeUpdate, AssetPlatformCreate, AssetPlatformUpdate
+from center.backend.app.services.audit import record_audit
 
 
 DEFAULT_NODE_ID = "node_default"
@@ -76,7 +76,7 @@ def ensure_asset_catalog(session: Session) -> None:
 
 
 def record_asset_audit(session: Session, event_type: str, payload: dict[str, Any]) -> None:
-    session.add(SystemAuditLog(event_type=event_type, payload=payload))
+    record_audit(session, event_type, payload)
 
 
 class AssetPlatformRepository:

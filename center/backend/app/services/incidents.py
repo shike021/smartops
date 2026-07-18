@@ -13,8 +13,9 @@ from aiops_common.rules import LogEvent as RuleLogEvent
 from aiops_common.rules import RuleEngine, default_rules
 
 from center.backend.app.analyzer.provider import AIAnalysisProvider
-from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident, LogEvent, SystemAuditLog
+from center.backend.app.models import AIAnalysisRecord, ActionRun, ApprovalRequest, Incident, LogEvent
 from center.backend.app.schemas import ApprovalRequestCreate
+from center.backend.app.services.audit import record_audit as record_structured_audit
 
 
 def build_incidents_from_log_events(events: list[RuleLogEvent]) -> list[RuleIncident]:
@@ -147,6 +148,8 @@ class ApprovalRepository:
         if approval is None:
             return None
         approval.status = status
+        if status in {"approved", "rejected"}:
+            approval.decided_at = datetime.utcnow()
         record_audit(self.session, "approval_status_changed", {"approval_request_id": approval_request_id, "status": status})
         self.session.commit()
         self.session.refresh(approval)
@@ -162,6 +165,7 @@ class ApprovalRepository:
         if approval is None:
             return None
         approval.status = "approved" if action == "approve" else "rejected"
+        approval.decided_at = datetime.utcnow()
         action_run = ActionRun(
             action_run_id=self._next_action_id(),
             approval_request_id=approval_request_id,
@@ -209,6 +213,9 @@ class ApprovalRepository:
             return None
         steps = list(summary.get("steps") or [])
         action_run.status = str(summary.get("status") or "failed")
+        now = datetime.utcnow()
+        action_run.started_at = action_run.started_at or action_run.created_at or now
+        action_run.ended_at = now
         action_run.stdout = "\n".join(_format_step_output(step, "stdout") for step in steps if isinstance(step, dict))
         action_run.stderr = "\n".join(str(step.get("stderr") or "") for step in steps if isinstance(step, dict))
         action_run.exit_code = 0 if action_run.status == "success" else 1
@@ -266,8 +273,8 @@ def action_run_to_dict(action_run: ActionRun) -> dict[str, Any]:
     }
 
 
-def record_audit(session: Session, event_type: str, payload: dict[str, Any]) -> None:
-    session.add(SystemAuditLog(event_type=event_type, payload=payload))
+def record_audit(session: Session, event_type: str, payload: dict[str, Any], **fields: Any) -> None:
+    record_structured_audit(session, event_type, payload, **fields)
 
 
 def _format_step_output(step: dict[str, Any], field: str) -> str:

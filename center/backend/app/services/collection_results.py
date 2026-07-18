@@ -8,7 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from center.backend.app.collector.runner import CollectionResult, CollectedLogEvent
-from center.backend.app.models import CollectionRun, Incident, LogEvent, SystemAuditLog
+from center.backend.app.models import CollectionRun, Incident, LogEvent
+from center.backend.app.services.audit import record_audit
 from center.backend.app.services.incidents import build_incidents_from_log_events
 from center.backend.app.services.notification_outbox import (
     DeliveryPublisher,
@@ -40,7 +41,6 @@ def persist_collection_result(
             ended_at=now,
         )
         session.add(run)
-
     for event in result.events:
         _upsert_log_event(session, event)
 
@@ -59,17 +59,18 @@ def persist_collection_result(
                     severity=incident.severity,
                 )
             )
-    session.add(
-        SystemAuditLog(
-            event_type="collection_result_persisted",
-            payload={
-                "collection_run_id": result.collection_run_id,
-                "asset_id": result.asset_id,
-                "status": result.status,
-                "event_count": len(result.events),
-                "incident_count": len(incidents),
-            },
-        )
+    record_audit(
+        session,
+        "collection_result_persisted",
+        {
+            "run_id": result.collection_run_id,
+            "asset_id": result.asset_id,
+            "status": result.status,
+            "event_count": len(result.events),
+            "incident_count": len(incidents),
+        },
+        source="worker",
+        result="success" if result.status == "success" else "failed",
     )
     if commit and not session.info.get("defer_collection_result_commits"):
         session.commit()
@@ -148,6 +149,8 @@ def _upsert_incident(session: Session, incident, collection_run_id: str) -> tupl
         record.title = incident.title
         record.severity = incident.severity
         record.status = incident.status
+        if incident.status == "resolved" and record.resolved_at is None:
+            record.resolved_at = datetime.now(timezone.utc)
         record.asset_ids = incident.asset_ids
         record.evidence = evidence
     return record, event_kind

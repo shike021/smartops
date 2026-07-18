@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -30,6 +31,10 @@ class LicenseStatusResponse(BaseModel):
     max_assets: int | None = None
     enabled_features: list[str] = Field(default_factory=list)
     allowed_modes: list[str] = Field(default_factory=list)
+
+
+class WeeklyReportRunRequest(BaseModel):
+    target_date: date | None = None
 
 
 AssetCategory = Literal["host", "network", "database", "middleware", "container", "cloud", "web"]

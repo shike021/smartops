@@ -25,6 +25,7 @@ from center.backend.app.scheduler import collection as collection_scheduler
 from center.backend.app.scheduler.service import run_heartbeat_cycle
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
 from center.backend.app.services.licenses import LicenseStatusRepository
+from center.backend.app.services.collection_jobs import CollectionRunRepository
 from center.backend.app.services import notification_outbox
 
 
@@ -312,6 +313,23 @@ def test_two_scheduler_sessions_create_only_one_active_run_for_same_due_job(tmp_
         assert job.next_run_at == datetime(2026, 7, 16, 1, 0)
 
 
+def test_only_one_scheduler_can_claim_the_same_queued_run_for_publication() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    with session_factory() as session:
+        session.add(CollectionRun(run_id="run_claim_once", job_id="job_claim_once", status="queued"))
+        session.commit()
+
+    with session_factory() as first, session_factory() as second:
+        assert CollectionRunRepository(first).claim_enqueue(
+            "run_claim_once", now, stale_before=now - timedelta(seconds=120)
+        ) is True
+        assert CollectionRunRepository(second).claim_enqueue(
+            "run_claim_once", now, stale_before=now - timedelta(seconds=120)
+        ) is False
+
+
 def test_one_publish_failure_does_not_block_other_due_jobs() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -506,6 +524,7 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
         "smartops-cloud-heartbeat",
         "smartops-collection-dispatch",
         "smartops-notification-outbox",
+        "smartops-weekly-report",
     }
     assert jobs["smartops-cloud-heartbeat"]["func"] is scheduler_service._scheduled_heartbeat
     collection_job = jobs["smartops-collection-dispatch"]
