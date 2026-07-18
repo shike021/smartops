@@ -214,6 +214,42 @@ def test_operations_csv_has_bom_blocks_formulas_and_never_exports_payload_secret
         app.dependency_overrides.clear()
 
 
+def test_operation_detail_hides_unknown_legacy_payload_and_sanitizes_summary_urls() -> None:
+    client, session_factory = _client()
+    try:
+        with session_factory() as session:
+            record = SystemAuditLog(
+                event_type="legacy_provider_updated",
+                payload={
+                    "provider_id": "provider-safe-id",
+                    "access_key_id": "AKIA-SECRET-ID",
+                    "opaque_ciphertext": "c29tZS12ZXJ5LWxvbmctY2lwaGVydGV4dC12YWx1ZQ==",
+                    "endpoint": "https://admin:plain-password@example.test/v1",
+                },
+                actor_name="alice",
+                actor_role="system_admin",
+                source="api",
+                action="provider.update",
+                result="success",
+                summary="更新 https://admin:plain-password@example.test/v1 的供应商",
+            )
+            session.add(record)
+            session.commit()
+            audit_id = record.audit_id
+
+        response = client.get(f"/api/operations/{audit_id}")
+
+        assert response.status_code == 200
+        assert response.json()["payload"]["provider_id"] == "provider-safe-id"
+        assert response.json()["payload"]["access_key_id"] == "[REDACTED]"
+        assert response.json()["payload"]["opaque_ciphertext"] == "[REDACTED]"
+        assert "plain-password" not in response.text
+        assert "AKIA-SECRET-ID" not in response.text
+        assert "c29tZS12ZXJ5" not in response.text
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_weekly_report_uses_shanghai_natural_week_and_only_that_interval() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -273,6 +309,15 @@ def test_weekly_report_uses_shanghai_natural_week_and_only_that_interval() -> No
                     created_at=week_end_utc,
                     updated_at=week_end_utc,
                 ),
+                Incident(
+                    incident_id="inc-created-before-resolved-inside",
+                    title="cross week",
+                    severity="medium",
+                    status="resolved",
+                    created_at=week_start_utc - timedelta(days=1),
+                    resolved_at=week_start_utc + timedelta(hours=2),
+                    updated_at=week_start_utc + timedelta(hours=2),
+                ),
                 ApprovalRequest(
                     approval_request_id="approval-inside",
                     incident_id="inc-inside",
@@ -306,6 +351,28 @@ def test_weekly_report_uses_shanghai_natural_week_and_only_that_interval() -> No
                     ended_at=week_end_utc - timedelta(seconds=1),
                     updated_at=week_end_utc - timedelta(seconds=1),
                 ),
+                SystemAuditLog(
+                    event_type="asset_updated",
+                    payload={"asset_id": "asset-1", "fields": ["hostname"]},
+                    actor_name="alice",
+                    actor_role="system_admin",
+                    source="api",
+                    action="asset.update",
+                    object_type="asset",
+                    object_id="asset-1",
+                    result="success",
+                    summary="更新资产名称",
+                    created_at=week_start_utc + timedelta(minutes=10),
+                ),
+                SystemAuditLog(
+                    event_type="collection_completed",
+                    payload={"run_id": "run-inside-ok"},
+                    actor_name="系统",
+                    source="worker",
+                    result="success",
+                    summary="巡检完成",
+                    created_at=week_start_utc + timedelta(minutes=20),
+                ),
             ]
         )
         session.commit()
@@ -314,20 +381,26 @@ def test_weekly_report_uses_shanghai_natural_week_and_only_that_interval() -> No
 
         assert report.week_start == datetime(2026, 7, 13)
         assert report.week_end == datetime(2026, 7, 19, 23, 59, 59, 999999)
-        assert report.stats["inspection_total_assets"] == 3
-        assert report.stats["inspection_success_assets"] == 2
-        assert report.stats["inspection_success_rate"] == 66.67
-        assert report.stats["incidents_opened"] == 1
-        assert report.stats["incidents_resolved"] == 1
-        assert report.stats["approvals"] == 1
-        assert report.stats["approval_average_decision_seconds"] == 1800
-        assert report.stats["actions_total"] == 2
-        assert report.stats["actions_successful"] == 1
-        assert report.stats["actions_verified"] == 1
-        assert report.stats["failure_reasons"]["执行退出码 7"] == 1
+        assert report.stats["problems_found"] == 1
+        assert report.stats["problems_handled"] == 2
+        assert report.stats["manual_operations_count"] == 1
+        assert report.stats["manual_operations"] == [
+            {
+                "created_at": (week_start_utc + timedelta(minutes=10)).isoformat(),
+                "actor_name": "alice",
+                "action": "asset.update",
+                "object_type": "asset",
+                "object_id": "asset-1",
+                "result": "success",
+                "summary": "更新资产名称",
+            }
+        ]
+        assert "系统发现问题：1 个" in report.content_markdown
+        assert "处理问题：2 个" in report.content_markdown
+        assert "alice：更新资产名称" in report.content_markdown
+        assert "巡检成功率" not in report.content_markdown
+        assert "健康评分" not in report.content_markdown
         assert "outside week" not in report.content_markdown
-        assert "<script>" not in report.content_html
-        assert "&lt;script&gt;" in report.content_html
 
 
 def test_empty_week_is_truthful_and_scheduled_generation_is_idempotent() -> None:
@@ -351,9 +424,10 @@ def test_empty_week_is_truthful_and_scheduled_generation_is_idempotent() -> None
         assert session.query(WeeklyReport).count() == 1
         assert enqueued == [first.report_id]
         assert first.stats["has_data"] is False
-        assert first.stats["inspection_success_rate"] is None
-        assert first.stats["approval_average_decision_seconds"] is None
-        assert "本周暂无可统计的运维活动" in first.content_markdown
+        assert first.stats["problems_found"] == 0
+        assert first.stats["problems_handled"] == 0
+        assert first.stats["manual_operations_count"] == 0
+        assert "本周没有发现或处理问题，也没有人工操作记录" in first.content_markdown
 
 
 def test_concurrent_scheduled_week_generation_returns_one_report(tmp_path, monkeypatch) -> None:
@@ -414,7 +488,7 @@ def test_weekly_report_api_keeps_old_run_contract_and_adds_detail_and_exports() 
         html = client.get(f"/api/reports/weekly/{report_id}/export", params={"format": "html"})
         assert markdown.status_code == 200
         assert markdown.headers["content-type"].startswith("text/markdown")
-        assert "# SmartOps 周健康报告" in markdown.text
+        assert "# SmartOps 运维周报" in markdown.text
         assert html.status_code == 200
         assert html.headers["content-type"].startswith("text/html")
         assert "<script>" not in html.text

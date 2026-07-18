@@ -5,52 +5,25 @@ from typing import Any
 
 
 def build_weekly_report_markdown(stats: dict[str, Any]) -> str:
-    inspection_rate = _rate(stats.get("inspection_success_rate"))
-    approval_average = _duration(stats.get("approval_average_decision_seconds"))
     lines = [
-        "# SmartOps 周健康报告",
+        "# SmartOps 运维周报",
         f"- 统计周期：{stats.get('week_label', '未知')}",
-        f"- 健康评分：{stats.get('health_score', 0)}",
+        f"- 系统发现问题：{stats.get('problems_found', 0)} 个",
+        f"- 处理问题：{stats.get('problems_handled', 0)} 个",
+        f"- 人工操作：{stats.get('manual_operations_count', 0)} 次",
         "",
-        "## 巡检",
-        f"- 巡检成功率：{inspection_rate}",
-        f"- 巡检资产：{stats.get('inspection_total_assets', 0)}",
-        f"- 成功资产：{stats.get('inspection_success_assets', 0)}",
-        "",
-        "## 事件与审批",
-        f"- 新增事件：{stats.get('incidents_opened', 0)}",
-        f"- 已解决事件：{stats.get('incidents_resolved', 0)}",
-        f"- 审批数量：{stats.get('approvals', 0)}",
-        f"- 平均审批时长：{approval_average}",
-        "",
-        "## 执行与验证",
-        f"- 执行数量：{stats.get('actions_total', 0)}",
-        f"- 成功执行：{stats.get('actions_successful', 0)}",
-        f"- 验证通过：{stats.get('actions_verified', 0)}",
-        "",
-        "## 失败原因",
+        "## 人工操作记录",
     ]
-    failure_reasons = stats.get("failure_reasons") or {}
-    if failure_reasons:
-        lines.extend(f"- {reason}：{count}" for reason, count in sorted(failure_reasons.items()))
+    operations = stats.get("manual_operations") or []
+    if operations:
+        lines.extend(
+            f"- {item.get('created_at', '-')} · {item.get('actor_name', '未知用户')}：{item.get('summary', item.get('action', '操作'))}（{_result(item.get('result'))}）"
+            for item in operations
+        )
     else:
-        lines.append("- 本周无失败记录")
+        lines.append("- 本周没有人工操作记录")
     if not stats.get("has_data"):
-        lines.extend(["", "本周暂无可统计的运维活动。"])
-
-    # Keep the original summary labels for existing list/run consumers.
-    lines.extend(
-        [
-            "",
-            "## 兼容摘要",
-            f"- 资产数量：{stats.get('assets', 0)}",
-            f"- 未处理事件：{stats.get('incidents', 0)}",
-            f"- 执行记录：{stats.get('action_runs', 0)}",
-            f"- 采集运行：{stats.get('collection_runs', 0)}",
-            f"- 失败执行：{stats.get('failed_action_runs', 0)}",
-            f"- 失败采集：{stats.get('failed_collection_runs', 0)}",
-        ]
-    )
+        lines.extend(["", "本周没有发现或处理问题，也没有人工操作记录。"])
     return "\n".join(lines)
 
 
@@ -80,13 +53,5 @@ def render_safe_report_html(markdown: str) -> str:
     return "".join(parts)
 
 
-def _rate(value: float | None) -> str:
-    return "暂无数据" if value is None else f"{value:.2f}%"
-
-
-def _duration(value: int | None) -> str:
-    if value is None:
-        return "暂无数据"
-    if value < 60:
-        return f"{value} 秒"
-    return f"{value / 60:.1f} 分钟"
+def _result(value: str | None) -> str:
+    return {"success": "成功", "failed": "失败", "skipped": "已跳过", "neutral": "已记录"}.get(value or "neutral", "已记录")

@@ -694,107 +694,89 @@ body {
   width: 100%;
 }
 
-.asset-import-wizard {
-  min-width: 0;
-}
-
-.asset-import-wizard .ant-steps {
-  margin-bottom: 18px;
-}
-
-.asset-import-section {
+.asset-batch-heading,
+.asset-batch-row {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(150px, 1.2fr) minmax(140px, 1fr) minmax(120px, 0.9fr) minmax(160px, 1.1fr) 44px;
+  gap: 10px;
   min-width: 0;
-  padding: 14px 0;
-  border-top: 1px solid var(--ops-divider);
 }
 
-.asset-import-section:first-of-type {
-  padding-top: 0;
-  border-top: 0;
+.asset-batch-drawer .ant-drawer-content-wrapper {
+  width: min(1040px, 100vw) !important;
+  max-width: 100vw;
 }
 
-.asset-import-section .ant-typography-paragraph {
-  margin: 4px 0 0;
+.asset-batch-heading {
+  padding: 0 0 8px;
+  color: var(--ops-muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--ops-divider);
 }
 
-.asset-import-dropzone.ant-upload-wrapper .ant-upload-drag {
-  padding: 18px 12px;
-  border-color: var(--ops-border);
+.asset-batch-list {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+}
+
+.asset-batch-row {
+  align-items: start;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ops-divider);
+}
+
+.asset-batch-row .ant-form-item {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.asset-batch-remove {
+  display: flex;
+  justify-content: center;
+}
+
+.asset-batch-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ops-border);
+}
+
+.operation-history {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--ops-border);
   border-radius: 6px;
   background: var(--ops-surface);
 }
 
-.asset-import-dropzone.ant-upload-wrapper .ant-upload-drag:hover {
-  border-color: var(--ops-primary);
-}
-
-.asset-import-dropzone .ant-upload-drag-icon {
-  color: var(--ops-primary);
-  line-height: 1;
-}
-
-.asset-import-dropzone .ant-upload-text {
-  margin-bottom: 4px;
-  color: var(--ops-ink);
-}
-
-.asset-import-dropzone .ant-upload-hint {
-  margin: 0;
-  color: var(--ops-muted);
-  font-size: 12px;
-}
-
-.asset-import-file,
-.asset-import-preview-heading,
-.asset-import-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.asset-import-file {
-  padding: 8px 10px;
-  border: 1px solid var(--ops-divider);
-  background: #f8fafb;
-}
-
-.asset-import-file .ant-typography:first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.asset-import-preview-heading {
-  justify-content: space-between;
-}
-
-.asset-import-summary .ant-descriptions-item-label,
-.asset-import-summary .ant-descriptions-item-content {
-  white-space: nowrap;
-}
-
-.asset-import-table {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--ops-border);
-  border-radius: 6px;
-}
-
-.asset-import-table .ant-table-wrapper {
-  overflow-x: auto;
-}
-
-.asset-import-actions {
-  justify-content: flex-end;
-  flex-wrap: wrap;
-}
-
-.asset-import-result {
+.operation-filters {
   display: grid;
-  gap: 14px;
-  padding-top: 6px;
+  grid-template-columns: minmax(220px, 1.2fr) repeat(5, minmax(120px, 0.8fr)) auto;
+  gap: 10px;
+  align-items: end;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ops-divider);
+}
+
+.operation-filters .ant-form-item {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.operation-filters .ant-picker {
+  width: 100%;
+}
+
+.operation-filter-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .credential-management,
@@ -1132,12 +1114,32 @@ body {
     max-height: 220px;
   }
 
-  .asset-import-preview-heading {
-    align-items: flex-start;
-    flex-direction: column;
+  .asset-batch-heading {
+    display: none;
   }
 
-  .asset-import-actions {
+  .asset-batch-row {
+    grid-template-columns: minmax(0, 1fr) 40px;
+    padding: 12px;
+    border: 1px solid var(--ops-border);
+    border-radius: 6px;
+  }
+
+  .asset-batch-row .ant-form-item {
+    grid-column: 1;
+  }
+
+  .asset-batch-remove {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .operation-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .operation-filter-actions {
+    grid-column: 1 / -1;
     justify-content: flex-start;
   }
 

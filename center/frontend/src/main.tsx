@@ -48,6 +48,7 @@ import {
 import { AssetManagement } from './assets/AssetManagement';
 import type { AssetRow, CredentialRow } from './assets/AssetManagement';
 import { CredentialManagement } from './credentials/CredentialManagement';
+import { OperationHistory } from './operations/OperationHistory';
 import './styles.css';
 
 type CountMap = Record<string, number>;
@@ -182,6 +183,11 @@ type WeeklyReportRow = {
   week_start: string;
   health_score: number;
   content_markdown: string;
+  stats?: {
+    problems_found?: number;
+    problems_handled?: number;
+    manual_operations_count?: number;
+  };
 };
 
 type IMChannelRow = {
@@ -336,7 +342,7 @@ const centerSectionText: Record<CenterSection, string> = {
   im: '消息接入',
   license: '许可证',
   ai: 'AI 服务',
-  audit: '审计日志',
+  audit: '操作历史',
 };
 
 const loopLabels: Array<[keyof OverviewData['loop_summary'], string]> = [
@@ -560,7 +566,7 @@ function App() {
               { key: 'im', icon: <Bell size={17} />, label: '消息接入' },
               { key: 'license', icon: <KeyRound size={17} />, label: '许可证' },
               { key: 'ai', icon: <Bot size={17} />, label: 'AI 服务' },
-              { key: 'audit', icon: <FileClock size={17} />, label: '审计日志' },
+              { key: 'audit', icon: <FileClock size={17} />, label: '操作历史' },
             ]}
           />
         </Layout.Sider>
@@ -1466,9 +1472,9 @@ function renderReports(ctx: RenderContext) {
       </PageActions>
       <div className="summary-grid">
         <Card size="small" loading={loading}><Statistic title="历史周报" value={payload.weeklyReports.length} /></Card>
-        <Card size="small" loading={loading}><Statistic title="采集运行" value={payload.overview?.collection_summary.total_runs ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="事件总数" value={payload.overview?.incident_summary.total ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="执行总数" value={payload.overview?.action_summary.total ?? 0} /></Card>
+        <Card size="small" loading={loading}><Statistic title="发现问题" value={payload.weeklyReports[0]?.stats?.problems_found ?? 0} /></Card>
+        <Card size="small" loading={loading}><Statistic title="处理问题" value={payload.weeklyReports[0]?.stats?.problems_handled ?? 0} /></Card>
+        <Card size="small" loading={loading}><Statistic title="人工操作" value={payload.weeklyReports[0]?.stats?.manual_operations_count ?? 0} /></Card>
       </div>
       <section className="single-panel">
         <Card title="周报列表" size="small" loading={loading}>
@@ -1480,7 +1486,9 @@ function renderReports(ctx: RenderContext) {
             columns={[
               { title: '报告 ID', dataIndex: 'report_id' },
               { title: '周期开始', dataIndex: 'week_start', render: formatTime },
-              { title: '健康分', dataIndex: 'health_score' },
+              { title: '发现问题', render: (_, row: WeeklyReportRow) => row.stats?.problems_found ?? 0 },
+              { title: '处理问题', render: (_, row: WeeklyReportRow) => row.stats?.problems_handled ?? 0 },
+              { title: '人工操作', render: (_, row: WeeklyReportRow) => row.stats?.manual_operations_count ?? 0 },
               {
                 title: '操作',
                 render: (_, row: WeeklyReportRow) => (
@@ -1580,18 +1588,7 @@ function renderAIConfig(ctx: RenderContext) {
 }
 
 function renderAudit(ctx: RenderContext) {
-  const { payload, loading } = ctx;
-  return (
-    <>
-      <div className="summary-grid">
-        <Card size="small" loading={loading}><Statistic title="审计事件" value={payload.overview?.loop_summary.audit_events ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="已验证" value={payload.overview?.loop_summary.verified_actions ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="已执行" value={payload.overview?.loop_summary.executed_actions ?? 0} /></Card>
-        <Card size="small" loading={loading}><Statistic title="最近记录" value={payload.overview?.recent_items.length ?? 0} /></Card>
-      </div>
-      <section className="single-panel">{renderRecentItems(ctx)}</section>
-    </>
-  );
+  return <OperationHistory request={apiJson} />;
 }
 
 function renderRecentItems(ctx: RenderContext) {

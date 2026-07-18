@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session
 
 from aiops_common.crypto import sha256_hex
 from center.backend.app.collector.runner import CollectionResult, FileRawLogStore, SSHCommandExecutor
-from center.backend.app.models import CollectionJob, CollectionRun, SystemAuditLog
+from center.backend.app.models import CollectionJob, CollectionRun
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_claimed_collection_run
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 from center.backend.app.services.collection_results import (
     defer_collection_result_commits,
 )
+from center.backend.app.services.audit import record_audit
 from center.backend.app.services.notification_outbox import (
     DeliveryPublisher,
     delivery_ids_for_run,
@@ -85,15 +86,17 @@ def cleanup_raw_logs_if_due(
     except Exception as exc:
         session.rollback()
         try:
-            session.add(
-                SystemAuditLog(
-                    event_type="raw_log_cleanup_failed",
-                    payload={
-                        "error_type": type(exc).__name__,
-                        "retention_days": retention_days,
-                        "root_hash": sha256_hex(root_key),
-                    },
-                )
+            record_audit(
+                session,
+                "raw_log_cleanup_failed",
+                {
+                    "error_type": type(exc).__name__,
+                    "retention_days": retention_days,
+                    "root_hash": sha256_hex(root_key),
+                },
+                source="worker",
+                result="failed",
+                summary="原始日志清理失败",
             )
             session.commit()
         except Exception:

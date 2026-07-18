@@ -581,7 +581,7 @@ def test_management_frontends_follow_smartops_visual_system() -> None:
     center_css = (ROOT / "center/frontend/src/styles.css").read_text().lower()
     cloud_css = (ROOT / "cloud/frontend/src/styles.css").read_text().lower()
 
-    for label_text in ("资产管理", "账号凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "审计日志"):
+    for label_text in ("资产管理", "账号凭据", "事件分析", "审批执行", "报告中心", "消息接入", "AI 服务", "操作历史"):
         assert label_text in center_source
 
     for legacy_label in ("资产与凭据", "事件与分析", "审批与执行"):

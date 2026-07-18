@@ -2171,13 +2171,13 @@ def test_weekly_report_api_generates_and_lists_persisted_report() -> None:
         assert created.status_code == 201
         body = created.json()
         assert body["report_id"].startswith("weekly_")
-        assert body["health_score"] == 90
-        assert "# SmartOps 周健康报告" in body["content_markdown"]
-        assert "- 资产数量：1" in body["content_markdown"]
-        assert "- 未处理事件：1" in body["content_markdown"]
+        assert body["health_score"] == 0
+        assert "# SmartOps 运维周报" in body["content_markdown"]
+        assert body["stats"]["problems_found"] == 1
+        assert body["stats"]["problems_handled"] == 0
 
         with session_factory() as session:
-            assert session.scalar(select(WeeklyReport.health_score).where(WeeklyReport.report_id == body["report_id"])) == 90
+            assert session.scalar(select(WeeklyReport.health_score).where(WeeklyReport.report_id == body["report_id"])) == 0
 
         listed = client.get("/api/reports/weekly").json()["items"]
         assert [item["report_id"] for item in listed] == [body["report_id"]]

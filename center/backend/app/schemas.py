@@ -169,6 +169,22 @@ class AssetImportCommitResponse(AssetImportResponse):
     updated: int
 
 
+class AssetBatchItem(BaseModel):
+    hostname: str
+    ip: str
+    username: str
+    password: str
+
+
+class AssetBatchCreate(BaseModel):
+    items: list[AssetBatchItem] = Field(min_length=1, max_length=500)
+
+
+class AssetBatchCreateResponse(BaseModel):
+    created: int
+    asset_ids: list[str]
+
+
 CredentialType = Literal["password", "private_key", "token", "api_key", "database", "cloud_access_key"]
 
 

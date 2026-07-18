@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
@@ -11,9 +10,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import ActionRun, ApprovalRequest, Asset, CollectionRun, Incident, WeeklyReport
+from center.backend.app.models import Incident, SystemAuditLog, WeeklyReport
 from center.backend.app.report.generator import build_weekly_report_markdown, render_safe_report_html
-from center.backend.app.services.audit import record_audit, sanitize_audit_payload
+from center.backend.app.services.audit import record_audit
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -40,8 +39,7 @@ class WeeklyReportRepository:
         target = target_date or now or datetime.now(SHANGHAI)
         local_start, local_end, utc_start, utc_end = shanghai_natural_week(target)
         stats = self._stats(local_start, local_end, utc_start, utc_end)
-        health_score = _health_score(stats)
-        stats["health_score"] = health_score
+        health_score = 0
         markdown = build_weekly_report_markdown(stats)
         generated_at = datetime.utcnow()
         report = WeeklyReport(
@@ -89,16 +87,15 @@ class WeeklyReportRepository:
         utc_start: datetime,
         utc_end: datetime,
     ) -> dict[str, Any]:
-        collection_time = func.coalesce(CollectionRun.started_at, CollectionRun.created_at)
-        action_time = func.coalesce(ActionRun.started_at, ActionRun.created_at)
-        collection_runs = list(
-            self.session.scalars(select(CollectionRun).where(collection_time >= utc_start, collection_time < utc_end))
+        problems_found = int(
+            self.session.scalar(
+                select(func.count()).select_from(Incident).where(
+                    Incident.created_at >= utc_start, Incident.created_at < utc_end
+                )
+            )
+            or 0
         )
-        actions = list(self.session.scalars(select(ActionRun).where(action_time >= utc_start, action_time < utc_end)))
-        opened = list(
-            self.session.scalars(select(Incident).where(Incident.created_at >= utc_start, Incident.created_at < utc_end))
-        )
-        resolved_count = int(
+        problems_handled = int(
             self.session.scalar(
                 select(func.count()).select_from(Incident).where(
                     Incident.resolved_at >= utc_start, Incident.resolved_at < utc_end
@@ -106,63 +103,38 @@ class WeeklyReportRepository:
             )
             or 0
         )
-        approvals = list(
+        operations = list(
             self.session.scalars(
-                select(ApprovalRequest).where(
-                    ApprovalRequest.created_at >= utc_start, ApprovalRequest.created_at < utc_end
+                select(SystemAuditLog)
+                .where(
+                    SystemAuditLog.created_at >= utc_start,
+                    SystemAuditLog.created_at < utc_end,
+                    SystemAuditLog.actor_role.is_not(None),
+                    SystemAuditLog.source.in_(("api", "console", "im")),
                 )
+                .order_by(SystemAuditLog.created_at, SystemAuditLog.audit_id)
             )
         )
-        assets = int(
-            self.session.scalar(
-                select(func.count()).select_from(Asset).where(Asset.created_at >= utc_start, Asset.created_at < utc_end)
-            )
-            or 0
-        )
-
-        inspection_total = sum(run.total_assets or 0 for run in collection_runs)
-        inspection_success = sum(run.success_assets or 0 for run in collection_runs)
-        inspection_rate = round(inspection_success * 100 / inspection_total, 2) if inspection_total else None
-        decision_seconds = [
-            int((approval.decided_at - approval.created_at).total_seconds())
-            for approval in approvals
-            if approval.decided_at is not None and approval.created_at is not None and approval.decided_at >= approval.created_at
+        manual_operations = [
+            {
+                "created_at": operation.created_at.isoformat(),
+                "actor_name": operation.actor_name or "未知用户",
+                "action": operation.action or operation.event_type,
+                "object_type": operation.object_type,
+                "object_id": operation.object_id,
+                "result": operation.result or "neutral",
+                "summary": operation.summary or operation.event_type,
+            }
+            for operation in operations
         ]
-        reasons: Counter[str] = Counter()
-        for run in collection_runs:
-            if run.status != "success":
-                reason = str(sanitize_audit_payload(run.error_summary or "巡检失败，未提供原因"))[:160]
-                reasons[reason] += 1
-        for action in actions:
-            if action.status != "success":
-                reason = f"执行退出码 {action.exit_code}" if action.exit_code is not None else "执行失败，未提供退出码"
-                reasons[reason] += 1
-
-        stats: dict[str, Any] = {
+        return {
             "week_label": f"{local_start.date().isoformat()} 至 {local_end.date().isoformat()}",
-            "inspection_total_assets": inspection_total,
-            "inspection_success_assets": inspection_success,
-            "inspection_success_rate": inspection_rate,
-            "incidents_opened": len(opened),
-            "incidents_resolved": resolved_count,
-            "approvals": len(approvals),
-            "approval_average_decision_seconds": round(sum(decision_seconds) / len(decision_seconds)) if decision_seconds else None,
-            "actions_total": len(actions),
-            "actions_successful": sum(action.status == "success" for action in actions),
-            "actions_verified": sum((action.verification_result or {}).get("status") == "success" for action in actions),
-            "failure_reasons": dict(reasons),
-            "assets": assets,
-            "incidents": len(opened),
-            "action_runs": len(actions),
-            "collection_runs": len(collection_runs),
-            "failed_action_runs": sum(action.status != "success" for action in actions),
-            "failed_collection_runs": sum(run.status != "success" for run in collection_runs),
+            "problems_found": problems_found,
+            "problems_handled": problems_handled,
+            "manual_operations_count": len(manual_operations),
+            "manual_operations": manual_operations,
+            "has_data": bool(problems_found or problems_handled or manual_operations),
         }
-        stats["has_data"] = any(
-            stats[key]
-            for key in ("inspection_total_assets", "incidents_opened", "incidents_resolved", "approvals", "actions_total", "assets")
-        )
-        return stats
 
 
 def generate_scheduled_weekly_report(
@@ -220,10 +192,3 @@ def shanghai_natural_week(value: date | datetime) -> tuple[datetime, datetime, d
     utc_start = local_start_aware.astimezone(timezone.utc).replace(tzinfo=None)
     utc_end = datetime.combine(next_monday, time.min, SHANGHAI).astimezone(timezone.utc).replace(tzinfo=None)
     return local_start_aware.replace(tzinfo=None), local_end_aware.replace(tzinfo=None), utc_start, utc_end
-
-
-def _health_score(stats: dict[str, Any]) -> int:
-    if not stats["has_data"]:
-        return 0
-    penalty = stats["incidents_opened"] * 10 + stats["failed_action_runs"] * 10 + stats["failed_collection_runs"] * 5
-    return max(0, min(100, 100 - penalty))

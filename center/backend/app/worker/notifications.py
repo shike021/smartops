@@ -14,8 +14,8 @@ from center.backend.app.models import (
     Incident,
     NotificationOutboxDelivery,
     NotificationOutboxEvent,
-    SystemAuditLog,
 )
+from center.backend.app.services.audit import record_audit
 from center.backend.app.services.im_channels import open_signing_secret, open_webhook_url
 
 try:
@@ -112,16 +112,18 @@ def send_incident_notification(
                 last_error_type=None,
             )
         )
-        session.add(
-            SystemAuditLog(
-                event_type="incident_notification_sent",
-                payload={
-                    "delivery_id": delivery_id,
-                    "channel_id": channel.channel_id,
-                    "channel_type": channel.channel_type,
-                    "incident_id": incident.incident_id,
-                },
-            )
+        record_audit(
+            session,
+            "incident_notification_sent",
+            {
+                "delivery_id": delivery_id,
+                "channel_id": channel.channel_id,
+                "channel_type": channel.channel_type,
+                "incident_id": incident.incident_id,
+            },
+            source="worker",
+            result="success",
+            summary="事件通知发送成功",
         )
         session.commit()
         return {"delivery_id": delivery_id, "status": "delivered"}
@@ -170,17 +172,19 @@ def _finish_delivery_failure(
             updated_at=updated_at,
         )
     )
-    session.add(
-        SystemAuditLog(
-            event_type="incident_notification_failed",
-            payload={
-                "delivery_id": delivery_id,
-                "channel_id": channel.channel_id if channel is not None else None,
-                "channel_type": channel.channel_type if channel is not None else None,
-                "incident_id": incident.incident_id if incident is not None else None,
-                "error_type": error_type,
-            },
-        )
+    record_audit(
+        session,
+        "incident_notification_failed",
+        {
+            "delivery_id": delivery_id,
+            "channel_id": channel.channel_id if channel is not None else None,
+            "channel_type": channel.channel_type if channel is not None else None,
+            "incident_id": incident.incident_id if incident is not None else None,
+            "error_type": error_type,
+        },
+        source="worker",
+        result="failed",
+        summary="事件通知发送失败",
     )
     session.commit()
 

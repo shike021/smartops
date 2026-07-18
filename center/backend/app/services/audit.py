@@ -12,6 +12,7 @@ from center.backend.app.models import SystemAuditLog
 
 _SENSITIVE_KEYS = {
     "authorization",
+    "access_key_id",
     "command",
     "cookie",
     "encrypted_license_token",
@@ -31,11 +32,49 @@ _SECRET_TEXT_PATTERNS = (
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
     re.compile(r"(?i)((?:password|secret|token|api[_-]?key)\s*[:=]\s*)[^\s,;]+"),
     re.compile(r"-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"),
 )
+
+_SAFE_AUDIT_KEYS = {
+    "action",
+    "active_status",
+    "approval_group",
+    "asset_count",
+    "auth_type",
+    "center_version",
+    "channel_type",
+    "created",
+    "duration_ms",
+    "enabled",
+    "error_type",
+    "failed",
+    "fields",
+    "is_active",
+    "is_default",
+    "max_assets",
+    "mode",
+    "protocol",
+    "purpose",
+    "reason",
+    "result",
+    "retention_days",
+    "risk_level",
+    "root_hash",
+    "sent_raw_event_count",
+    "source",
+    "status",
+    "status_category",
+    "total",
+    "trigger_source",
+    "updated",
+    "user_agent",
+}
 
 
 def sanitize_audit_payload(value: Any, *, key: str | None = None) -> Any:
     if key is not None and _is_sensitive_key(key):
+        return "[REDACTED]"
+    if key is not None and not _is_safe_audit_key(key):
         return "[REDACTED]"
     if isinstance(value, Mapping):
         return {str(item_key): sanitize_audit_payload(item_value, key=str(item_key)) for item_key, item_value in value.items()}
@@ -81,7 +120,7 @@ def record_audit(
         result=result or _infer_result(event_type),
         risk_level=risk_level or _risk_from_payload(payload or {}),
         source_ip=context.source_ip if context else None,
-        summary=(summary or _summary(event_type, payload or {}))[:512],
+        summary=str(sanitize_audit_payload(summary or _summary(event_type, payload or {})))[:512],
     )
     session.add(record)
     return record
@@ -102,7 +141,7 @@ def audit_log_to_dict(record: SystemAuditLog, *, include_payload: bool = False) 
         "result": record.result or "neutral",
         "risk_level": record.risk_level,
         "source_ip": record.source_ip,
-        "summary": record.summary or record.event_type,
+        "summary": str(sanitize_audit_payload(record.summary or record.event_type)),
         "created_at": record.created_at.isoformat(),
     }
     if include_payload:
@@ -113,6 +152,11 @@ def audit_log_to_dict(record: SystemAuditLog, *, include_payload: bool = False) 
 def _is_sensitive_key(key: str) -> bool:
     normalized = key.lower().replace("-", "_")
     return normalized in _SENSITIVE_KEYS or normalized.endswith(("_password", "_secret", "_token", "_private_key"))
+
+
+def _is_safe_audit_key(key: str) -> bool:
+    normalized = key.lower().replace("-", "_")
+    return normalized in _SAFE_AUDIT_KEYS or normalized.endswith(("_id", "_ids", "_count", "_counts"))
 
 
 def _infer_object(payload: dict[str, Any]) -> tuple[str | None, Any | None]:

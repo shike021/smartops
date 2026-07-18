@@ -11,8 +11,8 @@ from center.backend.app.models import (
     IMChannel,
     NotificationOutboxDelivery,
     NotificationOutboxEvent,
-    SystemAuditLog,
 )
+from center.backend.app.services.audit import record_audit
 
 
 DeliveryPublisher = Callable[[str], None]
@@ -168,16 +168,18 @@ def dispatch_notification_outbox(
 def _record_enqueue_failure(session: Session, delivery_id: str, exc: Exception) -> None:
     try:
         delivery = session.get(NotificationOutboxDelivery, delivery_id)
-        session.add(
-            SystemAuditLog(
-                event_type="incident_notification_enqueue_failed",
-                payload={
-                    "delivery_id": delivery_id,
-                    "event_id": delivery.event_id if delivery is not None else None,
-                    "channel_id": delivery.channel_id if delivery is not None else None,
-                    "error_type": type(exc).__name__,
-                },
-            )
+        record_audit(
+            session,
+            "incident_notification_enqueue_failed",
+            {
+                "delivery_id": delivery_id,
+                "event_id": delivery.event_id if delivery is not None else None,
+                "channel_id": delivery.channel_id if delivery is not None else None,
+                "error_type": type(exc).__name__,
+            },
+            source="worker",
+            result="failed",
+            summary="事件通知入队失败",
         )
         session.commit()
     except Exception:

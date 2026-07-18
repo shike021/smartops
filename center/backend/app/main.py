@@ -7,6 +7,8 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import ApprovalTokenError
@@ -45,6 +47,8 @@ from center.backend.app.schemas import (
     AIAnalyzeRequest,
     ApprovalRequestCreate,
     AssetCreate,
+    AssetBatchCreate,
+    AssetBatchCreateResponse,
     AssetImportCommitResponse,
     AssetImportResponse,
     AssetNodeCreate,
@@ -67,6 +71,7 @@ from center.backend.app.schemas import (
     WeeklyReportRunRequest,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
+from center.backend.app.services.asset_batch import AssetBatchError, AssetBatchRepository
 from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository, import_to_dict, template_bytes
 from center.backend.app.services.asset_catalog import (
     AssetCatalogError,
@@ -116,6 +121,15 @@ from center.backend.app.worker.collection import (
 
 
 app = FastAPI(title="SmartOps Center", version="0.1.0", dependencies=[Depends(require_center_access)])
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_request_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = [
+        {key: value for key, value in error.items() if key in {"loc", "msg", "type"}}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": errors})
 
 
 @app.middleware("http")
@@ -333,6 +347,19 @@ def test_ai_config(session: Session = Depends(get_session)) -> dict[str, Any]:
 def list_assets(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     repository = AssetRepository(session)
     return {"items": [repository.to_dict(asset) for asset in repository.list()]}
+
+
+@app.post("/api/assets/batch", status_code=status.HTTP_201_CREATED, response_model=AssetBatchCreateResponse)
+def create_assets_batch(payload: AssetBatchCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    try:
+        asset_ids = AssetBatchRepository(session).create(
+            payload,
+            state.license_claims.max_assets if state.license_claims else None,
+        )
+    except AssetBatchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return {"created": len(asset_ids), "asset_ids": asset_ids}
 
 
 @app.get("/api/assets/import-template")
