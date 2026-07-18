@@ -150,7 +150,7 @@ class AssetImportSummaryResponse(BaseModel):
 class AssetImportResponse(BaseModel):
     import_id: str
     mode: Literal["create", "update"]
-    status: Literal["previewed", "expired", "committing", "committed"]
+    status: Literal["previewed", "expired", "committing", "committed", "failed"]
     rows: list[AssetImportRowResponse]
     summary: AssetImportSummaryResponse
     created_at: str

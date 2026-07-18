@@ -10,7 +10,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from openpyxl import Workbook, load_workbook
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import Asset, AssetImport, AssetNode, AssetPlatform, Credential, SystemAuditLog
@@ -90,6 +91,8 @@ class AssetImportRepository:
             self._audit_and_commit("asset_import_commit_rejected", {"import_id": import_id, "reason": "already_committed"})
             raise AssetImportError("导入预检已经提交", 409)
         ensure_asset_catalog(self.session)
+        rows = record.rows
+        claimed = None
         try:
             claimed = self.session.execute(
                 update(AssetImport)
@@ -99,15 +102,18 @@ class AssetImportRepository:
             if claimed.rowcount != 1:
                 self.session.rollback()
                 raise AssetImportError("导入预检已经提交或已过期", 409)
-            rows = self._validate_rows(
-                [row["asset"] for row in record.rows],
-                record.mode,
-                max_assets=max_assets,
-                ensure_catalog=False,
-            )
-            if any(row["status"] != "valid" for row in rows):
-                raise AssetImportError("导入数据已变化，请重新预检", 409)
-            asset_ids = self._apply_rows(rows, record.mode, import_id)
+            record.status = "committing"
+            _lock_asset_quota(self.session)
+            with self.session.begin_nested():
+                rows = self._validate_rows(
+                    [row["asset"] for row in record.rows],
+                    record.mode,
+                    max_assets=max_assets,
+                    ensure_catalog=False,
+                )
+                if any(row["status"] != "valid" for row in rows):
+                    raise AssetImportError("导入数据已变化，请重新预检", 409)
+                asset_ids = self._apply_rows(rows, record.mode, import_id)
             record.rows = rows
             record.summary = summarize_rows(rows)
             record.status = "committed"
@@ -117,14 +123,20 @@ class AssetImportRepository:
             self.session.commit()
             self.session.refresh(record)
             return record
-        except AssetImportError as exc:
-            self.session.rollback()
-            self._audit_and_commit("asset_import_commit_rejected", {"import_id": import_id, "reason": exc.detail})
-            raise
-        except CredentialServiceError as exc:
-            self.session.rollback()
-            self._audit_and_commit("asset_import_commit_rejected", {"import_id": import_id, "reason": exc.detail})
-            raise AssetImportError(exc.detail, exc.status_code) from exc
+        except (AssetImportError, CredentialServiceError, IntegrityError) as exc:
+            if claimed is None:
+                self.session.rollback()
+                raise
+            if isinstance(exc, AssetImportError) and claimed.rowcount != 1:
+                raise
+            detail = exc.detail if isinstance(exc, (AssetImportError, CredentialServiceError)) else "资产数据已变化，请重新预检"
+            status_code = exc.status_code if isinstance(exc, (AssetImportError, CredentialServiceError)) else 409
+            record.status = "failed"
+            record.rows = rows
+            record.summary = summarize_rows(rows)
+            self.session.add(SystemAuditLog(event_type="asset_import_commit_rejected", payload={"import_id": import_id, "reason": detail}))
+            self.session.commit()
+            raise AssetImportError(detail, status_code) from exc
 
     def _validate_rows(
         self,
@@ -143,11 +155,9 @@ class AssetImportRepository:
         for row_number, raw in enumerate(raw_rows, start=2):
             asset = normalize_row(raw)
             errors = validate_normalized_row(self.session, asset, mode)
-            duplicate = (
-                asset["asset_id"] in seen_asset_ids
-                if mode == "update"
-                else asset["hostname"] in seen_names or asset["ip"] in seen_addresses
-            )
+            duplicate = asset["hostname"] in seen_names or asset["ip"] in seen_addresses
+            if mode == "update" and asset["asset_id"] in seen_asset_ids:
+                duplicate = True
             if duplicate:
                 errors.append("导入文件内存在重复资产")
             if asset["hostname"]:
@@ -378,3 +388,11 @@ def _integer(value: Any) -> int | None:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return None
+
+
+def _lock_asset_quota(session: Session) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:lock_id)"),
+            {"lock_id": 7_243_691_337_246_801_921},
+        )

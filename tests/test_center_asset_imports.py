@@ -5,19 +5,23 @@ import io
 import json
 import zipfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
-from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session, sessionmaker
 
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
 from center.backend.app.models import Asset, AssetImport, AssetPlatform, SystemAuditLog
+from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository
 from center.backend.app.state import state
 
 
@@ -221,6 +225,20 @@ def test_update_rejects_another_assets_address_without_guessing_target(import_cl
     assert "资产名称或地址已存在" in preview["rows"][0]["errors"]
 
 
+def test_update_rejects_duplicate_final_names_and_addresses_inside_file(import_client) -> None:
+    client, _ = import_client
+    first = client.post("/api/assets", json={"hostname": "first-target", "ip": "192.0.2.35", "platform_id": "host_linux"}).json()
+    second = client.post("/api/assets", json={"hostname": "second-target", "ip": "192.0.2.36", "platform_id": "host_linux"}).json()
+
+    preview = _preview(client, _csv_bytes([
+        [first["asset_id"], "same-final", "192.0.2.37", "22", "host_linux", "默认组织", "linux", "", ""],
+        [second["asset_id"], "same-final", "192.0.2.37", "22", "host_linux", "默认组织", "linux", "", ""],
+    ]), mode="update")
+
+    assert preview["rows"][1]["status"] == "invalid"
+    assert "导入文件内存在重复资产" in preview["rows"][1]["errors"]
+
+
 def test_preview_validates_address_port_disabled_platform_database_duplicate_and_quota(import_client) -> None:
     client, session_factory = import_client
     existing = client.post("/api/assets", json={"hostname": "existing", "ip": "192.0.2.60", "platform_id": "host_linux"})
@@ -286,14 +304,69 @@ def test_commit_revalidates_expiry_and_rolls_back_all_rows(import_client) -> Non
     with session_factory() as session:
         assert session.scalar(select(Asset).where(Asset.ip == "192.0.2.51")) is None
         record = session.execute(text("SELECT status FROM asset_imports WHERE import_id = :import_id"), {"import_id": preview["import_id"]}).one()
-        assert record.status == "previewed"
+        assert record.status == "failed"
         session.execute(text("UPDATE asset_imports SET expires_at = :expires_at WHERE import_id = :import_id"), {"expires_at": datetime.utcnow() - timedelta(seconds=1), "import_id": preview["import_id"]})
         session.commit()
     expired = client.post(f"/api/assets/imports/{preview['import_id']}/commit")
     assert expired.status_code == 409
     status = client.get(f"/api/assets/imports/{preview['import_id']}")
     assert status.status_code == 200
-    assert status.json()["status"] == "expired"
+    assert status.json()["status"] == "failed"
+
+
+def test_concurrent_commits_cannot_exceed_asset_quota(tmp_path) -> None:
+    engine = create_engine(
+        f"sqlite+pysqlite:///{tmp_path / 'asset-import-quota.db'}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+    initialize_database(engine)
+    previews: list[str] = []
+    for index in range(2):
+        with session_factory() as session:
+            record = AssetImportRepository(session).preview(
+                f"assets-{index}.csv",
+                _csv_bytes([["", f"quota-{index}", f"192.0.2.{80 + index}", "22", "host_linux", "默认组织", "linux", "", ""]]),
+                "create",
+                max_assets=1,
+            )
+            previews.append(record.import_id)
+    barrier = Barrier(2)
+
+    def commit(import_id: str) -> str:
+        with session_factory() as session:
+            barrier.wait()
+            try:
+                return AssetImportRepository(session).commit(import_id, max_assets=1).status
+            except AssetImportError:
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result() for future in [pool.submit(commit, import_id) for import_id in previews]]
+
+    assert sorted(results) == ["committed", "rejected"]
+    with session_factory() as session:
+        assert session.scalar(select(text("COUNT(*)")).select_from(Asset)) == 1
+        assert sorted(session.scalars(select(AssetImport.status))) == ["committed", "failed"]
+
+
+def test_postgresql_quota_lock_uses_transaction_advisory_lock() -> None:
+    from center.backend.app.services.asset_imports import _lock_asset_quota
+
+    statements: list[str] = []
+
+    class RecordingSession:
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def execute(self, statement, parameters):
+            statements.append(str(statement))
+            assert parameters == {"lock_id": 7_243_691_337_246_801_921}
+
+    _lock_asset_quota(RecordingSession())  # type: ignore[arg-type]
+
+    assert statements == ["SELECT pg_advisory_xact_lock(:lock_id)"]
 
 
 def test_preview_rejects_credentials_that_cannot_be_used_for_ssh(import_client) -> None:
