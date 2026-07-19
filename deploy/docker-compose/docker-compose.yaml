@@ -34,6 +34,7 @@ services:
       SMARTOPS_PUBLIC_BASE_URL: ${SMARTOPS_PUBLIC_BASE_URL:-http://localhost:8000}
       SMARTOPS_LICENSE_KEY: ${SMARTOPS_LICENSE_KEY}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
+      SMARTOPS_IM_BRIDGE_TOKEN: ${SMARTOPS_IM_BRIDGE_TOKEN}
       SMARTOPS_CENTER_ADMIN_USERNAME: ${SMARTOPS_CENTER_ADMIN_USERNAME:-admin}
       SMARTOPS_CENTER_ADMIN_PASSWORD: ${SMARTOPS_CENTER_ADMIN_PASSWORD}
       SMARTOPS_CENTER_OPERATOR_USERNAME: ${SMARTOPS_CENTER_OPERATOR_USERNAME:-}
@@ -117,6 +118,30 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  center-im-gateway:
+    image: smartops-center-im-gateway
+    restart: unless-stopped
+    build:
+      context: ../..
+      dockerfile: center/backend/Dockerfile
+    command: ["python", "-m", "center.backend.app.im.gateway"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+      SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
+      SMARTOPS_IM_BRIDGE_TOKEN: ${SMARTOPS_IM_BRIDGE_TOKEN}
+      SMARTOPS_CENTER_INTERNAL_URL: http://center-backend:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      center-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert os.environ['SMARTOPS_IM_BRIDGE_TOKEN']"]
       interval: 30s
       timeout: 5s
       retries: 3

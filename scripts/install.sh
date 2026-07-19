@@ -26,6 +26,14 @@ if [ "${SMARTOPS_CENTER_ENCRYPTION_KEY:-}" = "" ] || [ "$SMARTOPS_CENTER_ENCRYPT
   echo "Generated the persistent SmartOps local encryption key."
 fi
 
+if [ "${SMARTOPS_IM_BRIDGE_TOKEN:-}" = "" ] || [ "$SMARTOPS_IM_BRIDGE_TOKEN" = "generate-on-install" ]; then
+  SMARTOPS_IM_BRIDGE_TOKEN="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+  export SMARTOPS_IM_BRIDGE_TOKEN
+  printf '\nSMARTOPS_IM_BRIDGE_TOKEN=%s\n' "$SMARTOPS_IM_BRIDGE_TOKEN" >> "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  echo "Generated the SmartOps internal message gateway credential."
+fi
+
 if [ "${SMARTOPS_CLOUD_ENCRYPTION_KEY:-}" = "" ] || [ "$SMARTOPS_CLOUD_ENCRYPTION_KEY" = "generate-on-install" ]; then
   if ! command -v openssl >/dev/null 2>&1; then
     echo "OpenSSL is required to generate the SmartOps cloud encryption key." >&2

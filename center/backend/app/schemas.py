@@ -390,11 +390,45 @@ class IMChannelCreate(BaseModel):
 
 
 class IMCommandRequest(BaseModel):
-    channel_type: Literal["feishu", "dingtalk", "wecom"]
+    channel_type: Literal["feishu", "dingtalk", "wecom", "qq", "wechat"]
     channel_id: str
     conversation_id: str
     sender_id: str
     text: str
+
+
+class DirectIMConnectionCreate(BaseModel):
+    platform: Literal["qq", "wechat"]
+    name: str = Field(min_length=1, max_length=128)
+    config: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class DirectIMConnectionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    config: dict[str, str] | None = None
+    enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> DirectIMConnectionUpdate:
+        if self.name is None and self.config is None and self.enabled is None:
+            raise PydanticCustomError("direct_im_connection", "至少提供一个要修改的字段")
+        return self
+
+
+class DirectIMBindingCreate(BaseModel):
+    connection_id: str
+    user_id: int
+
+
+class DirectIMInboundMessage(BaseModel):
+    connection_id: str
+    event_id: str = Field(min_length=1, max_length=255)
+    sender_id: str = Field(min_length=1, max_length=255)
+    conversation_id: str = Field(min_length=1, max_length=255)
+    sender_name: str | None = Field(default=None, max_length=255)
+    context_token: str | None = Field(default=None, max_length=4096)
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class CollectionJobCreate(BaseModel):

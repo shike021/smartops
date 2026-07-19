@@ -155,7 +155,14 @@ class ApprovalRepository:
         count = int(self.session.scalar(select(func.count()).select_from(ApprovalRequest)) or 0)
         return f"apr_{count + 1:06d}"
 
-    def create(self, approval_request_id: str, incident_id: str, payload: ApprovalRequestCreate) -> ApprovalRequest:
+    def create(
+        self,
+        approval_request_id: str,
+        incident_id: str,
+        payload: ApprovalRequestCreate,
+        *,
+        requested_by_user_id: int | None = None,
+    ) -> ApprovalRequest:
         approval = ApprovalRequest(
             approval_request_id=approval_request_id,
             incident_id=incident_id,
@@ -164,6 +171,7 @@ class ApprovalRepository:
             status="pending",
             channel_id=payload.channel_id,
             approval_group=payload.approval_group,
+            requested_by_user_id=requested_by_user_id,
             params=payload.params,
         )
         self.session.add(approval)

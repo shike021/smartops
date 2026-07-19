@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import hmac
 from time import monotonic
 from datetime import date, datetime, timezone
 from typing import Any
@@ -63,6 +64,10 @@ from center.backend.app.schemas import (
     CredentialCreate,
     CredentialUpdate,
     ConnectionTestRequest,
+    DirectIMBindingCreate,
+    DirectIMConnectionCreate,
+    DirectIMConnectionUpdate,
+    DirectIMInboundMessage,
     IMChannelCreate,
     IMCommandRequest,
     LicenseActivateRequest,
@@ -78,7 +83,7 @@ from center.backend.app.schemas import (
     WeeklyReportRunRequest,
 )
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
-from center.backend.app.models import EmailOutboxDelivery
+from center.backend.app.models import EmailOutboxDelivery, User
 from center.backend.app.services.asset_batch import AssetBatchError, AssetBatchRepository
 from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository, import_to_dict, template_bytes
 from center.backend.app.services.asset_catalog import (
@@ -117,6 +122,12 @@ from center.backend.app.services.incidents import (
 )
 from center.backend.app.services.im_channels import IMChannelRepository, im_channel_to_dict, open_signing_secret, open_webhook_url
 from center.backend.app.services.im_commands import handle_im_command
+from center.backend.app.services.direct_im import (
+    DirectIMError,
+    DirectIMRepository,
+    direct_im_binding_to_dict,
+    direct_im_connection_to_dict,
+)
 from center.backend.app.services.licenses import CloudLicenseActivationError, CloudLicenseActivator, HTTPCloudLicenseActivator, LicenseStatusRepository
 from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
@@ -159,6 +170,21 @@ async def attach_audit_request_context(request: Request, call_next):
 
 def get_playbook_command_executor() -> PlaybookCommandExecutor | None:
     return None
+
+
+def _require_system_admin(request: Request, session: Session) -> None:
+    actor = current_user(request, session)
+    if actor.role != "system_admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前账号无权管理消息接入")
+
+
+def _verify_im_bridge_token(authorization: str | None) -> None:
+    expected = os.getenv("SMARTOPS_IM_BRIDGE_TOKEN", "")
+    supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    if not expected:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="消息网关内部凭证未配置")
+    if not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="消息网关内部凭证无效")
 
 
 def get_ssh_runner() -> SSHRemoteRunner:
@@ -854,6 +880,128 @@ def receive_im_command(
         return playbook_executor or _asset_backed_playbook_executor(session, params, ssh_runner)
 
     return handle_im_command(session, payload, ai_provider=ai_provider, playbook_executor_factory=resolve_executor)
+
+
+@app.get("/api/im/direct-connections")
+def list_direct_im_connections(request: Request, session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
+    _require_system_admin(request, session)
+    repository = DirectIMRepository(session)
+    return {"items": [direct_im_connection_to_dict(item) for item in repository.list_connections()]}
+
+
+@app.post("/api/im/direct-connections", status_code=status.HTTP_201_CREATED)
+def create_direct_im_connection(
+    payload: DirectIMConnectionCreate,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    try:
+        return direct_im_connection_to_dict(DirectIMRepository(session).create_connection(payload))
+    except DirectIMError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@app.patch("/api/im/direct-connections/{connection_id}")
+def update_direct_im_connection(
+    connection_id: str,
+    payload: DirectIMConnectionUpdate,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    try:
+        connection = DirectIMRepository(session).update_connection(connection_id, payload)
+    except DirectIMError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    if connection is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="消息连接不存在")
+    return direct_im_connection_to_dict(connection)
+
+
+@app.delete("/api/im/direct-connections/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_direct_im_connection(connection_id: str, request: Request, session: Session = Depends(get_session)) -> Response:
+    _require_system_admin(request, session)
+    if not DirectIMRepository(session).delete_connection(connection_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="消息连接不存在")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/im/direct-connections/{connection_id}/wechat/qr")
+def begin_direct_wechat_qr_login(connection_id: str, request: Request, session: Session = Depends(get_session)) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    try:
+        return DirectIMRepository(session).begin_wechat_qr_login(connection_id)
+    except DirectIMError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@app.post("/api/im/direct-connections/{connection_id}/wechat/qr/poll")
+def poll_direct_wechat_qr_login(connection_id: str, request: Request, session: Session = Depends(get_session)) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    try:
+        return DirectIMRepository(session).poll_wechat_qr_login(connection_id)
+    except DirectIMError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@app.get("/api/im/direct-bindings")
+def list_direct_im_bindings(request: Request, connection_id: str | None = None, session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
+    _require_system_admin(request, session)
+    repository = DirectIMRepository(session)
+    items: list[dict[str, Any]] = []
+    for binding in repository.list_bindings(connection_id):
+        items.append(direct_im_binding_to_dict(binding, session.get(User, binding.user_id)))
+    return {"items": items}
+
+
+@app.post("/api/im/direct-bindings", status_code=status.HTTP_201_CREATED)
+def create_direct_im_binding(
+    payload: DirectIMBindingCreate,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    try:
+        binding, bind_code = DirectIMRepository(session).create_binding(payload)
+    except DirectIMError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    result = direct_im_binding_to_dict(binding, session.get(User, binding.user_id))
+    result["bind_code"] = bind_code
+    return result
+
+
+@app.delete("/api/im/direct-bindings/{binding_id}", status_code=status.HTTP_204_NO_CONTENT)
+def deactivate_direct_im_binding(binding_id: str, request: Request, session: Session = Depends(get_session)) -> Response:
+    _require_system_admin(request, session)
+    if not DirectIMRepository(session).deactivate_binding(binding_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="消息绑定不存在")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/internal/im/direct-messages")
+def receive_direct_im_message(
+    payload: DirectIMInboundMessage,
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_session),
+    ai_provider: AIAnalysisProvider | None = Depends(get_ai_provider),
+    playbook_executor: PlaybookCommandExecutor | None = Depends(get_playbook_command_executor),
+    ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
+) -> dict[str, Any]:
+    _verify_im_bridge_token(authorization)
+    _restore_license_state_from_database(session)
+
+    def resolve_executor(params: dict[str, Any]) -> PlaybookCommandExecutor:
+        return playbook_executor or _asset_backed_playbook_executor(session, params, ssh_runner)
+
+    try:
+        return DirectIMRepository(session).handle_inbound(
+            payload,
+            ai_provider=ai_provider,
+            playbook_executor_factory=resolve_executor,
+        )
+    except DirectIMError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @app.get("/api/collection/jobs")

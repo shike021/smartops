@@ -42,6 +42,12 @@ def set_authenticated_actor(actor_id: int | str, actor_name: str, actor_role: st
     context.actor_role = actor_role
 
 
+def set_request_source(source: str) -> None:
+    context = _current_context.get()
+    if context is not None:
+        context.source = source
+
+
 def get_request_context() -> AuditRequestContext | None:
     return _current_context.get()
 

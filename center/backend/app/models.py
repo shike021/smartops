@@ -235,6 +235,7 @@ class ApprovalRequest(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     channel_id: Mapped[str] = mapped_column(String(128), nullable=False)
     approval_group: Mapped[str] = mapped_column(String(128), nullable=False)
+    requested_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -334,6 +335,71 @@ class IMChannel(Base):
     webhook_url_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     signing_secret_encrypted: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class DirectIMConnection(Base):
+    __tablename__ = "direct_im_connections"
+
+    connection_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    config_encrypted: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(512))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class DirectIMUserBinding(Base):
+    __tablename__ = "direct_im_user_bindings"
+    __table_args__ = (
+        UniqueConstraint("connection_id", "user_id", name="uq_direct_im_binding_connection_user"),
+        UniqueConstraint("connection_id", "external_user_id", name="uq_direct_im_binding_connection_external_user"),
+    )
+
+    binding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(64), ForeignKey("direct_im_connections.connection_id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    external_user_id: Mapped[str | None] = mapped_column(String(255))
+    external_display_name: Mapped[str | None] = mapped_column(String(255))
+    last_context_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    bind_code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    code_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class DirectIMMessageReceipt(Base):
+    __tablename__ = "direct_im_message_receipts"
+    __table_args__ = (UniqueConstraint("connection_id", "event_id", name="uq_direct_im_message_receipt_event"),)
+
+    receipt_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(64), ForeignKey("direct_im_connections.connection_id"), nullable=False)
+    event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    sender_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    response_payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class DirectIMOutboundDelivery(Base):
+    __tablename__ = "direct_im_outbound_deliveries"
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_direct_im_outbound_delivery_idempotency"),)
+
+    delivery_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(64), ForeignKey("direct_im_connections.connection_id"), nullable=False)
+    binding_id: Mapped[str] = mapped_column(String(64), ForeignKey("direct_im_user_bindings.binding_id"), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(512))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class NotificationOutboxEvent(Base):

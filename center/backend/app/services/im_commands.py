@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
 from center.backend.app.analyzer.provider import AIAnalysisProvider
+from center.backend.app.auth.service import AuthenticatedCenterUser
 from center.backend.app.schemas import ApprovalRequestCreate, IMCommandRequest
 from center.backend.app.services.incidents import ApprovalEligibilityError, ApprovalRepository, IncidentRepository, action_run_to_dict, approval_to_dict, incident_to_dict, record_audit
 
@@ -19,6 +20,7 @@ def handle_im_command(
     command: IMCommandRequest,
     ai_provider: AIAnalysisProvider | None = None,
     playbook_executor_factory: PlaybookExecutorFactory | None = None,
+    actor: AuthenticatedCenterUser | None = None,
 ) -> dict[str, Any]:
     text = _normalize_text(command.text)
     intent = _detect_intent(text)
@@ -40,11 +42,11 @@ def handle_im_command(
     elif intent == "analyze_incident":
         result = _reply_analyze_incident(session, text, ai_provider)
     elif intent == "request_playbook_approval":
-        result = _reply_request_playbook_approval(session, text, command)
+        result = _reply_request_playbook_approval(session, text, command, actor)
     elif intent == "approve_request":
-        result = _reply_decide_approval(session, text, "approved", playbook_executor_factory)
+        result = _reply_decide_approval(session, text, "approved", playbook_executor_factory, actor)
     elif intent == "reject_request":
-        result = _reply_decide_approval(session, text, "rejected", playbook_executor_factory)
+        result = _reply_decide_approval(session, text, "rejected", playbook_executor_factory, actor)
     else:
         result = {
             "intent": "help",
@@ -108,7 +110,12 @@ def _reply_analyze_incident(session: Session, text: str, ai_provider: AIAnalysis
     return {"intent": "analyze_incident", "reply_text": reply, "data": analysis}
 
 
-def _reply_request_playbook_approval(session: Session, text: str, command: IMCommandRequest) -> dict[str, Any]:
+def _reply_request_playbook_approval(
+    session: Session,
+    text: str,
+    command: IMCommandRequest,
+    actor: AuthenticatedCenterUser | None,
+) -> dict[str, Any]:
     incident_id = _extract_id(text, "inc_")
     playbook_id = _extract_playbook_id(text)
     if not incident_id or not playbook_id:
@@ -136,6 +143,7 @@ def _reply_request_playbook_approval(session: Session, text: str, command: IMCom
             approval_group="IM 交互审批",
             params=params,
         ),
+        requested_by_user_id=actor.id if actor else None,
     )
     return {
         "intent": "request_playbook_approval",
@@ -149,12 +157,18 @@ def _reply_decide_approval(
     text: str,
     status: str,
     playbook_executor_factory: PlaybookExecutorFactory | None,
+    actor: AuthenticatedCenterUser | None,
 ) -> dict[str, Any]:
     approval_id = _extract_id(text, "apr_")
     intent = "approve_request" if status == "approved" else "reject_request"
     if not approval_id:
         return {"intent": intent, "reply_text": "请指定审批 ID，例如：批准 apr_xxx。", "data": {}}
     repository = ApprovalRepository(session)
+    if actor is not None and actor.role != "system_admin":
+        return {"intent": intent, "reply_text": "当前绑定身份无权审批，请由系统管理员处理。", "data": {"approval_request_id": approval_id}}
+    existing = repository.get(approval_id)
+    if actor is not None and existing is not None and existing.requested_by_user_id == actor.id:
+        return {"intent": intent, "reply_text": "申请人不能审批自己的请求，请由其他系统管理员处理。", "data": {"approval_request_id": approval_id}}
     approval = repository.set_status(approval_id, status)
     if approval is None:
         return {"intent": intent, "reply_text": f"未找到审批 {approval_id}。", "data": {"approval_request_id": approval_id}}

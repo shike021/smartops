@@ -158,10 +158,12 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
         "center-backend",
         "center-worker",
         "center-scheduler",
+        "center-im-gateway",
         "center-frontend",
     }
     assert compose["services"]["center-backend"]["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
     assert compose["services"]["center-scheduler"]["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
+    assert compose["services"]["center-im-gateway"]["environment"]["SMARTOPS_IM_BRIDGE_TOKEN"] == "${SMARTOPS_IM_BRIDGE_TOKEN}"
     assert "cloud-backend" not in compose["services"]["center-backend"].get("depends_on", {})
     assert "cloud-backend" not in compose["services"]["center-scheduler"].get("depends_on", {})
     assert "SMARTOPS_CLOUD_AI_API_KEY" not in str(compose)
@@ -800,7 +802,7 @@ def test_center_management_pages_expose_customer_operational_actions() -> None:
 
 
 def test_center_frontend_supports_feishu_dingtalk_wecom_notification_setup() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("center/frontend")
 
     for copy in (
         "消息接入",

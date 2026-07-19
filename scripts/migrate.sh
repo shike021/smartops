@@ -48,7 +48,7 @@ backup_postgres() {
 
 cd "$COMPOSE_DIR"
 if [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; then
-  compose stop center-worker center-scheduler
+  compose stop center-worker center-scheduler center-im-gateway
 fi
 if [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; then
   compose up -d postgres redis
@@ -67,6 +67,6 @@ if [ "$MODE" = "cloud" ] || [ "$MODE" = "all" ]; then
 fi
 
 if [ "$restart_workers" -eq 1 ] && { [ "$MODE" = "center" ] || [ "$MODE" = "all" ]; }; then
-  compose up -d center-worker center-scheduler
+  compose up -d center-worker center-scheduler center-im-gateway
 fi
 echo "SmartOps $MODE database migration completed."

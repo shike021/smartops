@@ -57,11 +57,12 @@ import type { CollectionJobRow, CollectionRunRow, CollectionTemplate } from './i
 import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import { UserManagement } from './users/UserManagement';
+import { MessageIntegration } from './im/MessageIntegration';
 import './styles.css';
 
 type CountMap = Record<string, number>;
 type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
-type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'license' | null;
+type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'directIm' | 'directBinding' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 type LoginValues = { username: string; password: string };
 
@@ -143,6 +144,10 @@ type IMChannelRow = {
   has_signing_secret: boolean;
 };
 
+type DirectIMConnectionRow = { connection_id: string; platform: 'qq' | 'wechat'; name: string; enabled: boolean; status: string; has_credentials: boolean; last_error?: string | null };
+type DirectIMBindingRow = { binding_id: string; connection_id: string; user_id: number; username?: string | null; role?: string | null; external_user_id?: string | null; status: string; last_seen_at?: string | null };
+type UserRow = { id: number; username: string; role: 'system_admin' | 'operations_user'; is_active: boolean };
+
 type CenterPayload = {
   overview: OverviewData | null;
   assets: AssetRow[];
@@ -156,6 +161,9 @@ type CenterPayload = {
   actionRuns: ActionRunRow[];
   weeklyReports: WeeklyReportRow[];
   imChannels: IMChannelRow[];
+  directIMConnections: DirectIMConnectionRow[];
+  directIMBindings: DirectIMBindingRow[];
+  users: UserRow[];
   aiConfig: AIConfigStatus | null;
 };
 
@@ -182,6 +190,9 @@ const emptyPayload: CenterPayload = {
   actionRuns: [],
   weeklyReports: [],
   imChannels: [],
+  directIMConnections: [],
+  directIMBindings: [],
+  users: [],
   aiConfig: null,
 };
 
@@ -310,6 +321,8 @@ function App() {
   const scheduleMode = Form.useWatch('scheduleMode', collectionForm) ?? 'manual';
   const [approvalForm] = Form.useForm();
   const [imForm] = Form.useForm();
+  const [directImForm] = Form.useForm();
+  const [directBindingForm] = Form.useForm();
   const [licenseForm] = Form.useForm();
   const [loginForm] = Form.useForm<LoginValues>();
 
@@ -329,6 +342,9 @@ function App() {
         actionRuns,
         weeklyReports,
         imChannels,
+        directIMConnections,
+        directIMBindings,
+        users,
         aiConfig,
       ] = await Promise.all([
         apiJson<OverviewData>('/api/dashboard'),
@@ -343,9 +359,12 @@ function App() {
         fetchItems<ActionRunRow>('/api/action-runs'),
         fetchItems<WeeklyReportRow>('/api/reports/weekly'),
         fetchItems<IMChannelRow>('/api/im/channels'),
+        currentUser?.role === 'system_admin' ? fetchItems<DirectIMConnectionRow>('/api/im/direct-connections') : Promise.resolve([]),
+        currentUser?.role === 'system_admin' ? fetchItems<DirectIMBindingRow>('/api/im/direct-bindings') : Promise.resolve([]),
+        currentUser?.role === 'system_admin' ? fetchItems<UserRow>('/api/users') : Promise.resolve([]),
         apiJson<AIConfigStatus>('/api/ai/config'),
       ]);
-      setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, aiConfig });
+      setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, directIMConnections, directIMBindings, users, aiConfig });
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -643,6 +662,39 @@ function App() {
             <Input.Password placeholder="飞书/钉钉开启签名校验时填写，企业微信可留空" />
           </Form.Item>
           <Form.Item name="enabled" valuePropName="checked"><Checkbox>启用通道</Checkbox></Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal title="新增单聊连接" open={modal === 'directIm'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => directImForm.submit()} okText="保存" cancelText="取消">
+        <Form form={directImForm} layout="vertical" initialValues={{ platform: 'qq', enabled: true }} onFinish={async (values) => {
+          const config = values.platform === 'qq' ? { app_id: values.app_id, app_secret: values.app_secret } : {};
+          const result = await runAction('单聊连接已创建', () => apiJson('/api/im/direct-connections', postBody({ platform: values.platform, name: values.name, config, enabled: values.enabled })));
+          if (!result) return;
+          directImForm.resetFields();
+          setModal(null);
+        }}>
+          <Form.Item name="platform" label="平台" rules={[{ required: true }]}><Select options={[{ value: 'qq', label: 'QQ 官方机器人' }, { value: 'wechat', label: '微信 iLink（Beta）' }]} /></Form.Item>
+          <Form.Item name="name" label="连接名称" rules={[{ required: true, message: '请输入连接名称' }]}><Input placeholder="例如：生产环境值班 QQ" /></Form.Item>
+          <Form.Item noStyle shouldUpdate={(previous, current) => previous.platform !== current.platform}>
+            {({ getFieldValue }) => getFieldValue('platform') === 'qq' ? <>
+              <Form.Item name="app_id" label="QQ AppID" rules={[{ required: true }]}><Input.Password /></Form.Item>
+              <Form.Item name="app_secret" label="QQ AppSecret" rules={[{ required: true }]}><Input.Password /></Form.Item>
+            </> : <Alert showIcon type="info" message="创建后点击“开始扫码”，使用微信扫描二维码完成 iLink 连接。" />}
+          </Form.Item>
+          <Form.Item name="enabled" valuePropName="checked"><Checkbox>启用连接</Checkbox></Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal title="生成用户绑定口令" open={modal === 'directBinding'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => directBindingForm.submit()} okText="生成" cancelText="取消">
+        <Form form={directBindingForm} layout="vertical" onFinish={async (values) => {
+          const result = await runAction('绑定口令已生成，请由用户在单聊中发送“绑定 口令”', () => apiJson('/api/im/direct-bindings', postBody(values)));
+          if (!result) return;
+          directBindingForm.resetFields();
+          setModal(null);
+          setDetail({ title: '一次性绑定口令', content: <Typography.Paragraph copyable={{ text: String((result as { bind_code?: string }).bind_code ?? '') }}>请让用户在对应单聊中发送：绑定 {(result as { bind_code?: string }).bind_code}</Typography.Paragraph> });
+        }}>
+          <Form.Item name="connection_id" label="单聊连接" rules={[{ required: true }]}><Select options={payload.directIMConnections.map((item) => ({ value: item.connection_id, label: `${item.name}（${item.platform === 'qq' ? 'QQ' : '微信'}）` }))} /></Form.Item>
+          <Form.Item name="user_id" label="SmartOps 用户" rules={[{ required: true }]}><Select options={payload.users.filter((item) => item.is_active).map((item) => ({ value: item.id, label: `${item.username}（${item.role === 'system_admin' ? '系统管理员' : '运维人员'}）` }))} /></Form.Item>
         </Form>
       </Modal>
 
@@ -1089,76 +1141,7 @@ function renderApprovalSection(ctx: RenderContext) {
 }
 
 function renderIMChannels(ctx: RenderContext) {
-  const { payload, loading, working } = ctx;
-  const canManage = ctx.role === 'system_admin';
-  const commandExamples = [
-    '查看异常',
-    '分析 inc_xxx',
-    '给出修改建议 inc_xxx',
-    '执行 nginx_config_test inc_xxx',
-    '批准 apr_xxx',
-    '拒绝 apr_xxx',
-  ];
-  return (
-    <>
-      <div className="page-actions">
-        <Space wrap>
-          <Alert
-            type="info"
-            showIcon
-            message="当前已支持飞书、钉钉和企业微信群机器人通知、测试消息与审批链接；群内双向对话将在平台事件回调接入后开放。"
-          />
-          {canManage ? <Button type="primary" icon={<Plus size={16} />} onClick={() => ctx.setModal('im')}>新增通知通道</Button> : null}
-        </Space>
-      </div>
-      <section className="im-guide-grid">
-        <Card title="接入能力" size="small" loading={loading}>
-          <Space direction="vertical" size={10} className="full-width">
-            <Typography.Text>本地中心{' -> '}飞书/钉钉/企业微信群机器人</Typography.Text>
-            <Typography.Text type="secondary">标准化指令接口 <Typography.Text code>/api/im/commands</Typography.Text> 仅供受控 Adapter 测试，暂不作为公网回调入口。</Typography.Text>
-            <Alert
-              type="warning"
-              showIcon
-              message="执行类指令先创建审批，不直接执行。批准后仍按 R1 Playbook、人工审批、验证和审计链路处理。"
-            />
-          </Space>
-        </Card>
-        <Card title="常用指令" size="small" loading={loading}>
-          <div className="command-list">
-            {commandExamples.map((item) => <Tag key={item}>{item}</Tag>)}
-          </div>
-        </Card>
-      </section>
-      <section className="single-panel">
-        <Card title="IM 交互通道" size="small" loading={loading}>
-          <Table
-            rowKey="channel_id"
-            size="small"
-            pagination={false}
-            dataSource={payload.imChannels}
-            columns={[
-              { title: '通道 ID', dataIndex: 'channel_id' },
-              { title: '接入方式', dataIndex: 'channel_type', render: (value: string) => channelTypeText[value] ?? value },
-              { title: '签名密钥', dataIndex: 'has_signing_secret', render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? '已配置' : '未配置'}</Tag> },
-              { title: '状态', dataIndex: 'enabled', render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? '已启用' : '已停用'}</Tag> },
-              {
-                title: '操作',
-                render: (_, row: IMChannelRow) => (
-                  canManage ? <Button
-                    size="small"
-                    loading={working}
-                    onClick={() => ctx.runAction('测试消息已发送', () => apiJson(`/api/im/channels/${row.channel_id}/test`, postBody({})))}
-                  >
-                    发送测试
-                  </Button> : '-'
-                ),
-              },
-            ]}
-          />
-        </Card>
-      </section>
-    </>
-  );
+  return <MessageIntegration connections={ctx.payload.directIMConnections} bindings={ctx.payload.directIMBindings} channels={ctx.payload.imChannels} loading={ctx.loading} working={ctx.working} canManage={ctx.role === 'system_admin'} request={apiJson} runAction={ctx.runAction} setModal={ctx.setModal} setDetail={ctx.setDetail} formatTime={formatTime} />;
 }
 
 function renderReports(ctx: RenderContext) {
