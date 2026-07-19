@@ -460,6 +460,7 @@ def ai_config_status(session: Session = Depends(get_session)) -> dict[str, Any]:
 
 @app.post("/api/ai/test")
 def test_ai_config(session: Session = Depends(get_session)) -> dict[str, Any]:
+    _restore_license_state_from_database(session)
     config = _ai_config_status(session)
     return {
         **config,

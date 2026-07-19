@@ -223,9 +223,12 @@ def test_center_restores_license_state_from_local_database_after_restart() -> No
 
     try:
         client = TestClient(app)
+        ai_test_response = client.post("/api/ai/test")
         status_response = client.get("/api/license/status")
         ai_response = client.get("/api/ai/config")
 
+        assert ai_test_response.status_code == 200
+        assert ai_test_response.json()["test_result"] == "ready"
         assert status_response.status_code == 200
         assert status_response.json()["status"] == "active"
         assert status_response.json()["max_assets"] == 500
