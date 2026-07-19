@@ -188,6 +188,15 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
     if (result) await load();
   }
 
+  async function retryDelivery(delivery: DeliveryRow) {
+    await runAction(
+      '邮件已重新进入发送队列',
+      () => request(`/api/notification-deliveries/${delivery.delivery_id}/retry`, jsonRequest('POST', {})),
+      false,
+    );
+    await load();
+  }
+
   return (
     <section className="notification-settings" aria-label="通知设置">
       {loadError ? <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void load()}>重新加载</Button>} /> : null}
@@ -287,6 +296,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
             { title: '状态', dataIndex: 'status', width: 100, render: (value: string) => <Tag color={statusColor(value)}>{deliveryStatusText[value] ?? value}</Tag> },
             { title: '尝试次数', dataIndex: 'attempts', width: 92 },
             { title: '失败类型', dataIndex: 'last_error_type', width: 140, render: (value?: string | null) => value ?? '-' },
+            { title: '操作', width: 88, render: (_, row: DeliveryRow) => row.status === 'failed' && !readonly ? <Button size="small" loading={working} onClick={() => void retryDelivery(row)}>重新发送</Button> : '-' },
           ]}
         />
       </div>

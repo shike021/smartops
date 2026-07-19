@@ -37,8 +37,13 @@ class SMTPNotificationRepository:
             config = SMTPConfiguration(config_id=1, **values)
             self.session.add(config)
         else:
+            username_changed = values.get("username") != config.username
+            if username_changed and values.get("username") and not password:
+                raise SMTPNotificationError("更换 SMTP 登录账号时必须重新填写密码")
             for key, value in values.items():
                 setattr(config, key, value)
+            if username_changed and not values.get("username"):
+                config.encrypted_password = None
         if password is not None:
             if not password:
                 raise SMTPNotificationError("SMTP 密码不能为空")
@@ -48,6 +53,33 @@ class SMTPNotificationRepository:
         self.session.commit()
         self.session.refresh(config)
         return config
+
+    def requeue_failed_delivery(self, delivery_id: str) -> EmailOutboxDelivery:
+        delivery = self.session.get(EmailOutboxDelivery, delivery_id)
+        if delivery is None:
+            raise SMTPNotificationError("邮件发送记录不存在", 404)
+        if delivery.status != "failed":
+            raise SMTPNotificationError("只有发送失败的邮件可以重新发送", 409)
+        current = datetime.now(timezone.utc)
+        delivery.status = "pending"
+        delivery.attempts = 0
+        delivery.last_error_type = None
+        delivery.next_attempt_at = current
+        delivery.updated_at = current
+        delivery.delivered_at = None
+        record_audit(
+            self.session,
+            "email_delivery_requeued",
+            {"delivery_id": delivery.delivery_id, "event_type": delivery.event_type},
+            action="email.retry",
+            object_type="email_delivery",
+            object_id=delivery.delivery_id,
+            result="success",
+            summary="邮件已重新进入发送队列",
+        )
+        self.session.commit()
+        self.session.refresh(delivery)
+        return delivery
 
     def enqueue(self, event_type: str, recipients: list[str], subject: str, body_text: str, *, body_html: str | None = None, idempotency_key: str) -> EmailOutboxDelivery:
         delivery = self.enqueue_in_transaction(
@@ -222,6 +254,18 @@ def process_due_email_deliveries(session_factory: sessionmaker[Session], *, adap
                 if delivery is not None:
                     delivery.status = "failed"
                     delivery.last_error_type = "SMTPNotConfigured"
+                    delivery.updated_at = current
+                    record_audit(
+                        session,
+                        "email_delivery_failed",
+                        {"delivery_id": delivery_id, "error_type": "SMTPNotConfigured", "attempt_count": delivery.attempts},
+                        source="worker",
+                        action="email.send",
+                        object_type="email_delivery",
+                        object_id=delivery_id,
+                        result="failed",
+                        summary="邮件发送失败：SMTP 未启用或未配置",
+                    )
                     session.commit()
                 continue
             try:

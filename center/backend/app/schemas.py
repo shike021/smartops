@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from email.utils import parseaddr
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -76,15 +77,72 @@ class SMTPConfigurationUpdate(BaseModel):
     reply_to: str | None = None
     enabled: bool = True
 
+    @field_validator("host")
+    @classmethod
+    def normalize_host(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized or any(character.isspace() for character in normalized):
+            raise PydanticCustomError("smtp_host", "SMTP 服务器地址无效")
+        return normalized
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str | None) -> str | None:
+        return value.strip() if value and value.strip() else None
+
+    @field_validator("sender", "reply_to")
+    @classmethod
+    def validate_email_address(cls, value: str | None) -> str | None:
+        return _validated_email(value, "邮件地址") if value else None
+
+    @model_validator(mode="after")
+    def validate_authentication(self) -> SMTPConfigurationUpdate:
+        if self.password and not self.username:
+            raise PydanticCustomError("smtp_auth", "填写 SMTP 密码时必须同时填写登录账号")
+        return self
+
 
 class SMTPTestRequest(BaseModel):
     recipient: str | None = None
+
+    @field_validator("recipient")
+    @classmethod
+    def validate_recipient(cls, value: str | None) -> str | None:
+        return _validated_email(value, "测试收件地址") if value else None
 
 
 class NotificationPoliciesUpdate(BaseModel):
     recipient_groups: dict[str, list[str]] = Field(default_factory=dict)
     event_groups: dict[str, list[str]] = Field(default_factory=dict)
     enabled_events: dict[str, bool] = Field(default_factory=dict)
+
+    @field_validator("recipient_groups")
+    @classmethod
+    def validate_recipient_groups(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        result: dict[str, list[str]] = {}
+        for name, recipients in value.items():
+            normalized_name = str(name).strip()
+            if not normalized_name:
+                raise PydanticCustomError("recipient_group", "收件组名称不能为空")
+            result[normalized_name] = [_validated_email(recipient, "收件地址") for recipient in recipients]
+        return result
+
+
+def _validated_email(value: str, label: str) -> str:
+    normalized = value.strip()
+    display_name, address = parseaddr(normalized)
+    if (
+        not normalized
+        or display_name
+        or address != normalized
+        or address.count("@") != 1
+        or any(character.isspace() for character in address)
+    ):
+        raise PydanticCustomError("email_address", f"{label}格式无效")
+    local_part, domain = address.rsplit("@", maxsplit=1)
+    if not local_part or not domain or domain.startswith(".") or domain.endswith("."):
+        raise PydanticCustomError("email_address", f"{label}格式无效")
+    return address
 
 
 AssetCategory = Literal["host", "network", "database", "middleware", "container", "cloud", "web"]

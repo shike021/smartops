@@ -78,6 +78,53 @@ def test_smtp_connection_test_uses_saved_configuration_without_echoing_secret(mo
         app.dependency_overrides.clear()
 
 
+def test_smtp_username_change_requires_a_new_password(monkeypatch) -> None:
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    client, session_factory = _client()
+    try:
+        first = client.put("/api/notification-channels/smtp", json={
+            "host": "smtp.example.test", "port": 587, "tls_mode": "starttls", "username": "old@example.test",
+            "password": "old-password", "sender": "old@example.test", "enabled": True,
+        })
+        assert first.status_code == 200
+
+        changed = client.put("/api/notification-channels/smtp", json={
+            "host": "smtp.example.test", "port": 587, "tls_mode": "starttls", "username": "new@example.test",
+            "sender": "new@example.test", "enabled": True,
+        })
+        assert changed.status_code == 422
+        assert "重新填写密码" in changed.json()["detail"]
+
+        with session_factory() as session:
+            config = session.get(SMTPConfiguration, 1)
+            assert config is not None
+            assert config.username == "old@example.test"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_smtp_api_rejects_invalid_addresses() -> None:
+    client, _ = _client()
+    try:
+        invalid_sender = client.put("/api/notification-channels/smtp", json={
+            "host": "smtp.example.test", "port": 587, "tls_mode": "starttls", "username": None,
+            "sender": "not-an-email", "enabled": True,
+        })
+        assert invalid_sender.status_code == 422
+
+        invalid_recipient = client.post("/api/notification-channels/smtp/test", json={"recipient": "not-an-email"})
+        assert invalid_recipient.status_code == 422
+
+        invalid_policy = client.put("/api/notification-policies", json={
+            "recipient_groups": {"运维组": ["not-an-email"]},
+            "event_groups": {"high_incident": ["运维组"]},
+            "enabled_events": {"high_incident": True},
+        })
+        assert invalid_policy.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_email_outbox_retries_four_times_then_fails_without_storing_smtp_secret(monkeypatch) -> None:
     monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
     engine, session_factory = create_sqlite_memory_session_factory()
@@ -104,6 +151,59 @@ def test_email_outbox_retries_four_times_then_fails_without_storing_smtp_secret(
         assert "smtp-password" not in str(delivery.__dict__)
         audit_text = str(list(session.scalars(select(SystemAuditLog.payload))))
         assert "smtp-password" not in audit_text
+
+
+def test_disabled_smtp_marks_queued_delivery_failed_and_writes_audit(monkeypatch) -> None:
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime.now(timezone.utc)
+    with session_factory() as session:
+        repository = SMTPNotificationRepository(session)
+        repository.save_configuration(
+            host="smtp.example.test", port=587, tls_mode="starttls", username="ops", password="smtp-password",
+            sender="ops@example.test", reply_to=None, enabled=True,
+        )
+        delivery_id = repository.enqueue("weekly_report", ["demo@example.test"], "SmartOps 周报", "正文", idempotency_key="disabled-1").delivery_id
+        repository.save_configuration(
+            host="smtp.example.test", port=587, tls_mode="starttls", username="ops", password=None,
+            sender="ops@example.test", reply_to=None, enabled=False,
+        )
+
+    process_due_email_deliveries(session_factory, now=now + timedelta(minutes=1))
+
+    with session_factory() as session:
+        delivery = session.get(EmailOutboxDelivery, delivery_id)
+        assert delivery is not None
+        assert delivery.status == "failed"
+        assert delivery.last_error_type == "SMTPNotConfigured"
+        assert session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "email_delivery_failed")) is not None
+
+
+def test_admin_can_requeue_a_failed_email_delivery(monkeypatch) -> None:
+    monkeypatch.setenv("SMARTOPS_CENTER_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
+    client, session_factory = _client()
+    try:
+        with session_factory() as session:
+            delivery = SMTPNotificationRepository(session).enqueue(
+                "weekly_report", ["demo@example.test"], "SmartOps 周报", "正文", idempotency_key="retry-1"
+            )
+            delivery.status = "failed"
+            delivery.attempts = 4
+            delivery.last_error_type = "TimeoutError"
+            session.commit()
+            delivery_id = delivery.delivery_id
+
+        response = client.post(f"/api/notification-deliveries/{delivery_id}/retry")
+        assert response.status_code == 200
+        assert response.json()["status"] == "pending"
+        assert response.json()["attempts"] == 0
+        assert response.json()["last_error_type"] is None
+
+        with session_factory() as session:
+            assert session.scalar(select(SystemAuditLog).where(SystemAuditLog.event_type == "email_delivery_requeued")) is not None
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_notification_policies_and_delivery_list_are_persistent_and_chinese_safe() -> None:

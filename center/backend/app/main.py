@@ -443,6 +443,15 @@ def list_notification_deliveries(session: Session = Depends(get_session)) -> dic
     return {"items": [delivery_to_dict(item) for item in items]}
 
 
+@app.post("/api/notification-deliveries/{delivery_id}/retry")
+def retry_notification_delivery(delivery_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    try:
+        delivery = SMTPNotificationRepository(session).requeue_failed_delivery(delivery_id)
+    except SMTPNotificationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return delivery_to_dict(delivery)
+
+
 @app.get("/api/ai/config")
 def ai_config_status(session: Session = Depends(get_session)) -> dict[str, Any]:
     _restore_license_state_from_database(session)
