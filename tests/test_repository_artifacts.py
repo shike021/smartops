@@ -1074,6 +1074,14 @@ def test_asset_management_uses_selected_platform_default_port() -> None:
     assert "platform.default_port" in source
 
 
+def test_asset_create_form_uses_bindings_instead_of_the_legacy_credential_field() -> None:
+    source = (ROOT / "center/frontend/src/assets/AssetManagement.tsx").read_text()
+
+    assert "兼容凭据（旧字段）" not in source
+    assert "credential_id: values.credential_id" not in source
+    assert "key: 'credential', label: '账号凭据'" in source
+
+
 def test_cloud_ui_visual_baseline_is_product_grade() -> None:
     source = (ROOT / "cloud/frontend/src/main.tsx").read_text()
     styles = (ROOT / "cloud/frontend/src/styles.css").read_text()

@@ -77,7 +77,7 @@ type AssetNode = {
   asset_count: number;
 };
 
-type AssetFormValues = Omit<AssetRow, 'asset_id' | 'asset_type' | 'created_at' | 'health_status' | 'platform_id' | 'tags'> & { platform_id: string; tags?: string };
+type AssetFormValues = Omit<AssetRow, 'asset_id' | 'asset_type' | 'created_at' | 'health_status' | 'platform_id' | 'credential_id' | 'tags'> & { platform_id: string; tags?: string };
 type PlatformFormValues = { platform_id: string; name: string; category: string; protocols: string[]; default_port?: number; field_schema?: string; enabled?: boolean };
 type NodeFormValues = { name: string; parent_id?: string };
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
@@ -377,7 +377,6 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
             node_id: values.node_id,
             asset_type: platformId,
             os_type: values.os_type,
-            credential_id: values.credential_id,
             tags: splitTags(values.tags),
           };
           const result = assetEditor === 'new'
@@ -391,7 +390,6 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
           <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} onChange={onPlatformChange} /></Form.Item>
           <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
           <Form.Item name="os_type" label="系统类型"><Input /></Form.Item>
-          <Form.Item name="credential_id" label="兼容凭据（旧字段）" help="新资产请在详情的“账号凭据”页签添加绑定；此字段仅为旧数据兼容保留。"><Select allowClear options={credentials.filter((credential) => credential.is_active).map((credential) => ({ value: credential.credential_id, label: `${credential.name}${credential.username ? ` (${credential.username})` : ''}` }))} /></Form.Item>
           <Form.Item name="tags" label="标签"><Input placeholder="生产，Web 服务" /></Form.Item>
         </Form>
       </Modal>
