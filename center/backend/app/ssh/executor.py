@@ -61,7 +61,20 @@ class AsyncSSHRemoteRunner:
         if config.auth_type == "password":
             connection_kwargs["password"] = config.secret
         elif config.auth_type == "private_key":
-            connection_kwargs["client_keys"] = [asyncssh.import_private_key(config.secret, passphrase=config.passphrase)]
+            secret = config.secret
+            if "-----BEGIN OPENSSH PRIVATE KEY-----" in secret and "\n" not in secret:
+                lines = []
+                parts = secret.split("-----")
+                for part in parts:
+                    if part.strip():
+                        if "BEGIN OPENSSH PRIVATE KEY" in part or "END OPENSSH PRIVATE KEY" in part:
+                            lines.append(f"-----{part.strip()}-----")
+                        else:
+                            content = part.strip()
+                            for i in range(0, len(content), 70):
+                                lines.append(content[i:i+70])
+                secret = "\n".join(lines) + "\n"
+            connection_kwargs["client_keys"] = [asyncssh.import_private_key(secret, passphrase=config.passphrase)]
         else:
             return CommandOutput(stdout="", stderr=f"unsupported SSH auth type: {config.auth_type}", exit_code=1)
 

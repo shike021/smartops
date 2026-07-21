@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, TextArea, Tooltip, Typography } from 'antd';
 import { ClipboardCopy, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { CredentialRow } from '../assets/AssetManagement';
 
@@ -69,7 +69,7 @@ function secretFor(values: CredentialFormValues, authType: CredentialType) {
 function SecretFields({ authType }: { authType: CredentialType }) {
   if (authType === 'private_key') {
     return <>
-      <Form.Item name="private_key" label="SSH 私钥" rules={[{ required: true, message: '请输入 SSH 私钥' }]}><Input.Password autoComplete="new-password" /></Form.Item>
+      <Form.Item name="private_key" label="SSH 私钥" rules={[{ required: true, message: '请输入 SSH 私钥' }]}><TextArea rows={6} placeholder="请粘贴 SSH 私钥，保持原格式" autoComplete="new-password" /></Form.Item>
       <Form.Item name="passphrase" label="私钥口令（可选）"><Input.Password autoComplete="new-password" /></Form.Item>
     </>;
   }
