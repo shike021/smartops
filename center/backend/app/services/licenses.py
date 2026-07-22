@@ -18,7 +18,9 @@ from center.backend.app.services.credentials import decrypt_secret_ref, encrypt_
 
 
 class CloudLicenseActivationError(Exception):
-    pass
+    def __init__(self, detail: str, status_code: int = 502) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
 
 
 class CloudLicenseActivator(Protocol):
@@ -39,7 +41,15 @@ class HTTPCloudLicenseActivator:
             with request.urlopen(http_request, timeout=self.timeout_seconds) as response:
                 response_payload = json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
-            raise CloudLicenseActivationError(f"cloud activation returned HTTP {exc.code}") from exc
+            detail = f"cloud activation returned HTTP {exc.code}"
+            try:
+                error_payload = json.loads(exc.read().decode("utf-8"))
+                upstream_detail = error_payload.get("detail")
+                if isinstance(upstream_detail, str) and upstream_detail:
+                    detail = upstream_detail
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+            raise CloudLicenseActivationError(detail, status_code=exc.code) from exc
         except URLError as exc:
             raise CloudLicenseActivationError(f"cloud activation failed: {exc.reason}") from exc
         except json.JSONDecodeError as exc:

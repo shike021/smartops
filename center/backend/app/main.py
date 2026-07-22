@@ -354,7 +354,8 @@ def activate_license_key(
     try:
         signed_license_token = cloud_activator.activate(payload)
     except CloudLicenseActivationError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        status_code = status.HTTP_400_BAD_REQUEST if exc.status_code in {status.HTTP_404_NOT_FOUND, status.HTTP_422_UNPROCESSABLE_ENTITY} else exc.status_code
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     _activate_signed_license_token(signed_license_token, session)
     state.record_audit("license_key_activated", {"asset_count": payload.asset_count, "center_version": payload.center_version})

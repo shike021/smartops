@@ -35,6 +35,7 @@ from center.backend.app.models import (
     WeeklyReport,
 )
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
+from center.backend.app.services.licenses import CloudLicenseActivationError
 from center.backend.app.state import state
 
 
@@ -197,6 +198,36 @@ def test_license_key_activation_calls_cloud_and_persists_signed_token() -> None:
             assert record is not None
             assert record.status == "active"
             assert record.token_payload["license_id"] == "lic_test"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_license_key_activation_preserves_cloud_validation_error() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[center_main.get_cloud_license_activator] = lambda: _FailingCloudLicenseActivator(
+        CloudLicenseActivationError("license key not found", status_code=404)
+    )
+
+    try:
+        response = TestClient(app).post(
+            "/api/license/activate-key",
+            json={
+                "license_key": "sk_missing",
+                "machine_fingerprint_hash": "machine_hash",
+                "center_version": "0.1.0",
+                "asset_count": 0,
+            },
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "license key not found"
     finally:
         app.dependency_overrides.clear()
 
@@ -2503,6 +2534,14 @@ class _RecordingCloudLicenseActivator:
             }
         )
         return self.signed_license_token
+
+
+class _FailingCloudLicenseActivator:
+    def __init__(self, error: CloudLicenseActivationError) -> None:
+        self.error = error
+
+    def activate(self, payload: Any) -> str:
+        raise self.error
 
 
 class _RecordingCloudHeartbeatClient:

@@ -721,14 +721,14 @@ function App() {
       </Modal>
 
       <Modal title="激活许可证" open={modal === 'license'} confirmLoading={working} onCancel={() => setModal(null)} onOk={() => licenseForm.submit()} okText="激活" cancelText="取消">
-        <Form form={licenseForm} layout="vertical" initialValues={{ machine_fingerprint_hash: 'landui-smartops', center_version: '0.1.0', asset_count: payload.assets.length }} onFinish={async (values) => {
+        <Form form={licenseForm} layout="vertical" initialValues={{ center_version: '0.1.0', asset_count: payload.assets.length }} onFinish={async (values) => {
           const result = await runAction('许可证已激活', () => apiJson('/api/license/activate-key', postBody(values)));
           if (!result) return;
           licenseForm.resetFields();
           setModal(null);
         }}>
           <Form.Item name="license_key" label="许可证 Key" rules={[{ required: true, message: '请输入许可证 Key' }]}><Input.Password /></Form.Item>
-          <Form.Item name="machine_fingerprint_hash" label="机器指纹" rules={[{ required: true }]}><Input /></Form.Item>
+          <Form.Item name="machine_fingerprint_hash" label="部署机器标识" rules={[{ required: true, message: '请输入本机稳定标识，例如主机名或部署时配置的机器指纹' }]}><Input placeholder="例如：smartops-center-01" /></Form.Item>
           <Form.Item name="center_version" label="中心版本" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="asset_count" label="资产数"><Input type="number" /></Form.Item>
         </Form>
@@ -1466,6 +1466,10 @@ function toCustomerError(detail: string) {
   if (detail.includes('license does not allow')) return '当前许可证不允许执行该操作：请检查授权状态、功能开关和资产额度。';
   if (detail.includes('asset limit exceeded')) return '资产数量已达到许可证额度：请清理无效资产或联系服务商扩容。';
   if (detail.includes('license missing')) return '许可证未激活：请先完成授权激活。';
+  if (detail.includes('license key not found')) return '许可证 Key 无效：请从 SmartOps 云授权后台复制该客户对应的有效 Key。';
+  if (detail.includes('license is not active')) return '许可证当前未启用：请在 SmartOps 云授权后台启用后重试。';
+  if (detail.includes('asset count exceeds license limit')) return '资产数量超过许可证额度：请减少资产数或联系服务商扩容。';
+  if (detail.includes('cloud activation failed')) return '无法连接 SmartOps 云授权后台：请检查本地中心到云端的内网地址和网络。';
   if (detail.includes('approval request not found')) return '审批单不存在或已被处理，请刷新页面后重试。';
   return detail;
 }

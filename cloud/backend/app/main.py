@@ -272,7 +272,7 @@ def list_ai_usage(
 def activate_installation(payload: InstallationActivate, session: Session = Depends(get_session)) -> dict[str, object]:
     import logging
     logger = logging.getLogger(__name__)
-    logger.info(f"Activation request received: license_key={payload.license_key[:10]}..., machine_fingerprint_hash={payload.machine_fingerprint_hash}")
+    logger.info("Activation request received: machine_fingerprint_hash=%s", payload.machine_fingerprint_hash)
     license_record = LicenseRepository(session).get_by_key(payload.license_key)
     if license_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="license key not found")
