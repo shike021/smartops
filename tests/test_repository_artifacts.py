@@ -1043,6 +1043,20 @@ def test_center_actions_complete_before_background_data_refresh() -> None:
     assert "await refreshData();" not in run_action
 
 
+def test_center_local_views_refresh_in_background_after_successful_writes() -> None:
+    user_management = (ROOT / "center/frontend/src/users/UserManagement.tsx").read_text()
+    asset_management = (ROOT / "center/frontend/src/assets/AssetManagement.tsx").read_text()
+    batch_entry = (ROOT / "center/frontend/src/assets/AssetBatchEntry.tsx").read_text()
+    credential_bindings = (ROOT / "center/frontend/src/assets/AssetCredentialBindings.tsx").read_text()
+    notification_settings = (ROOT / "center/frontend/src/notifications/NotificationSettings.tsx").read_text()
+
+    assert "setDialog(null);\n    createForm.resetFields();\n    void load();" in user_management
+    assert "if (result !== null && reloadStructure) void loadStructure();" in asset_management
+    assert "onClose();\n        void onCreated();" in batch_entry
+    assert "setAdding(false);\n      void loadBindings();" in credential_bindings
+    assert "if (result) void load();" in notification_settings
+
+
 def test_customer_visible_timestamps_are_explicitly_rendered_in_china_standard_time() -> None:
     center_time = (ROOT / "center/frontend/src/time.ts").read_text()
     cloud_time = (ROOT / "cloud/frontend/src/time.ts").read_text()

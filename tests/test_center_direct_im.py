@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from aiops_common.auth import hash_password
 from aiops_common.secret_envelope import generate_secret_key
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
-from center.backend.app.main import app
+from center.backend.app.main import app, get_ai_provider
 from center.backend.app.models import User
 
 
@@ -26,6 +26,29 @@ def test_direct_im_binds_users_and_enforces_approval_roles(monkeypatch) -> None:
     monkeypatch.setenv("SMARTOPS_CENTER_ADMIN_USERNAME", "admin")
     monkeypatch.setenv("SMARTOPS_CENTER_ADMIN_PASSWORD", "Center-Admin-2026!")
     app.dependency_overrides[get_session] = override_session
+
+    class ChatProvider:
+        def __init__(self) -> None:
+            self.contexts: list[dict[str, object]] = []
+
+        def analyze(self, context: dict[str, object]) -> dict[str, object]:
+            self.contexts.append(context)
+            return {
+                "summary": "SmartOps 是面向中小企业的本地智能运维中心，可巡检资产、分析异常，并通过审批执行受控操作。",
+                "severity": "low",
+                "confidence": 1,
+                "possible_causes": [],
+                "evidence": [],
+                "suggested_actions": [],
+                "recommended_playbooks": [],
+                "need_human_approval": False,
+            }
+
+        def audit_metadata(self) -> dict[str, object]:
+            return {"provider": "test"}
+
+    chat_provider = ChatProvider()
+    app.dependency_overrides[get_ai_provider] = lambda: chat_provider
 
     with session_factory() as session:
         session.add_all(
@@ -91,6 +114,22 @@ def test_direct_im_binds_users_and_enforces_approval_roles(monkeypatch) -> None:
         )
         assert bound.status_code == 200
         assert "已绑定" in bound.json()["reply_text"]
+
+        chat = admin.post(
+            "/api/internal/im/direct-messages",
+            headers=headers,
+            json={
+                "connection_id": connection_body["connection_id"],
+                "event_id": "qq-event-chat",
+                "sender_id": "qq-user-operator",
+                "conversation_id": "qq-user-operator",
+                "text": "介绍 SmartOps 平台",
+            },
+        )
+        assert chat.status_code == 200
+        assert chat.json()["intent"] == "operator_chat"
+        assert "本地智能运维中心" in chat.json()["reply_text"]
+        assert chat_provider.contexts == [{"task": "operator_chat", "user_message": "介绍 SmartOps 平台"}]
 
         denied = admin.post(
             "/api/internal/im/direct-messages",

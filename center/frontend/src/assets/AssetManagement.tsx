@@ -240,7 +240,7 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
 
   async function mutate(message: string, action: () => Promise<unknown>, reloadStructure = true) {
     const result = await runAction(message, action);
-    if (result !== null && reloadStructure) await loadStructure();
+    if (result !== null && reloadStructure) void loadStructure();
     return result;
   }
 

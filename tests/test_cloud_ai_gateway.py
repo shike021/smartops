@@ -37,7 +37,7 @@ def test_normalize_cloud_ai_analysis_accepts_provider_confidence_variants(
     assert normalized["confidence"] == expected
 
 
-def test_cloud_ai_prompt_requires_simplified_chinese_customer_text() -> None:
+def test_cloud_ai_prompt_keeps_operator_chat_read_only_and_chinese() -> None:
     captured: dict[str, object] = {}
 
     def transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
@@ -48,10 +48,13 @@ def test_cloud_ai_prompt_requires_simplified_chinese_customer_text() -> None:
         OpenAICompatibleCloudAIConfig(endpoint="https://provider.example/v1", api_key="secret", model="ops-model"),
         transport=transport,
     )
-    provider.analyze({"incident_id": "inc_chinese"})
+    provider.analyze({"task": "operator_chat", "user_message": "介绍 SmartOps"})
 
     payload = captured["payload"]
     assert isinstance(payload, dict)
     messages = payload["messages"]
     assert isinstance(messages, list)
+    assert "task=operator_chat" in messages[0]["content"]
+    assert "read-only" in messages[0]["content"]
+    assert "Never claim an action was performed" in messages[0]["content"]
     assert "Simplified Chinese" in messages[0]["content"]

@@ -113,7 +113,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
     if (!result) return;
     setDialog(null);
     createForm.resetFields();
-    await load();
+    void load();
   }
 
   async function updateUser(values: EditValues) {
@@ -125,7 +125,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
     );
     if (!result) return;
     setDialog(null);
-    await load();
+    void load();
   }
 
   async function resetPassword(values: ResetValues) {
@@ -138,7 +138,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
     if (!result) return;
     setDialog(null);
     resetForm.resetFields();
-    await load();
+    void load();
   }
 
   async function deleteUser(user: UserRow) {
@@ -147,7 +147,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
       () => request(`/api/users/${user.id}`, { method: 'DELETE' }),
       false,
     );
-    if (result !== null) await load();
+    if (result !== null) void load();
   }
 
   return (

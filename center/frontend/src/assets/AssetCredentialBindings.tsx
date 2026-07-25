@@ -87,7 +87,7 @@ export function AssetCredentialBindings({ asset, credentials, role, working, req
     })));
     if (result !== null) {
       setAdding(false);
-      await loadBindings();
+      void loadBindings();
     }
   }
 
@@ -106,7 +106,7 @@ export function AssetCredentialBindings({ asset, credentials, role, working, req
       `/api/assets/${asset.asset_id}/credential-bindings/${binding.binding_id}`,
       jsonRequest('PATCH', { is_default: true }),
     ));
-    if (result !== null) await loadBindings();
+    if (result !== null) void loadBindings();
   }
 
   const legacyCredential = asset.credential_id ? credentials.find((item) => item.credential_id === asset.credential_id) : null;
@@ -139,7 +139,7 @@ export function AssetCredentialBindings({ asset, credentials, role, working, req
         { title: '操作', fixed: 'right', width: readonly ? 56 : 164, render: (_, row: BindingRow) => <Space size={2}>
           {!readonly ? <TooltipButton title="测试连接" icon={<Play size={15} />} onClick={() => void testConnection(row)} loading={working} /> : null}
           {!readonly && !row.is_default ? <TooltipButton title="设为默认" icon={<Star size={15} />} onClick={() => void makeDefault(row)} loading={working} /> : null}
-          {!readonly ? <Popconfirm title="解除此凭据绑定？" description="解除默认 SSH 凭据时，服务端会选择可用替代项或清空旧兼容字段。" okText="解除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void (async () => { const result = await runAction('凭据绑定已解除', () => request(`/api/assets/${asset.asset_id}/credential-bindings/${row.binding_id}`, jsonRequest('DELETE'))); if (result !== null) await loadBindings(); })()}><TooltipButton title="解除绑定" icon={<Trash2 size={15} />} danger /></Popconfirm> : null}
+          {!readonly ? <Popconfirm title="解除此凭据绑定？" description="解除默认 SSH 凭据时，服务端会选择可用替代项或清空旧兼容字段。" okText="解除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void (async () => { const result = await runAction('凭据绑定已解除', () => request(`/api/assets/${asset.asset_id}/credential-bindings/${row.binding_id}`, jsonRequest('DELETE'))); if (result !== null) void loadBindings(); })()}><TooltipButton title="解除绑定" icon={<Trash2 size={15} />} danger /></Popconfirm> : null}
         </Space> },
       ]}
     />

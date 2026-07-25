@@ -43,8 +43,8 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
         );
         if (result === null) return;
         form.resetFields();
-        await onCreated();
         onClose();
+        void onCreated();
       }}
     >
       <div className="asset-batch-heading" aria-hidden="true">

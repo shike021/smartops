@@ -167,7 +167,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
       () => request<SMTPConfiguration>('/api/notification-channels/smtp', jsonRequest('PUT', payload)),
       false,
     );
-    if (result) await load();
+    if (result) void load();
   }
 
   async function testSMTP() {
@@ -177,7 +177,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
       () => request('/api/notification-channels/smtp/test', jsonRequest('POST', { recipient: recipient || null })),
       false,
     );
-    await load();
+    void load();
   }
 
   async function savePolicies(values: PolicyFormValues) {
@@ -186,7 +186,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
       () => request('/api/notification-policies', jsonRequest('PUT', policyPayload(values))),
       false,
     );
-    if (result) await load();
+    if (result) void load();
   }
 
   async function retryDelivery(delivery: DeliveryRow) {
@@ -195,7 +195,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
       () => request(`/api/notification-deliveries/${delivery.delivery_id}/retry`, jsonRequest('POST', {})),
       false,
     );
-    await load();
+    void load();
   }
 
   return (

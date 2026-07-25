@@ -6,7 +6,7 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from center.backend.app.action.playbook_executor import PlaybookCommandExecutor, execute_playbook, unavailable_playbook_executor
-from center.backend.app.analyzer.provider import AIAnalysisProvider
+from center.backend.app.analyzer.provider import AIAnalysisProvider, AIProviderError
 from center.backend.app.auth.service import AuthenticatedCenterUser
 from center.backend.app.schemas import ApprovalRequestCreate, IMCommandRequest
 from center.backend.app.services.incidents import ApprovalEligibilityError, ApprovalRepository, IncidentRepository, action_run_to_dict, approval_to_dict, incident_to_dict, record_audit
@@ -48,11 +48,7 @@ def handle_im_command(
     elif intent == "reject_request":
         result = _reply_decide_approval(session, text, "rejected", playbook_executor_factory, actor)
     else:
-        result = {
-            "intent": "help",
-            "reply_text": "可以发送：查看异常、分析 inc_xxx、给出修改建议 inc_xxx、执行 nginx_config_test inc_xxx、批准 apr_xxx、拒绝 apr_xxx。",
-            "data": {},
-        }
+        result = _reply_operator_chat(text, ai_provider)
 
     record_audit(
         session,
@@ -108,6 +104,31 @@ def _reply_analyze_incident(session: Session, text: str, ai_provider: AIAnalysis
         ]
     )
     return {"intent": "analyze_incident", "reply_text": reply, "data": analysis}
+
+
+def _reply_operator_chat(text: str, ai_provider: AIAnalysisProvider | None) -> dict[str, Any]:
+    if ai_provider is None:
+        return {
+            "intent": "operator_chat_unavailable",
+            "reply_text": "智能问答暂未就绪。可发送“查看异常”、“分析 inc_xxx”或“执行 nginx_config_test inc_xxx”。",
+            "data": {},
+        }
+    try:
+        response = ai_provider.analyze({"task": "operator_chat", "user_message": text[:1000]})
+    except AIProviderError:
+        return {
+            "intent": "operator_chat_unavailable",
+            "reply_text": "智能问答暂时不可用。可发送“查看异常”、“分析 inc_xxx”或“执行 nginx_config_test inc_xxx”。",
+            "data": {},
+        }
+    reply = str(response.get("summary") or "").strip()
+    if not reply:
+        return {
+            "intent": "operator_chat_unavailable",
+            "reply_text": "智能问答未返回有效内容。可发送“查看异常”、“分析 inc_xxx”或“执行 nginx_config_test inc_xxx”。",
+            "data": {},
+        }
+    return {"intent": "operator_chat", "reply_text": reply[:1200], "data": {}}
 
 
 def _reply_request_playbook_approval(
