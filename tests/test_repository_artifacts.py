@@ -561,8 +561,10 @@ def test_frontend_images_proxy_api_requests_to_backend_services() -> None:
         expected_copy = f"COPY {frontend}/nginx.conf /etc/nginx/conf.d/default.conf"
 
         assert expected_copy in dockerfile
+        assert "resolver 127.0.0.11 valid=10s ipv6=off;" in nginx_conf
         assert "location /api/" in nginx_conf
-        assert f"proxy_pass {backend_url}" in nginx_conf
+        assert f"set $api_backend {backend_url};" in nginx_conf
+        assert "proxy_pass $api_backend;" in nginx_conf
         assert "try_files $uri $uri/ /index.html" in nginx_conf
 
 
