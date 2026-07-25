@@ -977,6 +977,16 @@ def test_center_ai_config_page_exposes_status_and_test_action() -> None:
         assert forbidden not in compose
 
 
+def test_center_initial_load_failures_identify_the_affected_module_and_endpoint() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    assert "loadInitialData" in source
+    assert "${label}（${endpoint}）" in source
+    assert "以下模块暂未加载" in source
+    assert "'AI 服务状态'" in source
+    assert "'/api/ai/config'" in source
+
+
 def test_ai_credential_security_design_is_documented() -> None:
     doc = (ROOT / "docs/ai_credential_security.md").read_text()
 

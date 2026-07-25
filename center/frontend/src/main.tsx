@@ -328,49 +328,51 @@ function App() {
 
   async function refreshData() {
     setLoading(true);
-    try {
-      const [
-        overview,
-        assets,
-        credentials,
-        collectionJobs,
-        collectionRuns,
-        collectionTemplates,
-        playbooks,
-        incidents,
-        approvals,
-        actionRuns,
-        weeklyReports,
-        imChannels,
-        directIMConnections,
-        directIMBindings,
-        users,
-        aiConfig,
-      ] = await Promise.all([
-        apiJson<OverviewData>('/api/dashboard'),
-        fetchItems<AssetRow>('/api/assets'),
-        fetchItems<CredentialRow>('/api/credentials'),
-        fetchItems<CollectionJobRow>('/api/collection/jobs'),
-        fetchItems<CollectionRunRow>('/api/collection/runs'),
-        fetchItems<CollectionTemplate>('/api/collection/templates'),
-        fetchItems<PlaybookOptionRow>('/api/playbooks'),
-        fetchItems<IncidentRow>('/api/incidents'),
-        fetchItems<ApprovalRow>('/api/approvals'),
-        fetchItems<ActionRunRow>('/api/action-runs'),
-        fetchItems<WeeklyReportRow>('/api/reports/weekly'),
-        fetchItems<IMChannelRow>('/api/im/channels'),
-        currentUser?.role === 'system_admin' ? fetchItems<DirectIMConnectionRow>('/api/im/direct-connections') : Promise.resolve([]),
-        currentUser?.role === 'system_admin' ? fetchItems<DirectIMBindingRow>('/api/im/direct-bindings') : Promise.resolve([]),
-        currentUser?.role === 'system_admin' ? fetchItems<UserRow>('/api/users') : Promise.resolve([]),
-        apiJson<AIConfigStatus>('/api/ai/config'),
-      ]);
-      setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, directIMConnections, directIMBindings, users, aiConfig });
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
+    const failures: string[] = [];
+    const [
+      overview,
+      assets,
+      credentials,
+      collectionJobs,
+      collectionRuns,
+      collectionTemplates,
+      playbooks,
+      incidents,
+      approvals,
+      actionRuns,
+      weeklyReports,
+      imChannels,
+      directIMConnections,
+      directIMBindings,
+      users,
+      aiConfig,
+    ] = await Promise.all([
+      loadInitialData<OverviewData | null>('总览数据', '/api/dashboard', () => apiJson<OverviewData>('/api/dashboard'), null, failures),
+      loadInitialData('资产列表', '/api/assets', () => fetchItems<AssetRow>('/api/assets'), [], failures),
+      loadInitialData('账号凭据', '/api/credentials', () => fetchItems<CredentialRow>('/api/credentials'), [], failures),
+      loadInitialData('巡检任务', '/api/collection/jobs', () => fetchItems<CollectionJobRow>('/api/collection/jobs'), [], failures),
+      loadInitialData('巡检记录', '/api/collection/runs', () => fetchItems<CollectionRunRow>('/api/collection/runs'), [], failures),
+      loadInitialData('巡检模板', '/api/collection/templates', () => fetchItems<CollectionTemplate>('/api/collection/templates'), [], failures),
+      loadInitialData('执行剧本', '/api/playbooks', () => fetchItems<PlaybookOptionRow>('/api/playbooks'), [], failures),
+      loadInitialData('事件中心', '/api/incidents', () => fetchItems<IncidentRow>('/api/incidents'), [], failures),
+      loadInitialData('工单审批', '/api/approvals', () => fetchItems<ApprovalRow>('/api/approvals'), [], failures),
+      loadInitialData('执行记录', '/api/action-runs', () => fetchItems<ActionRunRow>('/api/action-runs'), [], failures),
+      loadInitialData('周报', '/api/reports/weekly', () => fetchItems<WeeklyReportRow>('/api/reports/weekly'), [], failures),
+      loadInitialData('消息接入', '/api/im/channels', () => fetchItems<IMChannelRow>('/api/im/channels'), [], failures),
+      currentUser?.role === 'system_admin'
+        ? loadInitialData('单聊连接', '/api/im/direct-connections', () => fetchItems<DirectIMConnectionRow>('/api/im/direct-connections'), [], failures)
+        : Promise.resolve([] as DirectIMConnectionRow[]),
+      currentUser?.role === 'system_admin'
+        ? loadInitialData('单聊绑定', '/api/im/direct-bindings', () => fetchItems<DirectIMBindingRow>('/api/im/direct-bindings'), [], failures)
+        : Promise.resolve([] as DirectIMBindingRow[]),
+      currentUser?.role === 'system_admin'
+        ? loadInitialData('用户管理', '/api/users', () => fetchItems<UserRow>('/api/users'), [], failures)
+        : Promise.resolve([] as UserRow[]),
+      loadInitialData<AIConfigStatus | null>('AI 服务状态', '/api/ai/config', () => apiJson<AIConfigStatus>('/api/ai/config'), null, failures),
+    ]);
+    setPayload({ overview, assets, credentials, collectionJobs, collectionRuns, collectionTemplates, playbooks, incidents, approvals, actionRuns, weeklyReports, imChannels, directIMConnections, directIMBindings, users, aiConfig });
+    setError(failures.length ? `以下模块暂未加载：${failures.join('；')}` : null);
+    setLoading(false);
   }
 
   useEffect(() => {
@@ -1283,6 +1285,15 @@ function JsonView({ data }: { data: unknown }) {
 async function fetchItems<T>(url: string): Promise<T[]> {
   const payload = await apiJson<{ items: T[] }>(url);
   return payload.items;
+}
+
+async function loadInitialData<T>(label: string, endpoint: string, request: () => Promise<T>, fallback: T, failures: string[]): Promise<T> {
+  try {
+    return await request();
+  } catch (err) {
+    failures.push(`${label}（${endpoint}）：${errorMessage(err)}`);
+    return fallback;
+  }
 }
 
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
