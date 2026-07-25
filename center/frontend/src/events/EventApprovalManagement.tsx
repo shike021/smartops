@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Alert, Button, Card, Descriptions, Drawer, Space, Statistic, Table, Tag } from 'antd';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -135,7 +136,7 @@ function EventDetail({ incident }: { incident: IncidentRow }) {
         description={analysis.summary}
       />
       <Descriptions bordered size="small" column={1} title="AI 分析结果">
-        <Descriptions.Item label="分析时间">{new Date(analysis.created_at).toLocaleString('zh-CN', { hour12: false })}</Descriptions.Item>
+        <Descriptions.Item label="分析时间">{formatChinaTime(analysis.created_at)}</Descriptions.Item>
         <Descriptions.Item label="AI 风险判断"><Tag color={severityColor(analysis.severity)}>{severityText[analysis.severity] ?? analysis.severity}</Tag></Descriptions.Item>
         <Descriptions.Item label="置信度">{analysis.confidence === null || analysis.confidence === undefined ? '无' : `${Math.round(analysis.confidence * 100)}%`}</Descriptions.Item>
         <Descriptions.Item label="可能原因">{listText(analysis.possible_causes)}</Descriptions.Item>

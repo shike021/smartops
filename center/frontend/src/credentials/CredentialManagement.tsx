@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { ClipboardCopy, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { CredentialRow } from '../assets/AssetManagement';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 type CredentialType = 'password' | 'private_key' | 'token' | 'api_key' | 'database' | 'cloud_access_key';
@@ -48,9 +49,7 @@ function jsonRequest(method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): Reque
 }
 
 function formatTime(value?: string | null) {
-  if (!value) return '-';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+  return formatChinaTime(value);
 }
 
 function secretFor(values: CredentialFormValues, authType: CredentialType) {

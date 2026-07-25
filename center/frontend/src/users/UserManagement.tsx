@@ -15,6 +15,7 @@ import {
   Typography,
 } from 'antd';
 import { KeyRound, Pencil, Plus, RefreshCcw, Trash2 } from 'lucide-react';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 type UserRole = 'system_admin' | 'operations_user';
@@ -185,7 +186,7 @@ export function UserManagement({ role, working, request, runAction }: Props) {
           },
           { title: '身份', dataIndex: 'role_label', render: (value: string, user) => <Tag color={user.role === 'system_admin' ? 'green' : 'gold'}>{value}</Tag> },
           { title: '状态', dataIndex: 'is_active', render: (active: boolean) => <Tag color={active ? 'green' : 'default'}>{active ? '已启用' : '已停用'}</Tag> },
-          { title: '创建时间', dataIndex: 'created_at', render: (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false }) },
+          { title: '创建时间', dataIndex: 'created_at', render: formatChinaTime },
           {
             title: '操作',
             key: 'actions',

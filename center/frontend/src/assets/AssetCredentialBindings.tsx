@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Descriptions, Empty, Form, Input, Modal, Popco
 import { Play, Plus, Star, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AssetRow, CredentialRow } from './AssetManagement';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 type BindingRow = {
@@ -40,9 +41,7 @@ function jsonRequest(method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): Reque
 }
 
 function formatTime(value?: string | null) {
-  if (!value) return '-';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+  return formatChinaTime(value);
 }
 
 export function AssetCredentialBindings({ asset, credentials, role, working, request, runAction }: Props) {

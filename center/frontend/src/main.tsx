@@ -58,6 +58,7 @@ import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import { UserManagement } from './users/UserManagement';
 import { MessageIntegration } from './im/MessageIntegration';
+import { formatChinaTime } from './time';
 import './styles.css';
 
 type CountMap = Record<string, number>;
@@ -1436,8 +1437,7 @@ function label(map: Record<string, string>, value?: string | null) {
 }
 
 function formatTime(value?: string | null) {
-  if (!value) return '-';
-  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+  return formatChinaTime(value);
 }
 
 function tagList(values: string[], map: Record<string, string>) {

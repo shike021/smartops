@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, DatePicker, Descriptions, Drawer, Empty, Form, Input, Select, Space, Table, Tag, Tooltip } from 'antd';
 import { Download, Filter, RotateCcw } from 'lucide-react';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -173,7 +174,7 @@ export function OperationHistory({ request }: { request: ApiRequest }) {
           onChange: (nextPage, nextPageSize) => void load(filters, nextPage, nextPageSize),
         }}
         columns={[
-          { title: '时间', dataIndex: 'created_at', width: 168, render: (value: string) => new Date(value).toLocaleString('zh-CN') },
+          { title: '时间', dataIndex: 'created_at', width: 168, render: formatChinaTime },
           { title: '操作者', dataIndex: 'actor_name', width: 110 },
           { title: '来源', dataIndex: 'source', width: 96, render: (value: string) => sourceText[value] ?? value },
           { title: '操作', dataIndex: 'summary', width: 240, ellipsis: { showTitle: false }, render: (value: string) => <Tooltip title={value}>{value}</Tooltip> },
@@ -187,7 +188,7 @@ export function OperationHistory({ request }: { request: ApiRequest }) {
       <Drawer title="操作详情" width="min(640px, 100vw)" open={Boolean(detail)} loading={detailLoading} onClose={() => setDetail(null)}>
         {detail ? <Space direction="vertical" size={16} className="full-width">
           <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label="时间">{new Date(detail.created_at).toLocaleString('zh-CN')}</Descriptions.Item>
+            <Descriptions.Item label="时间">{formatChinaTime(detail.created_at)}</Descriptions.Item>
             <Descriptions.Item label="操作者">{detail.actor_name}</Descriptions.Item>
             <Descriptions.Item label="来源">{sourceText[detail.source] ?? detail.source}</Descriptions.Item>
             <Descriptions.Item label="动作">{detail.action}</Descriptions.Item>

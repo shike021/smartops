@@ -29,6 +29,7 @@ import type { FormInstance } from 'antd';
 import { BarChart3, Bot, Boxes, Building2, ClipboardCopy, FileKey2, LogOut, PackageCheck, Plus, RadioTower, RefreshCcw, ScrollText, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { LicenseModelAccess, ModelManagement } from './ModelManagement';
 import { ModelGateway } from './ModelGateway';
+import { formatChinaTime } from './time';
 import './styles.css';
 
 type CountMap = Record<string, number>;
@@ -854,8 +855,7 @@ function statusColor(value?: string) {
 }
 
 function formatTime(value?: string | null) {
-  if (!value) return '-';
-  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+  return formatChinaTime(value);
 }
 
 function formatPayload(value: Record<string, unknown>) {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Empty, Table, Tag, Typography } from 'antd';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -81,7 +82,7 @@ function severityColor(value: string) {
 }
 
 function formatTime(value?: string | null) {
-  return value ? new Date(value).toLocaleString('zh-CN') : '-';
+  return formatChinaTime(value);
 }
 
 const empty = (label: string) => <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`暂无${label}`} />;

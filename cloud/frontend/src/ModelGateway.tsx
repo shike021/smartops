@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Drawer, Empty, Form, Input, InputNumber, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { ListOrdered, Pencil, Plus, RefreshCcw, Trash2 } from 'lucide-react';
+import { formatChinaTime } from './time';
 
 type Model = { model_id: string; display_name: string; enabled: boolean; last_test_status: string | null };
 type RouteTarget = { model_id: string; model_name: string; provider_name: string; priority: number; available: boolean };
@@ -155,7 +156,7 @@ export function ModelGateway() {
           scroll={{ x: 980 }}
           dataSource={usage}
           columns={[
-            { title: '时间', dataIndex: 'created_at', width: 178, render: (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false }) },
+            { title: '时间', dataIndex: 'created_at', width: 178, render: formatChinaTime },
             { title: '许可证', dataIndex: 'license_id', width: 130, ellipsis: true },
             { title: '安装实例', dataIndex: 'installation_id', width: 138, ellipsis: true },
             { title: '结果', dataIndex: 'result', width: 92, render: (value: string) => <Tag color={value === 'success' ? 'green' : 'red'}>{value === 'success' ? '成功' : '失败'}</Tag> },

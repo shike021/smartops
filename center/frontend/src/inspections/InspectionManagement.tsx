@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Button, Card, Descriptions, Drawer, Space, Statistic, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { Play, Plus } from 'lucide-react';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -71,7 +72,7 @@ function statusColor(value: string) {
 }
 
 function formatTime(value?: string | null) {
-  return value ? new Date(value).toLocaleString('zh-CN') : '-';
+  return formatChinaTime(value);
 }
 
 function scheduleLabel(value: string) {

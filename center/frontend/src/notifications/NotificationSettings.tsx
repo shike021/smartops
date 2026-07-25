@@ -14,6 +14,7 @@ import {
   Typography,
 } from 'antd';
 import { Plus, RefreshCcw, Send, Settings2, Trash2 } from 'lucide-react';
+import { formatChinaTime } from '../time';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -289,7 +290,7 @@ export function NotificationSettings({ role, working, request, runAction }: Prop
           scroll={{ x: 860 }}
           pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (total) => `共 ${total} 条` }}
           columns={[
-            { title: '创建时间', dataIndex: 'created_at', width: 168, render: (value: string) => new Date(value).toLocaleString('zh-CN') },
+            { title: '创建时间', dataIndex: 'created_at', width: 168, render: formatChinaTime },
             { title: '类型', dataIndex: 'event_type', width: 100, render: (value: string) => eventText[value] ?? value },
             { title: '主题', dataIndex: 'subject', ellipsis: true },
             { title: '收件数', dataIndex: 'recipient_count', width: 82 },

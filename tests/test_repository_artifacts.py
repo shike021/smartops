@@ -1029,6 +1029,31 @@ def test_center_initial_get_requests_retry_transient_gateway_failures() -> None:
         assert required in source
 
 
+def test_customer_visible_timestamps_are_explicitly_rendered_in_china_standard_time() -> None:
+    center_time = (ROOT / "center/frontend/src/time.ts").read_text()
+    cloud_time = (ROOT / "cloud/frontend/src/time.ts").read_text()
+
+    for source in (center_time, cloud_time):
+        assert "Asia/Shanghai" in source
+        assert "UTC_TIMESTAMP_SUFFIX" in source
+        assert "`${normalized}Z`" in source
+
+    for module in (
+        "center/frontend/src/main.tsx",
+        "center/frontend/src/users/UserManagement.tsx",
+        "center/frontend/src/credentials/CredentialManagement.tsx",
+        "center/frontend/src/inspections/InspectionManagement.tsx",
+        "center/frontend/src/events/EventApprovalManagement.tsx",
+        "center/frontend/src/operations/OperationHistory.tsx",
+        "center/frontend/src/notifications/NotificationSettings.tsx",
+        "center/frontend/src/assets/AssetRelatedRecords.tsx",
+        "center/frontend/src/assets/AssetCredentialBindings.tsx",
+        "cloud/frontend/src/main.tsx",
+        "cloud/frontend/src/ModelGateway.tsx",
+    ):
+        assert "formatChinaTime" in (ROOT / module).read_text()
+
+
 def test_ai_credential_security_design_is_documented() -> None:
     doc = (ROOT / "docs/ai_credential_security.md").read_text()
 
