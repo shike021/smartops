@@ -1001,6 +1001,22 @@ def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
         assert required in source
 
 
+def test_center_frontend_optimizes_hashed_assets_for_remote_delivery() -> None:
+    nginx = (ROOT / "center/frontend/nginx.conf").read_text()
+    vite = (ROOT / "center/frontend/vite.config.ts").read_text()
+
+    for required in (
+        "gzip on;",
+        "gzip_vary on;",
+        "location ^~ /assets/",
+        "Cache-Control \"public, max-age=31536000, immutable\"",
+    ):
+        assert required in nginx
+    assert "expires 1y;" not in nginx
+    for required in ("manualChunks", "vendor:", "'react'", "'antd'", "'lucide-react'"):
+        assert required in vite
+
+
 def test_ai_credential_security_design_is_documented() -> None:
     doc = (ROOT / "docs/ai_credential_security.md").read_text()
 
