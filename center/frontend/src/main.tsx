@@ -450,7 +450,8 @@ function App() {
       const result = await action();
       setNotice(successMessage);
       if (refresh) {
-        await refreshData();
+        // The write has succeeded. Let the dialog close immediately and refresh the page in the background.
+        void refreshData().catch((refreshError) => setError(errorMessage(refreshError)));
       }
       return result;
     } catch (err) {
