@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
@@ -52,7 +53,7 @@ class LicenseRepository:
         self.session.add(CloudAuditLog(event_type=event_type, payload=payload))
 
     def _next_license_id(self) -> str:
-        return f"lic_{self.count() + 1:06d}"
+        return _next_identifier("lic_", self.session.scalars(select(License.license_id)))
 
 
 class InstallationRepository:
@@ -128,7 +129,16 @@ class InstallationRepository:
         self.session.add(CloudAuditLog(event_type=event_type, payload=payload))
 
     def _next_installation_id(self) -> str:
-        return f"inst_{self.count() + 1:06d}"
+        return _next_identifier("inst_", self.session.scalars(select(Installation.installation_id)))
+
+
+def _next_identifier(prefix: str, identifiers: Iterable[str]) -> str:
+    highest = 0
+    for identifier in identifiers:
+        suffix = identifier.removeprefix(prefix)
+        if identifier.startswith(prefix) and suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"{prefix}{highest + 1:06d}"
 
 
 def license_to_dict(license_record: License, license_key: str | None = None) -> dict[str, object]:

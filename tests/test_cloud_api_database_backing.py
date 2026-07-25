@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -10,7 +11,71 @@ from cloud.backend.app import main as cloud_main
 from cloud.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from cloud.backend.app.main import app
 from cloud.backend.app.models import CloudAuditLog, Installation, InstallationHeartbeat, License
+from cloud.backend.app.services.licenses import InstallationRepository, LicenseRepository
 from cloud.backend.app.state import state
+
+
+def test_license_repository_uses_the_highest_existing_identifier() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime.now(timezone.utc)
+
+    with session_factory() as session:
+        session.add(
+            License(
+                license_id="lic_000004",
+                customer_id="existing_customer",
+                partner_id="existing_partner",
+                license_key_hash="existing-key-hash",
+                max_assets=10,
+                enabled_features=[],
+                allowed_modes=[],
+                status="active",
+                issued_at=now,
+                expires_at=now + timedelta(days=30),
+                grace_period_days=7,
+            )
+        )
+        session.commit()
+
+        created, _ = LicenseRepository(session).create(
+            cloud_main.LicenseCreate(
+                customer_id="next_customer",
+                partner_id="next_partner",
+                max_assets=10,
+                enabled_features=[],
+                allowed_modes=[],
+                expires_in_days=30,
+            )
+        )
+
+        assert created.license_id == "lic_000005"
+
+
+def test_installation_repository_uses_the_highest_existing_identifier() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            Installation(
+                installation_id="inst_000006",
+                license_id="lic_existing",
+                customer_id="existing_customer",
+                partner_id="existing_partner",
+                machine_fingerprint_hash="existing-fingerprint",
+                center_version="0.1.0",
+                asset_count=0,
+                enabled_features=[],
+                first_activated_at=datetime.now(timezone.utc),
+                last_heartbeat_at=None,
+                heartbeat_status="activated",
+                license_status="active",
+            )
+        )
+        session.commit()
+
+        assert InstallationRepository(session)._next_installation_id() == "inst_000007"
 
 
 def test_cloud_license_activation_and_heartbeat_write_to_database() -> None:
