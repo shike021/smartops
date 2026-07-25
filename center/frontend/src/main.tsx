@@ -1307,7 +1307,7 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
       // Keep status-based detail.
     }
     if (response.status === 401 && url !== '/api/auth/login') window.dispatchEvent(new Event('smartops-auth-expired'));
-    throw new Error(toCustomerError(detail));
+    throw new Error(toCustomerError(detail, response.status));
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -1440,7 +1440,10 @@ function statusColor(value?: string) {
 }
 
 function errorMessage(err: unknown) {
-  return err instanceof Error ? err.message : '操作失败';
+  if (err instanceof TypeError && /failed to fetch|networkerror|load failed/i.test(err.message)) {
+    return '网络连接失败：浏览器无法连接本地中心服务；请检查访问地址、网络连接和中心服务状态。';
+  }
+  return err instanceof Error ? err.message : '操作失败：未获取到可识别的错误信息。';
 }
 
 function AuthLoading({ label: labelText }: { label: string }) {
@@ -1467,7 +1470,7 @@ function CenterLogin({ form, loading, error, onFinish }: { form: FormInstance<Lo
   );
 }
 
-function toCustomerError(detail: string) {
+function toCustomerError(detail: string, status?: number) {
   if (detail.includes('AI provider is not configured')) return '托管 AI 服务未启用：请联系 SmartOps 云授权后台开通后再进行事件分析。';
   if (detail.includes('asset has no SSH credential')) return '资产未绑定 SSH 凭据：请先在资产详情的“账号凭据”页签绑定可用凭据，再执行测试、采集或 Playbook。';
   if (detail.includes('凭据已绑定资产，无法删除')) return '凭据仍绑定资产，不能删除。请先在对应资产的“账号凭据”页签解除全部绑定后再删除。';
@@ -1482,7 +1485,23 @@ function toCustomerError(detail: string) {
   if (detail.includes('asset count exceeds license limit')) return '资产数量超过许可证额度：请减少资产数或联系服务商扩容。';
   if (detail.includes('cloud activation failed')) return '无法连接 SmartOps 云授权后台：请检查本地中心到云端的内网地址和网络。';
   if (detail.includes('approval request not found')) return '审批单不存在或已被处理，请刷新页面后重试。';
+  if (status) return httpFailureDiagnostic(status);
   return detail;
+}
+
+function httpFailureDiagnostic(status: number) {
+  if (status === 400) return '请求失败：400；故障类别：请求参数无效；可能原因：填写内容不符合当前规则。建议处理：检查表单必填项、格式和关联对象后重试。';
+  if (status === 401) return '请求失败：401；故障类别：登录状态失效；可能原因：会话已过期或账号状态已变化。建议处理：重新登录后再操作。';
+  if (status === 403) return '请求失败：403；故障类别：权限不足；可能原因：当前账号没有该操作权限。建议处理：使用系统管理员账号操作，或联系管理员调整权限。';
+  if (status === 404) return '请求失败：404；故障类别：资源不存在；可能原因：对象已删除、地址已变更或服务版本不匹配。建议处理：刷新页面后确认对象仍存在。';
+  if (status === 409) return '请求失败：409；故障类别：操作冲突；可能原因：该对象正在被其他操作处理，或状态已发生变化。建议处理：刷新页面确认最新状态后重试。';
+  if (status === 422) return '请求失败：422；故障类别：数据校验未通过；可能原因：提交内容缺少必填字段或字段格式不正确。建议处理：检查表单中标记的字段后重试。';
+  if (status === 429) return '请求失败：429；故障类别：请求过于频繁；可能原因：短时间内重复提交或服务限流。建议处理：等待片刻后重试，避免重复点击。';
+  if (status === 500) return '请求失败：500；故障类别：服务内部异常；可能原因：本地中心后端处理请求时发生异常。建议处理：检查本地中心后端日志，并记录本提示中的模块和接口信息。';
+  if (status === 502) return '请求失败：502；故障类别：网关连接异常；可能原因：反向代理无法连接本地中心后端服务，服务可能正在重启或不可用。建议处理：检查中心后端服务状态，等待服务恢复后刷新页面。';
+  if (status === 503) return '请求失败：503；故障类别：服务暂不可用；可能原因：中心服务正在启动、维护或资源不足。建议处理：稍后刷新页面；若持续出现，请检查服务状态和资源使用情况。';
+  if (status >= 500) return `请求失败：${status}；故障类别：服务端异常；可能原因：本地中心服务暂时无法处理请求。建议处理：检查本地中心服务日志后重试。`;
+  return `请求失败：${status}；故障类别：接口调用异常；建议处理：刷新页面后重试，若持续出现请记录模块和接口信息。`;
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(<App />);

@@ -987,6 +987,20 @@ def test_center_initial_load_failures_identify_the_affected_module_and_endpoint(
     assert "'/api/ai/config'" in source
 
 
+def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for required in (
+        "故障类别：网关连接异常",
+        "可能原因：反向代理无法连接本地中心后端服务",
+        "建议处理：检查中心后端服务状态",
+        "故障类别：服务内部异常",
+        "建议处理：检查本地中心后端日志",
+        "网络连接失败：浏览器无法连接本地中心服务",
+    ):
+        assert required in source
+
+
 def test_ai_credential_security_design_is_documented() -> None:
     doc = (ROOT / "docs/ai_credential_security.md").read_text()
 
