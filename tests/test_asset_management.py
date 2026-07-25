@@ -16,7 +16,7 @@ from aiops_common.license import LicenseClaims
 from center.backend.app import main as center_main
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from center.backend.app.main import app
-from center.backend.app.models import ApprovalRequest, Asset, CollectionJob, Incident, SystemAuditLog
+from center.backend.app.models import ApprovalRequest, Asset, AssetCredentialBinding, CollectionJob, Credential, Incident, SystemAuditLog
 from center.backend.app.state import state
 
 
@@ -117,8 +117,8 @@ def test_custom_platform_can_create_an_asset_using_its_platform_id(asset_client)
     assert asset.json()["asset_type"] == "custom_router"
 
 
-def test_asset_with_legacy_credential_cannot_be_deleted(asset_client) -> None:
-    client, _ = asset_client
+def test_asset_delete_unbinds_credentials_without_deleting_the_credential(asset_client) -> None:
+    client, session_factory = asset_client
 
     credential = client.post(
         "/api/credentials",
@@ -134,7 +134,12 @@ def test_asset_with_legacy_credential_cannot_be_deleted(asset_client) -> None:
 
     deleted = client.delete(f"/api/assets/{asset.json()['asset_id']}")
 
-    assert deleted.status_code == 409
+    assert deleted.status_code == 204
+    with session_factory() as session:
+        assert session.get(Asset, asset.json()["asset_id"]) is None
+        assert session.get(Credential, credential_id) is not None
+        assert session.scalar(select(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset.json()["asset_id"])) is None
+        assert "asset_credential_bindings_removed_for_asset_deletion" in list(session.scalars(select(SystemAuditLog.event_type)))
 
 
 def test_asset_nodes_build_paths_reject_cycles_and_protect_nonempty_nodes(asset_client) -> None:

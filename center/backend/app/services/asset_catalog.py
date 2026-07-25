@@ -460,12 +460,12 @@ def asset_node_to_dict(node: AssetNode, asset_count: int) -> dict[str, object]:
     return {"node_id": node.node_id, "name": node.name, "parent_id": node.parent_id, "path": node.path, "asset_count": asset_count}
 
 
-def asset_has_references(session: Session, asset_id: str) -> str | None:
-    if session.scalar(
+def asset_has_references(session: Session, asset_id: str, *, include_credential_bindings: bool = True) -> str | None:
+    if include_credential_bindings and session.scalar(
         select(func.count()).select_from(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id)
     ):
         return "credential_binding"
-    if session.scalar(
+    if include_credential_bindings and session.scalar(
         select(func.count()).select_from(Asset).where(Asset.asset_id == asset_id, Asset.credential_id.is_not(None))
     ):
         return "credential_binding"

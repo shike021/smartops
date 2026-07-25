@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import Asset, AssetNode, AssetPlatform
+from center.backend.app.models import Asset, AssetCredentialBinding, AssetNode, AssetPlatform
 from center.backend.app.schemas import AssetCreate, AssetUpdate
 from center.backend.app.services.asset_catalog import (
     DEFAULT_NODE_ID,
@@ -112,11 +112,21 @@ class AssetRepository:
         if asset is None:
             self._reject("asset_delete_rejected", {"asset_id": asset_id, "reason": "not_found"}, 404, "资产不存在")
         assert asset is not None
-        reference = asset_has_references(self.session, asset_id)
+        reference = asset_has_references(self.session, asset_id, include_credential_bindings=False)
         if reference:
-            self._reject("asset_delete_rejected", {"asset_id": asset_id, "reason": reference}, 409, "资产存在关联记录，无法删除")
+            self._reject("asset_delete_rejected", {"asset_id": asset_id, "reason": reference}, 409, _delete_reference_message(reference))
+        bindings = list(self.session.scalars(select(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id)))
+        for binding in bindings:
+            self.session.delete(binding)
+        asset.credential_id = None
+        if bindings:
+            record_asset_audit(
+                self.session,
+                "asset_credential_bindings_removed_for_asset_deletion",
+                {"asset_id": asset_id, "binding_count": len(bindings)},
+            )
         self.session.delete(asset)
-        record_asset_audit(self.session, "asset_deleted", {"asset_id": asset_id})
+        record_asset_audit(self.session, "asset_deleted", {"asset_id": asset_id, "binding_count": len(bindings)})
         self.session.commit()
 
     def to_dict(self, asset: Asset) -> dict[str, object]:
@@ -162,6 +172,16 @@ class AssetRepository:
 
     def _next_asset_id(self) -> str:
         return f"asset_{self.count() + 1:06d}"
+
+
+def _delete_reference_message(reference: str) -> str:
+    messages = {
+        "collection_job": "资产仍被巡检任务引用，无法删除。请先在巡检任务中移除此资产。",
+        "incident": "资产仍关联事件记录，无法删除。请保留历史记录或先处理关联事件。",
+        "approval_execution": "资产仍关联审批或执行记录，无法删除。请保留历史记录或先处理关联审批。",
+        "log_event": "资产仍关联巡检日志，无法删除。请保留历史记录或清理相关日志后再试。",
+    }
+    return messages.get(reference, "资产存在关联记录，无法删除。")
 
 
 def asset_to_dict(

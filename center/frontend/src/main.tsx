@@ -1504,6 +1504,10 @@ function toCustomerError(detail: string, status?: number) {
   if (detail.includes('asset count exceeds license limit')) return '资产数量超过许可证额度：请减少资产数或联系服务商扩容。';
   if (detail.includes('cloud activation failed')) return '无法连接 SmartOps 云授权后台：请检查本地中心到云端的内网地址和网络。';
   if (detail.includes('approval request not found')) return '审批单不存在或已被处理，请刷新页面后重试。';
+  if (detail.includes('资产仍被巡检任务引用')) return detail;
+  if (detail.includes('资产仍关联事件记录')) return detail;
+  if (detail.includes('资产仍关联审批或执行记录')) return detail;
+  if (detail.includes('资产仍关联巡检日志')) return detail;
   if (status) return httpFailureDiagnostic(status);
   return detail;
 }

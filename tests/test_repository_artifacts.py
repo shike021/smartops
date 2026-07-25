@@ -997,6 +997,10 @@ def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
         "故障类别：服务内部异常",
         "建议处理：检查本地中心后端日志",
         "网络连接失败：浏览器无法连接本地中心服务",
+        "资产仍被巡检任务引用",
+        "资产仍关联事件记录",
+        "资产仍关联审批或执行记录",
+        "资产仍关联巡检日志",
     ):
         assert required in source
 
