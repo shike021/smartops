@@ -1017,6 +1017,18 @@ def test_center_frontend_optimizes_hashed_assets_for_remote_delivery() -> None:
         assert required in vite
 
 
+def test_center_initial_get_requests_retry_transient_gateway_failures() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+
+    for required in (
+        "INITIAL_LOAD_RETRY_DELAYS_MS",
+        "isTransientLoadFailure",
+        "请求失败：(502|503|504)",
+        "已自动重试 ${attempts} 次",
+    ):
+        assert required in source
+
+
 def test_ai_credential_security_design_is_documented() -> None:
     doc = (ROOT / "docs/ai_credential_security.md").read_text()
 

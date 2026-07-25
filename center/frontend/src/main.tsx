@@ -66,6 +66,8 @@ type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'directIm' | 'direc
 type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 type LoginValues = { username: string; password: string };
 
+const INITIAL_LOAD_RETRY_DELAYS_MS = [400, 1200];
+
 type RecentItem = {
   type: string;
   id: string;
@@ -1288,12 +1290,29 @@ async function fetchItems<T>(url: string): Promise<T[]> {
 }
 
 async function loadInitialData<T>(label: string, endpoint: string, request: () => Promise<T>, fallback: T, failures: string[]): Promise<T> {
-  try {
-    return await request();
-  } catch (err) {
-    failures.push(`${label}（${endpoint}）：${errorMessage(err)}`);
-    return fallback;
+  let attempts = 0;
+  while (true) {
+    try {
+      return await request();
+    } catch (err) {
+      if (!isTransientLoadFailure(err) || attempts >= INITIAL_LOAD_RETRY_DELAYS_MS.length) {
+        const retrySummary = attempts > 0 ? `；已自动重试 ${attempts} 次` : '';
+        failures.push(`${label}（${endpoint}）：${errorMessage(err)}${retrySummary}`);
+        return fallback;
+      }
+      await waitForInitialLoadRetry(INITIAL_LOAD_RETRY_DELAYS_MS[attempts]);
+      attempts += 1;
+    }
   }
+}
+
+function isTransientLoadFailure(err: unknown) {
+  if (err instanceof TypeError) return true;
+  return /请求失败：(502|503|504)/.test(errorMessage(err));
+}
+
+function waitForInitialLoadRetry(delayMs: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
 }
 
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
