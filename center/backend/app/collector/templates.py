@@ -7,13 +7,13 @@ LINUX_BASIC_COLLECT = {
     "commands": [
         {
             "id": "collect_syslog",
-            "command": "tail -n 1000 /var/log/syslog 2>/dev/null || tail -n 1000 /var/log/messages 2>/dev/null",
+            "command": "if [ -r /var/log/syslog ]; then tail -n 1000 /var/log/syslog; elif [ -r /var/log/messages ]; then tail -n 1000 /var/log/messages; elif command -v journalctl >/dev/null 2>&1; then journalctl -n 1000 --no-pager 2>/dev/null || echo 'SMARTOPS_NO_LOG_SOURCE: system journal is not readable'; else echo 'SMARTOPS_NO_LOG_SOURCE: no readable system log'; fi",
             "source_type": "system_log",
             "timeout": 15,
         },
         {
             "id": "collect_auth_log",
-            "command": "tail -n 1000 /var/log/auth.log 2>/dev/null || tail -n 1000 /var/log/secure 2>/dev/null",
+            "command": "if [ -r /var/log/auth.log ]; then tail -n 1000 /var/log/auth.log; elif [ -r /var/log/secure ]; then tail -n 1000 /var/log/secure; elif command -v journalctl >/dev/null 2>&1; then journalctl -u ssh -u sshd -n 1000 --no-pager 2>/dev/null || echo 'SMARTOPS_NO_LOG_SOURCE: authentication journal is not readable'; else echo 'SMARTOPS_NO_LOG_SOURCE: no readable authentication log'; fi",
             "source_type": "auth_log",
             "timeout": 15,
         },

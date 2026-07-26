@@ -4,6 +4,7 @@ import gzip
 import logging
 import os
 import re
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -31,7 +32,7 @@ from center.backend.app.models import CollectionRun as CollectionRunModel
 from center.backend.app.models import Incident as IncidentModel
 from center.backend.app.models import LogEvent as LogEventModel
 from center.backend.app.collector.runner import CollectionResult, CommandOutput, FileRawLogStore, StaticTemplateCollector, _safe_path_segment
-from center.backend.app.collector.templates import CADDY_BASIC_COLLECT, NGINX_BASIC_COLLECT, default_collection_templates
+from center.backend.app.collector.templates import CADDY_BASIC_COLLECT, LINUX_BASIC_COLLECT, NGINX_BASIC_COLLECT, default_collection_templates
 from center.backend.app.services.collection_execution import execute_collection_job
 from center.backend.app.services.collection_results import persist_collection_result
 from center.backend.app.services.im_channels import seal_webhook_url
@@ -69,6 +70,32 @@ def test_file_raw_log_store_writes_gzip_block_and_indexes_lines(tmp_path) -> Non
     assert re.fullmatch(r"nginx_error_log-[0-9a-f]{12}\.gz", relative_parts[2])
     with gzip.open(raw_path, "rt", encoding="utf-8") as raw_file:
         assert "upstream timed out" in raw_file.read()
+
+
+def test_linux_log_collection_does_not_fail_without_legacy_log_files() -> None:
+    log_commands = [
+        str(item["command"])
+        for item in LINUX_BASIC_COLLECT["commands"]
+        if item["id"] in {"collect_syslog", "collect_auth_log"}
+    ]
+
+    for command in log_commands:
+        no_legacy_logs = (
+            command.replace("/var/log/syslog", "/tmp/smartops-missing-syslog")
+            .replace("/var/log/messages", "/tmp/smartops-missing-messages")
+            .replace("/var/log/auth.log", "/tmp/smartops-missing-auth")
+            .replace("/var/log/secure", "/tmp/smartops-missing-secure")
+        )
+        result = subprocess.run(
+            ["/bin/sh", "-c", no_legacy_logs],
+            env={"PATH": ""},
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+        assert result.returncode == 0
+        assert "SMARTOPS_NO_LOG_SOURCE" in result.stdout
 
 
 def test_file_raw_log_store_uses_stable_collision_free_sanitized_paths(tmp_path) -> None:
