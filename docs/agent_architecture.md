@@ -1,6 +1,6 @@
 # SmartOps Agent Architecture
 
-SmartOps is an agent-shaped operations control system. Commercial v1 delivers a deterministic and policy-gated loop, while the post-v1 roadmap introduces an explicit Ops Agent Runtime.
+SmartOps 本地中心是面向运维的垂直多 Agent 系统。商业 v1 已交付确定性、受策略约束的运维闭环；后续工作不是把它改造成通用编排平台，而是把已经稳定的职责边界沉淀为显式 Ops Agent Runtime。
 
 The core loop is:
 
@@ -8,15 +8,28 @@ The core loop is:
 Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe
 ```
 
-Commercial v1 implements this loop through services, tools, workers, and Guard checks. v1 does not expose open-ended shell autonomy, does not let AI directly own shell authority, and does not deliver free-form Agentic Command Execution.
+商业 v1 通过服务、工具、Worker 和 Guard 检查实现该闭环。v1 不开放无边界 Shell 自主权，不让 AI 直接拥有 Shell 权限，也不提供自由生成命令的执行能力。
+
+## Architecture Principle
+
+本地中心的功能按 Agent 职责组合，而不是围绕单个页面或大模型会话堆叠。每个 Agent 必须拥有清晰的目标、状态、可用工具、输入输出契约和审计责任：
+
+- Observation Agent：采集资产运行状态和原始证据。
+- Detection Agent：用确定性规则生成、去重和升级事件。
+- Diagnosis Agent：基于受控事件上下文做 AI 分析和建议，不执行命令。
+- Approval Agent：将敏感建议转为可追溯的人类审批，并处理来自控制台或单聊通道的决策。
+- Execution and Verification Agent：仅调用已批准、已签名的 R1 Playbook，记录退出码和验证检查。
+- Communication Agent：对接消息平台、绑定身份、处理幂等消息并在原会话回复。
+
+任何新能力在实现前必须声明其 Agent 归属、上下文读写、工具契约、状态迁移、风险门控和审计事件。跨 Agent 只通过持久化的结构化记录、任务 ID 和明确状态机协作，不共享隐式内存状态。
 
 ## Agent
 
 An Agent owns the operational goal, state, next-step decision, and tool orchestration.
 
-In commercial v1, the agent shape exists as a deterministic control loop: collection jobs observe, rules detect, AI analyzes, approval gates action, Playbooks act, audit records the result, and collection returns the system to observation.
+In commercial v1, these Agent responsibilities are implemented by a deterministic control loop: collection jobs observe, rules detect, AI analyzes, approval gates action, Playbooks act, audit records the result, and collection returns the system to observation. This is a vertical multi-Agent composition in responsibility and data flow, even before an explicit runtime owns every step.
 
-After v1, the Ops Agent Runtime becomes a first-class module. It will record Agent sessions, Agent steps, tool calls, policy decisions, and human approvals. The first Agentic modes are:
+The next architectural phase makes the Ops Agent Runtime a first-class module. It will record Agent sessions, Agent steps, context snapshots, tool calls, policy decisions, and human approvals. The first Agentic modes are:
 
 - Agentic R0: observation and diagnosis only; it may call read-only tools to gather more evidence and produce a diagnostic path.
 - Agentic R1: Playbook-only orchestration; it may recommend and sequence R1 Playbooks, but execution still requires approval.
