@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from center.backend.app.models import AgentTask
+from center.backend.app.services.audit import record_audit
+
+
+def dispatch_agent_tasks(
+    session: Session,
+    now: datetime,
+    enqueue: Callable[[str], None],
+    *,
+    recovery_after_seconds: int = 120,
+) -> list[str]:
+    now_utc = _as_utc(now)
+    stale_before = now_utc - timedelta(seconds=max(60, recovery_after_seconds))
+    _recover_expired_leases(session, now_utc)
+
+    statement = _dispatchable_tasks_statement(
+        now_utc,
+        stale_before,
+        dialect_name=session.get_bind().dialect.name,
+    )
+    task_ids = list(session.scalars(statement))
+    session.commit()
+
+    dispatched: list[str] = []
+    for task_id in task_ids:
+        if not _claim_publication(session, task_id, now_utc, stale_before):
+            continue
+        try:
+            enqueue(task_id)
+        except Exception as exc:
+            session.rollback()
+            _release_publication(session, task_id, now_utc)
+            record_audit(
+                session,
+                "agent_task_enqueue_failed",
+                {"task_id": task_id, "error_type": type(exc).__name__},
+                source="scheduler",
+                result="failed",
+            )
+            session.commit()
+            continue
+        dispatched.append(task_id)
+    return dispatched
+
+
+def _dispatchable_tasks_statement(now: datetime, stale_before: datetime, *, dialect_name: str):
+    publication_due = AgentTask.last_enqueued_at.is_(None) | (AgentTask.last_enqueued_at <= stale_before)
+    statement = (
+        select(AgentTask.task_id)
+        .where(
+            publication_due,
+            (AgentTask.status == "queued")
+            | ((AgentTask.status == "retryable") & (AgentTask.next_attempt_at <= now)),
+        )
+        .order_by(AgentTask.priority, AgentTask.created_at, AgentTask.task_id)
+    )
+    if dialect_name == "postgresql":
+        statement = statement.with_for_update(skip_locked=True)
+    return statement
+
+
+def _recover_expired_leases(session: Session, now: datetime) -> None:
+    session.execute(
+        update(AgentTask)
+        .where(
+            AgentTask.status.in_(("claimed", "running")),
+            AgentTask.lease_expires_at.is_not(None),
+            AgentTask.lease_expires_at < now,
+        )
+        .values(
+            status="retryable",
+            next_attempt_at=now,
+            last_enqueued_at=None,
+            lease_token=None,
+            lease_expires_at=None,
+            heartbeat_at=None,
+            error_category="lease_expired",
+        )
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    session.expire_all()
+
+
+def _claim_publication(session: Session, task_id: str, now: datetime, stale_before: datetime) -> bool:
+    result = session.execute(
+        update(AgentTask)
+        .where(
+            AgentTask.task_id == task_id,
+            AgentTask.status.in_(("queued", "retryable")),
+            AgentTask.last_enqueued_at.is_(None) | (AgentTask.last_enqueued_at <= stale_before),
+        )
+        .values(last_enqueued_at=now)
+        .execution_options(synchronize_session=False)
+        .returning(AgentTask.task_id)
+    )
+    claimed = result.scalar_one_or_none() is not None
+    if claimed:
+        session.commit()
+        session.expire_all()
+    else:
+        session.rollback()
+    return claimed
+
+
+def _release_publication(session: Session, task_id: str, enqueued_at: datetime) -> None:
+    session.execute(
+        update(AgentTask)
+        .where(AgentTask.task_id == task_id, AgentTask.last_enqueued_at == enqueued_at)
+        .values(last_enqueued_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    session.expire_all()
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+__all__ = ["dispatch_agent_tasks"]

@@ -14,6 +14,8 @@ from sqlalchemy.orm import sessionmaker
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import (
+    AgentSession,
+    AgentTask,
     Asset,
     CollectionJob,
     CollectionRun,
@@ -21,6 +23,7 @@ from center.backend.app.models import (
     SystemAuditLog,
 )
 from center.backend.app.scheduler import service as scheduler_service
+from center.backend.app.scheduler import agents as agent_scheduler
 from center.backend.app.scheduler import collection as collection_scheduler
 from center.backend.app.scheduler.service import run_heartbeat_cycle
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
@@ -130,6 +133,74 @@ def test_dispatch_advances_next_run_using_cron_timezone() -> None:
 def test_due_job_query_uses_skip_locked_only_for_postgresql() -> None:
     now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
     statement = collection_scheduler._due_jobs_statement(now, set(), dialect_name="postgresql")
+
+    postgres_sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    sqlite_sql = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+
+    assert "FOR UPDATE SKIP LOCKED" in postgres_sql
+    assert "FOR UPDATE" not in sqlite_sql
+
+
+def test_agent_scheduler_keeps_task_queued_after_broker_failure_and_recovers_stale_delivery() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    failing_enqueue = _FailingCollectionRunEnqueuer("broker unavailable")
+
+    with session_factory() as session:
+        _add_agent_task(session, task_id="agtask_broker", status="queued")
+
+        assert agent_scheduler.dispatch_agent_tasks(session, now, failing_enqueue) == []
+        queued = session.get(AgentTask, "agtask_broker")
+        assert queued is not None
+        assert queued.status == "queued"
+        assert queued.last_enqueued_at is None
+
+        recovered_enqueue = _RecordingCollectionRunEnqueuer()
+        recovered_at = now + timedelta(seconds=121)
+        dispatched = agent_scheduler.dispatch_agent_tasks(session, recovered_at, recovered_enqueue)
+
+        assert dispatched == ["agtask_broker"]
+        assert recovered_enqueue.calls == ["agtask_broker"]
+        assert session.get(AgentTask, "agtask_broker").last_enqueued_at == recovered_at.replace(tzinfo=None)
+
+
+def test_agent_scheduler_dispatches_due_retryable_task_and_recovers_expired_running_lease() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_agent_task(
+            session,
+            task_id="agtask_retryable",
+            status="retryable",
+            next_attempt_at=now,
+        )
+        _add_agent_task(
+            session,
+            task_id="agtask_stale_lease",
+            status="running",
+            lease_token="agtc_expired",
+            lease_expires_at=now - timedelta(seconds=1),
+        )
+
+        dispatched = agent_scheduler.dispatch_agent_tasks(session, now, enqueue)
+
+        assert dispatched == ["agtask_retryable", "agtask_stale_lease"]
+        assert enqueue.calls == dispatched
+        assert session.get(AgentTask, "agtask_retryable").status == "retryable"
+        recovered = session.get(AgentTask, "agtask_stale_lease")
+        assert recovered.status == "retryable"
+        assert recovered.lease_token is None
+        assert recovered.lease_expires_at is None
+        assert recovered.next_attempt_at == now.replace(tzinfo=None)
+
+
+def test_agent_dispatch_query_uses_skip_locked_only_for_postgresql() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    statement = agent_scheduler._dispatchable_tasks_statement(now, now - timedelta(seconds=120), dialect_name="postgresql")
 
     postgres_sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     sqlite_sql = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
@@ -523,6 +594,7 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert set(jobs) == {
         "smartops-cloud-heartbeat",
         "smartops-collection-dispatch",
+        "smartops-agent-runtime-dispatch",
         "smartops-notification-outbox",
         "smartops-email-outbox",
         "smartops-weekly-report",
@@ -535,6 +607,13 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert collection_job["max_instances"] == 1
     assert collection_job["coalesce"] is True
     assert collection_job["next_run_time"].tzinfo is timezone.utc
+    agent_runtime_job = jobs["smartops-agent-runtime-dispatch"]
+    assert agent_runtime_job["func"] is scheduler_service._scheduled_agent_runtime
+    assert agent_runtime_job["trigger"] == "interval"
+    assert agent_runtime_job["seconds"] == 30
+    assert agent_runtime_job["max_instances"] == 1
+    assert agent_runtime_job["coalesce"] is True
+    assert agent_runtime_job["next_run_time"].tzinfo is timezone.utc
     outbox_job = jobs["smartops-notification-outbox"]
     assert outbox_job["func"] is scheduler_service._scheduled_notification_outbox
     assert outbox_job["trigger"] == "interval"
@@ -673,6 +752,44 @@ def _add_collection_job(
             next_run_at=next_run_at,
             last_run_at=None,
             enabled=enabled,
+        )
+    )
+    session.commit()
+
+
+def _add_agent_task(
+    session: Any,
+    *,
+    task_id: str,
+    status: str,
+    next_attempt_at: datetime | None = None,
+    lease_token: str | None = None,
+    lease_expires_at: datetime | None = None,
+) -> None:
+    session_id = f"ags_{task_id.removeprefix('agtask_')}"
+    session.add(
+        AgentSession(
+            session_id=session_id,
+            kind="incident_remediation",
+            goal="Diagnose incident",
+            trigger_source="incident",
+            asset_ids=[],
+            runtime_mode="shadow",
+            status="running",
+        )
+    )
+    session.add(
+        AgentTask(
+            task_id=task_id,
+            session_id=session_id,
+            agent_type="diagnosis",
+            objective="Diagnose incident",
+            input_refs={"incident_ref": "inc_1"},
+            idempotency_key=f"idempotency:{task_id}",
+            status=status,
+            next_attempt_at=next_attempt_at,
+            lease_token=lease_token,
+            lease_expires_at=lease_expires_at,
         )
     )
     session.commit()
