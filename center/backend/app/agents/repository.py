@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from center.backend.app.agents.contracts import AgentEventEnvelope, AgentType, new_agent_id
+from center.backend.app.models import AgentEvent, AgentSession, AgentTask
+
+
+RUNTIME_MODES = frozenset({"off", "shadow", "diagnosis", "active"})
+TERMINAL_SESSION_STATUSES = frozenset({"completed", "blocked", "failed", "cancelled"})
+
+
+@dataclass(frozen=True)
+class ClaimedAgentTask:
+    task_id: str
+    session_id: str
+    agent_type: str
+    objective: str
+    input_refs: dict[str, Any]
+    priority: int
+    attempts: int
+    lease_token: str
+    lease_expires_at: datetime
+
+
+class AgentRuntimeRepository:
+    """Durable Agent Runtime state transitions; this layer never talks to Redis."""
+
+    def __init__(self, session: Session, *, now: Callable[[], datetime] | None = None) -> None:
+        self.session = session
+        self._now = now or (lambda: datetime.now(timezone.utc))
+
+    def create_session(
+        self,
+        *,
+        kind: str,
+        goal: str,
+        trigger_source: str,
+        incident_id: str | None = None,
+        asset_ids: list[str] | None = None,
+        evidence_revision: int | None = None,
+        runtime_mode: str,
+        actor_user_id: int | None = None,
+    ) -> AgentSession:
+        del actor_user_id  # Identity is audit-owned in the next API phase, never embedded in prompt state.
+        if runtime_mode not in RUNTIME_MODES:
+            raise ValueError(f"unsupported agent runtime mode: {runtime_mode}")
+        record = AgentSession(
+            session_id=new_agent_id("ags_"),
+            kind=kind,
+            goal=goal,
+            trigger_source=trigger_source,
+            incident_id=incident_id,
+            asset_ids=asset_ids or [],
+            evidence_revision=evidence_revision,
+            runtime_mode=runtime_mode,
+            status="created",
+        )
+        self.session.add(record)
+        self.session.commit()
+        self.session.refresh(record)
+        return record
+
+    def enqueue_task(
+        self,
+        session_id: str,
+        agent_type: AgentType,
+        objective: str,
+        input_refs: dict[str, Any],
+        idempotency_key: str,
+        priority: int = 100,
+        max_attempts: int = 3,
+    ) -> AgentTask:
+        existing = self.session.scalar(select(AgentTask).where(AgentTask.idempotency_key == idempotency_key))
+        if existing is not None:
+            return existing
+        record = AgentTask(
+            task_id=new_agent_id("agtask_"),
+            session_id=session_id,
+            agent_type=agent_type,
+            objective=objective,
+            input_refs=input_refs,
+            priority=priority,
+            idempotency_key=idempotency_key,
+            status="queued",
+            max_attempts=max_attempts,
+            next_attempt_at=self._now(),
+        )
+        self.session.add(record)
+        try:
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            existing = self.session.scalar(select(AgentTask).where(AgentTask.idempotency_key == idempotency_key))
+            if existing is not None:
+                return existing
+            raise
+        self.session.refresh(record)
+        return record
+
+    def claim_task(self, task_id: str, lease_seconds: int = 300) -> ClaimedAgentTask | None:
+        now = self._now()
+        lease_token = new_agent_id("agtc_")
+        lease_expires_at = now + timedelta(seconds=lease_seconds)
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                (
+                    (AgentTask.status == "queued")
+                    | ((AgentTask.status == "retryable") & (AgentTask.next_attempt_at <= now))
+                ),
+            )
+            .values(
+                status="running",
+                attempts=AgentTask.attempts + 1,
+                lease_token=lease_token,
+                lease_expires_at=lease_expires_at,
+                heartbeat_at=now,
+            )
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        claimed_task_id = result.scalar_one_or_none()
+        if claimed_task_id is None:
+            self.session.rollback()
+            return None
+        self.session.commit()
+        self.session.expire_all()
+        task = self.session.get(AgentTask, claimed_task_id)
+        assert task is not None
+        return _claimed_task(task)
+
+    def heartbeat_task(self, task_id: str, lease_token: str, lease_seconds: int = 300) -> bool:
+        now = self._now()
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status == "running",
+                AgentTask.lease_token == lease_token,
+            )
+            .values(heartbeat_at=now, lease_expires_at=now + timedelta(seconds=lease_seconds))
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        task_id_result = result.scalar_one_or_none()
+        if task_id_result is None:
+            self.session.rollback()
+            return False
+        self.session.commit()
+        return True
+
+    def complete_task(self, task_id: str, lease_token: str, output_summary: dict[str, Any]) -> bool:
+        del output_summary  # Step-level output persistence is intentionally introduced with the dispatcher phase.
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status == "running",
+                AgentTask.lease_token == lease_token,
+            )
+            .values(status="succeeded", lease_token=None, lease_expires_at=None, heartbeat_at=None)
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        task_id_result = result.scalar_one_or_none()
+        if task_id_result is None:
+            self.session.rollback()
+            return False
+        self.session.commit()
+        return True
+
+    def fail_task(
+        self,
+        task_id: str,
+        lease_token: str,
+        *,
+        retryable: bool,
+        error_category: str,
+    ) -> AgentTask | None:
+        task = self.session.get(AgentTask, task_id)
+        if task is None or task.status != "running" or task.lease_token != lease_token:
+            return None
+        should_retry = retryable and task.attempts < task.max_attempts
+        now = self._now()
+        values: dict[str, Any] = {
+            "status": "retryable" if should_retry else "failed",
+            "error_category": error_category,
+            "lease_token": None,
+            "lease_expires_at": None,
+            "heartbeat_at": None,
+            "next_attempt_at": now + timedelta(seconds=2**task.attempts) if should_retry else None,
+        }
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status == "running",
+                AgentTask.lease_token == lease_token,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        updated_task_id = result.scalar_one_or_none()
+        if updated_task_id is None:
+            self.session.rollback()
+            return None
+        self.session.commit()
+        self.session.expire_all()
+        return self.session.get(AgentTask, updated_task_id)
+
+    def update_session_status(
+        self,
+        session_id: str,
+        status: str,
+        *,
+        expected_version: int,
+    ) -> AgentSession | None:
+        values: dict[str, Any] = {"status": status, "version": expected_version + 1}
+        if status in TERMINAL_SESSION_STATUSES:
+            values["ended_at"] = self._now()
+        result = self.session.execute(
+            update(AgentSession)
+            .where(AgentSession.session_id == session_id, AgentSession.version == expected_version)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+            .returning(AgentSession.session_id)
+        )
+        updated_session_id = result.scalar_one_or_none()
+        if updated_session_id is None:
+            self.session.rollback()
+            return None
+        self.session.commit()
+        self.session.expire_all()
+        return self.session.get(AgentSession, updated_session_id)
+
+    def append_event(self, envelope: AgentEventEnvelope) -> AgentEvent:
+        existing = self.session.get(AgentEvent, envelope.event_id)
+        if existing is not None:
+            return existing
+
+        for _ in range(3):
+            session_record = self._load_session_for_event(envelope.session_id)
+            if session_record is None:
+                raise ValueError(f"agent session does not exist: {envelope.session_id}")
+            sequence = session_record.next_event_sequence
+            update_result = self.session.execute(
+                update(AgentSession)
+                .where(
+                    AgentSession.session_id == envelope.session_id,
+                    AgentSession.version == session_record.version,
+                )
+                .values(next_event_sequence=sequence + 1, version=session_record.version + 1)
+                .execution_options(synchronize_session=False)
+                .returning(AgentSession.session_id)
+            )
+            if update_result.scalar_one_or_none() is None:
+                self.session.rollback()
+                continue
+            record = AgentEvent(
+                event_id=envelope.event_id,
+                session_id=envelope.session_id,
+                sequence=sequence,
+                event_type=envelope.event_type,
+                producer=envelope.producer,
+                payload=envelope.payload,
+                correlation_id=envelope.correlation_id,
+                causation_id=envelope.causation_id,
+                created_at=envelope.occurred_at,
+            )
+            self.session.add(record)
+            try:
+                self.session.commit()
+            except IntegrityError:
+                self.session.rollback()
+                replay = self.session.get(AgentEvent, envelope.event_id)
+                if replay is not None:
+                    return replay
+                continue
+            self.session.refresh(record)
+            return record
+        raise RuntimeError(f"could not append agent event after concurrent session updates: {envelope.session_id}")
+
+    def _load_session_for_event(self, session_id: str) -> AgentSession | None:
+        statement = select(AgentSession).where(AgentSession.session_id == session_id)
+        if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
+            statement = statement.with_for_update()
+        return self.session.scalar(statement)
+
+
+def _claimed_task(task: AgentTask) -> ClaimedAgentTask:
+    assert task.lease_token is not None
+    assert task.lease_expires_at is not None
+    return ClaimedAgentTask(
+        task_id=task.task_id,
+        session_id=task.session_id,
+        agent_type=task.agent_type,
+        objective=task.objective,
+        input_refs=task.input_refs,
+        priority=task.priority,
+        attempts=task.attempts,
+        lease_token=task.lease_token,
+        lease_expires_at=task.lease_expires_at,
+    )
