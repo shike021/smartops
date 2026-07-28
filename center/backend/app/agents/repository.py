@@ -334,7 +334,12 @@ class AgentRuntimeRepository:
         return events, [(step, calls_by_step.get(step.step_id, [])) for step in steps]
 
     def cancel_session(self, session_id: str) -> AgentSession | None:
-        runtime_session = self.session.get(AgentSession, session_id)
+        runtime_session = self.session.scalar(
+            _transition_session_statement(
+                session_id,
+                dialect_name=self.session.get_bind().dialect.name,
+            )
+        )
         if runtime_session is None:
             return None
         if runtime_session.status == "cancelled":
@@ -384,7 +389,12 @@ class AgentRuntimeRepository:
         return self.session.get(AgentSession, updated_session_id)
 
     def retry_session(self, session_id: str) -> AgentSession | None:
-        runtime_session = self.session.get(AgentSession, session_id)
+        runtime_session = self.session.scalar(
+            _transition_session_statement(
+                session_id,
+                dialect_name=self.session.get_bind().dialect.name,
+            )
+        )
         if runtime_session is None:
             return None
         if runtime_session.status == "completed":
@@ -535,6 +545,13 @@ def _resettable_tasks_statement(session_id: str, *, dialect_name: str):
         )
         .order_by(AgentTask.task_id)
     )
+    if dialect_name == "postgresql":
+        statement = statement.with_for_update()
+    return statement
+
+
+def _transition_session_statement(session_id: str, *, dialect_name: str):
+    statement = select(AgentSession).where(AgentSession.session_id == session_id)
     if dialect_name == "postgresql":
         statement = statement.with_for_update()
     return statement

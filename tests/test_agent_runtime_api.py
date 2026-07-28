@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 
+from center.backend.app.agents import repository as agent_repository
 from center.backend.app.agents.repository import (
     AgentRuntimeRepository,
     AgentSessionTransitionError,
@@ -377,6 +378,40 @@ def test_retry_task_selection_locks_rows_on_postgresql() -> None:
 
     sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
 
+    assert "FOR UPDATE" in sql
+
+
+def test_runtime_transitions_lock_session_before_tasks(monkeypatch) -> None:
+    session_statement = agent_repository._transition_session_statement
+    task_statement = agent_repository._resettable_tasks_statement
+    calls: list[str] = []
+
+    def record_session_statement(*args, **kwargs):
+        calls.append("session")
+        return session_statement(*args, **kwargs)
+
+    def record_task_statement(*args, **kwargs):
+        calls.append("tasks")
+        return task_statement(*args, **kwargs)
+
+    monkeypatch.setattr(agent_repository, "_transition_session_statement", record_session_statement)
+    monkeypatch.setattr(agent_repository, "_resettable_tasks_statement", record_task_statement)
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session_id = _seed_runtime(session, status="failed", task_status="failed")
+        AgentRuntimeRepository(session).retry_session(session_id)
+        session.rollback()
+
+    assert calls[:2] == ["session", "tasks"]
+
+
+def test_transition_session_selection_locks_row_on_postgresql() -> None:
+    statement = agent_repository._transition_session_statement("ags_api", dialect_name="postgresql")
+
+    sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+    assert "FROM agent_sessions" in sql
     assert "FOR UPDATE" in sql
 
 
