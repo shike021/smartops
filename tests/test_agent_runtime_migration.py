@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import create_engine, inspect
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_TABLES = {
+    "agent_sessions",
+    "agent_tasks",
+    "agent_steps",
+    "agent_events",
+    "agent_tool_calls",
+}
+
+
+def _config(database_url: str) -> Config:
+    config = Config(str(ROOT / "center/backend/alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "center/backend/alembic"))
+    config.set_main_option("sqlalchemy.url", database_url)
+    return config
+
+
+def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'agent-runtime.db'}"
+    config = _config(database_url)
+    command.upgrade(config, "head")
+
+    engine = create_engine(database_url)
+    inspector = inspect(engine)
+    assert RUNTIME_TABLES.issubset(inspector.get_table_names())
+
+    scripts = ScriptDirectory.from_config(config)
+    revision = scripts.get_current_head()
+    assert revision is not None
+    assert scripts.get_revision(revision).down_revision == "d6f4b2a9c803"
+
+    task_indexes = {index["name"] for index in inspector.get_indexes("agent_tasks")}
+    assert "ix_agent_tasks_dispatch" in task_indexes
+    event_unique_constraints = {item["name"] for item in inspector.get_unique_constraints("agent_events")}
+    assert "uq_agent_events_session_sequence" in event_unique_constraints
+
+    task_foreign_keys = inspector.get_foreign_keys("agent_tasks")
+    assert any(item["referred_table"] == "agent_sessions" for item in task_foreign_keys)
+    tool_call_foreign_keys = inspector.get_foreign_keys("agent_tool_calls")
+    assert any(item["referred_table"] == "agent_steps" for item in tool_call_foreign_keys)
+
+
+def test_agent_runtime_migration_downgrades_cleanly(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'agent-runtime-downgrade.db'}"
+    config = _config(database_url)
+    command.upgrade(config, "head")
+    command.downgrade(config, "d6f4b2a9c803")
+
+    assert RUNTIME_TABLES.isdisjoint(inspect(create_engine(database_url)).get_table_names())
