@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.repository import AgentRuntimeRepository
@@ -20,6 +22,22 @@ except ModuleNotFoundError:  # pragma: no cover - unit tests do not require work
 
 
 DEFAULT_AGENT_HEARTBEAT_INTERVAL_SECONDS = 30.0
+DEFAULT_AGENT_HEARTBEAT_CALL_TIMEOUT_SECONDS = 5.0
+DEFAULT_AGENT_HEARTBEAT_SHUTDOWN_TIMEOUT_SECONDS = 35.0
+HeartbeatCallback = Callable[[str, str, float], bool]
+
+
+@dataclass
+class _HeartbeatMonitor:
+    stop: threading.Event = field(default_factory=threading.Event)
+    error_category: str | None = None
+    thread: threading.Thread | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def mark_failed(self, error_category: str) -> None:
+        with self._lock:
+            if self.error_category is None:
+                self.error_category = error_category
 
 
 def configure_agent_broker(
@@ -41,32 +59,56 @@ def run_agent_task_worker(
     task_id: str,
     dispatcher: AgentDispatcher,
     *,
-    heartbeat: Callable[[str, str], bool] | None = None,
+    heartbeat: HeartbeatCallback | None = None,
     heartbeat_interval_seconds: float = DEFAULT_AGENT_HEARTBEAT_INTERVAL_SECONDS,
+    heartbeat_call_timeout_seconds: float = DEFAULT_AGENT_HEARTBEAT_CALL_TIMEOUT_SECONDS,
+    heartbeat_shutdown_timeout_seconds: float = DEFAULT_AGENT_HEARTBEAT_SHUTDOWN_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
+    if heartbeat is not None and heartbeat_interval_seconds <= 0:
+        raise ValueError("heartbeat interval must be greater than zero")
+    if heartbeat is not None and heartbeat_call_timeout_seconds <= 0:
+        raise ValueError("heartbeat call timeout must be greater than zero")
+    if heartbeat is not None and heartbeat_shutdown_timeout_seconds <= 0:
+        raise ValueError("heartbeat shutdown timeout must be greater than zero")
     repository = AgentRuntimeRepository(session)
     claimed = repository.claim_task(task_id)
     if claimed is None:
         return {"task_id": task_id, "status": "ignored"}
-    heartbeat_stop, heartbeat_thread = _start_periodic_heartbeat(
+    heartbeat_monitor = _start_periodic_heartbeat(
         task_id,
         claimed.lease_token,
         heartbeat,
         heartbeat_interval_seconds,
+        heartbeat_call_timeout_seconds,
     )
     try:
         output_summary = dispatcher.dispatch(claimed)
     except Exception as exc:
-        _stop_periodic_heartbeat(heartbeat_stop, heartbeat_thread)
+        heartbeat_error = _stop_periodic_heartbeat(
+            heartbeat_monitor,
+            heartbeat_shutdown_timeout_seconds,
+        )
         session.rollback()
         repository.fail_task(
             task_id,
             claimed.lease_token,
             retryable=True,
-            error_category=type(exc).__name__,
+            error_category=heartbeat_error or type(exc).__name__,
         )
         raise
-    _stop_periodic_heartbeat(heartbeat_stop, heartbeat_thread)
+    heartbeat_error = _stop_periodic_heartbeat(
+        heartbeat_monitor,
+        heartbeat_shutdown_timeout_seconds,
+    )
+    if heartbeat_error is not None:
+        session.rollback()
+        repository.fail_task(
+            task_id,
+            claimed.lease_token,
+            retryable=True,
+            error_category=heartbeat_error,
+        )
+        raise RuntimeError(f"agent task heartbeat failed before completion: {task_id} ({heartbeat_error})")
     if not repository.complete_task(task_id, claimed.lease_token, output_summary):
         raise RuntimeError(f"agent task lease was lost before completion: {task_id}")
     return {"task_id": task_id, "status": "succeeded"}
@@ -82,18 +124,23 @@ def execute_agent_task_message(
     dispatcher: AgentDispatcher | None = None,
     session_factory: Callable[[], Session] = SessionLocal,
     heartbeat_interval_seconds: float = DEFAULT_AGENT_HEARTBEAT_INTERVAL_SECONDS,
+    heartbeat_call_timeout_seconds: float = DEFAULT_AGENT_HEARTBEAT_CALL_TIMEOUT_SECONDS,
+    heartbeat_shutdown_timeout_seconds: float = DEFAULT_AGENT_HEARTBEAT_SHUTDOWN_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     with session_factory() as session:
         return run_agent_task_worker(
             session,
             task_id,
             dispatcher or get_agent_dispatcher(),
-            heartbeat=lambda claimed_task_id, lease_token: _heartbeat_agent_task(
+            heartbeat=lambda claimed_task_id, lease_token, timeout_seconds: _heartbeat_agent_task(
                 claimed_task_id,
                 lease_token,
                 session_factory=session_factory,
+                timeout_seconds=timeout_seconds,
             ),
             heartbeat_interval_seconds=heartbeat_interval_seconds,
+            heartbeat_call_timeout_seconds=heartbeat_call_timeout_seconds,
+            heartbeat_shutdown_timeout_seconds=heartbeat_shutdown_timeout_seconds,
         )
 
 
@@ -102,39 +149,74 @@ def _heartbeat_agent_task(
     lease_token: str,
     *,
     session_factory: Callable[[], Session],
+    timeout_seconds: float,
 ) -> bool:
     with session_factory() as heartbeat_session:
+        _configure_heartbeat_database_timeout(heartbeat_session, timeout_seconds)
         return AgentRuntimeRepository(heartbeat_session).heartbeat_task(task_id, lease_token)
+
+
+def _configure_heartbeat_database_timeout(session: Session, timeout_seconds: float) -> None:
+    timeout_milliseconds = max(1, int(timeout_seconds * 1000))
+    dialect_name = session.get_bind().dialect.name
+    if dialect_name == "postgresql":
+        timeout_value = f"{timeout_milliseconds}ms"
+        session.execute(
+            text("SELECT set_config('statement_timeout', :timeout, true)"),
+            {"timeout": timeout_value},
+        )
+        session.execute(
+            text("SELECT set_config('lock_timeout', :timeout, true)"),
+            {"timeout": timeout_value},
+        )
+    elif dialect_name == "sqlite":
+        session.execute(text(f"PRAGMA busy_timeout = {timeout_milliseconds}"))
 
 
 def _start_periodic_heartbeat(
     task_id: str,
     lease_token: str,
-    heartbeat: Callable[[str, str], bool] | None,
+    heartbeat: HeartbeatCallback | None,
     interval_seconds: float,
-) -> tuple[threading.Event | None, threading.Thread | None]:
+    call_timeout_seconds: float,
+) -> _HeartbeatMonitor | None:
     if heartbeat is None:
-        return None, None
+        return None
     if interval_seconds <= 0:
         raise ValueError("heartbeat interval must be greater than zero")
 
-    stop = threading.Event()
+    monitor = _HeartbeatMonitor()
 
     def send_heartbeats() -> None:
-        while not stop.wait(interval_seconds):
-            if not heartbeat(task_id, lease_token):
+        while not monitor.stop.wait(interval_seconds):
+            try:
+                renewed = heartbeat(task_id, lease_token, call_timeout_seconds)
+            except Exception:
+                monitor.mark_failed("heartbeat_error")
+                return
+            if not renewed:
+                monitor.mark_failed("heartbeat_rejected")
                 return
 
     thread = threading.Thread(target=send_heartbeats, name=f"agent-heartbeat-{task_id}", daemon=True)
+    monitor.thread = thread
     thread.start()
-    return stop, thread
+    return monitor
 
 
-def _stop_periodic_heartbeat(stop: threading.Event | None, thread: threading.Thread | None) -> None:
-    if stop is None or thread is None:
-        return
-    stop.set()
-    thread.join()
+def _stop_periodic_heartbeat(
+    monitor: _HeartbeatMonitor | None,
+    shutdown_timeout_seconds: float,
+) -> str | None:
+    if monitor is None or monitor.thread is None:
+        return None
+    if shutdown_timeout_seconds <= 0:
+        raise ValueError("heartbeat shutdown timeout must be greater than zero")
+    monitor.stop.set()
+    monitor.thread.join(timeout=shutdown_timeout_seconds)
+    if monitor.thread.is_alive():
+        monitor.mark_failed("heartbeat_shutdown_timeout")
+    return monitor.error_category
 
 
 def enqueue_agent_task(task_id: str) -> None:

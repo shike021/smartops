@@ -220,6 +220,28 @@ def test_agent_scheduler_dispatches_retry_when_backoff_is_due_despite_recent_del
         assert enqueue.calls == dispatched
 
 
+def test_agent_scheduler_recovers_lost_retryable_publication_after_stale_window() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_agent_task(
+            session,
+            task_id="agtask_lost_retry",
+            status="retryable",
+            next_attempt_at=now,
+        )
+
+        assert agent_scheduler.dispatch_agent_tasks(session, now, enqueue) == ["agtask_lost_retry"]
+        assert agent_scheduler.dispatch_agent_tasks(session, now + timedelta(seconds=119), enqueue) == []
+        assert agent_scheduler.dispatch_agent_tasks(session, now + timedelta(seconds=121), enqueue) == [
+            "agtask_lost_retry"
+        ]
+        assert enqueue.calls == ["agtask_lost_retry", "agtask_lost_retry"]
+
+
 def test_agent_scheduler_terminally_fails_expired_exhausted_task() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)

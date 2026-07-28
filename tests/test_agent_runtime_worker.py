@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from threading import Event
-from time import sleep
+from time import monotonic, sleep
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -44,6 +45,14 @@ class _SleepingHandler:
     def run(self, task) -> dict[str, object]:
         sleep(0.05)
         return {"output_ref": f"agent-output:{task.task_id}"}
+
+
+def _reject_heartbeat(_task_id: str, _lease_token: str, _timeout_seconds: float) -> bool:
+    return False
+
+
+def _raise_heartbeat_error(_task_id: str, _lease_token: str, _timeout_seconds: float) -> bool:
+    raise RuntimeError("database unavailable")
 
 
 def _enqueue_task(session) -> AgentTask:
@@ -98,8 +107,9 @@ def test_long_running_handler_receives_periodic_heartbeat() -> None:
     heartbeat_seen = Event()
     heartbeat_calls: list[tuple[str, str]] = []
 
-    def heartbeat(task_id: str, lease_token: str) -> bool:
+    def heartbeat(task_id: str, lease_token: str, timeout_seconds: float) -> bool:
         heartbeat_calls.append((task_id, lease_token))
+        assert timeout_seconds == 0.5
         heartbeat_seen.set()
         return True
 
@@ -113,6 +123,7 @@ def test_long_running_handler_receives_periodic_heartbeat() -> None:
             dispatcher,
             heartbeat=heartbeat,
             heartbeat_interval_seconds=0.01,
+            heartbeat_call_timeout_seconds=0.5,
         )
 
         assert result == {"task_id": task.task_id, "status": "succeeded"}
@@ -148,3 +159,105 @@ def test_message_heartbeat_uses_a_separate_session(tmp_path) -> None:
     assert result == {"task_id": task.task_id, "status": "succeeded"}
     assert len(opened_sessions) >= 2
     assert opened_sessions[0] is not opened_sessions[1]
+
+
+@pytest.mark.parametrize(
+    ("heartbeat", "error_category"),
+    [
+        (_reject_heartbeat, "heartbeat_rejected"),
+        (_raise_heartbeat_error, "heartbeat_error"),
+    ],
+)
+def test_heartbeat_failure_prevents_successful_completion(heartbeat, error_category: str) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    heartbeat_attempted = Event()
+
+    def recording_heartbeat(task_id: str, lease_token: str, timeout_seconds: float) -> bool:
+        heartbeat_attempted.set()
+        return heartbeat(task_id, lease_token, timeout_seconds)
+
+    with session_factory() as session:
+        task = _enqueue_task(session)
+        dispatcher = AgentDispatcher({"diagnosis": _LongRunningHandler(heartbeat_attempted)})
+
+        with pytest.raises(RuntimeError, match="heartbeat"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                dispatcher,
+                heartbeat=recording_heartbeat,
+                heartbeat_interval_seconds=0.01,
+            )
+
+        failed = session.get(AgentTask, task.task_id)
+        assert failed is not None
+        assert failed.status == "retryable"
+        assert failed.error_category == error_category
+
+
+def test_slow_heartbeat_finishes_within_callback_deadline() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    heartbeat_started = Event()
+    heartbeat_finished = Event()
+
+    def bounded_heartbeat(_task_id: str, _lease_token: str, timeout_seconds: float) -> bool:
+        heartbeat_started.set()
+        try:
+            sleep(timeout_seconds)
+            return False
+        finally:
+            heartbeat_finished.set()
+
+    with session_factory() as session:
+        task = _enqueue_task(session)
+        dispatcher = AgentDispatcher({"diagnosis": _LongRunningHandler(heartbeat_started)})
+        started_at = monotonic()
+        with pytest.raises(RuntimeError, match="heartbeat"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                dispatcher,
+                heartbeat=bounded_heartbeat,
+                heartbeat_interval_seconds=0.01,
+                heartbeat_call_timeout_seconds=0.02,
+                heartbeat_shutdown_timeout_seconds=0.1,
+            )
+
+        assert monotonic() - started_at < 0.5
+        assert heartbeat_finished.is_set()
+        failed = session.get(AgentTask, task.task_id)
+        assert failed is not None
+        assert failed.status == "retryable"
+        assert failed.error_category == "heartbeat_rejected"
+
+
+@pytest.mark.parametrize(
+    "worker_options",
+    [
+        {"heartbeat_interval_seconds": 0},
+        {"heartbeat_call_timeout_seconds": 0},
+        {"heartbeat_shutdown_timeout_seconds": 0},
+    ],
+)
+def test_invalid_heartbeat_timing_does_not_claim_task(worker_options: dict[str, float]) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        task = _enqueue_task(session)
+
+        with pytest.raises(ValueError, match="heartbeat"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                AgentDispatcher({"diagnosis": _RecordingHandler()}),
+                heartbeat=lambda _task_id, _lease_token, _timeout_seconds: True,
+                **worker_options,
+            )
+
+        unchanged = session.get(AgentTask, task.task_id)
+        assert unchanged is not None
+        assert unchanged.status == "queued"
+        assert unchanged.attempts == 0

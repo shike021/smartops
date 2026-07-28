@@ -66,8 +66,10 @@ def _dispatchable_tasks_statement(now: datetime, stale_before: datetime, *, dial
 
 def _dispatchable_task_predicate(now: datetime, stale_before: datetime):
     queued_publication_due = AgentTask.last_enqueued_at.is_(None) | (AgentTask.last_enqueued_at <= stale_before)
-    retry_publication_due = AgentTask.last_enqueued_at.is_(None) | (
-        AgentTask.last_enqueued_at < AgentTask.next_attempt_at
+    retry_publication_due = (
+        AgentTask.last_enqueued_at.is_(None)
+        | (AgentTask.last_enqueued_at < AgentTask.next_attempt_at)
+        | (AgentTask.last_enqueued_at <= stale_before)
     )
     return ((AgentTask.status == "queued") & queued_publication_due) | (
         (AgentTask.status == "retryable")
