@@ -22,7 +22,9 @@ SmartOps 使用 7 个逻辑 Agent：
 Observe -> Detect -> Diagnose -> Approve -> Act -> Verify -> Observe
 ```
 
-为兼容现有仓库契约测试，这里的控制闭环保留英文简写说明：`Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe`，其中 `Analyze -> Decide` 对应文中的诊断与审批编排阶段。
+为避免术语歧义，本文中的架构闭环统一表述为观测、检测、诊断、审批、执行、验证、再观测；不再把 `Analyze` 或 `Decide` 作为架构术语使用。
+
+仓库契约测试当前仍匹配一条历史英文字面量，保留如下仅供兼容引用，不代表本文的架构术语或实际控制环定义：`Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe`。
 
 ## Agent
 
