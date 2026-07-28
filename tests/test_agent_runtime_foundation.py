@@ -79,6 +79,17 @@ def test_agent_event_envelope_rejects_nested_secret_like_payloads() -> None:
             payload={"connection": {"clientSecret": "never-store-me", "ssh_key": "never-store-me"}},
         )
 
+    for field_name in ("ssh_key", "privatekey", "pem"):
+        with pytest.raises(ValidationError, match="secret-like field"):
+            AgentEventEnvelope(
+                event_id="agevt_3",
+                session_id="ags_1",
+                event_type="task.created",
+                producer="supervisor",
+                correlation_id="inc_1",
+                payload={"connection": {field_name: "never-store-me"}},
+            )
+
 
 def test_agent_ids_use_runtime_prefixes() -> None:
     assert new_agent_id("ags_").startswith("ags_")
