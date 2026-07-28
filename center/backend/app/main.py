@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from aiops_common.approvals import ApprovalTokenError
 from aiops_common.license import LicenseClaims, LicenseTokenError, verify_license_token
 
+from center.backend.app.agents.api import router as agent_runtime_router
 from center.backend.app.action.playbook_executor import (
     CommandResult,
     PlaybookCommandExecutor,
@@ -143,6 +144,7 @@ from center.backend.app.worker.collection import (
 
 
 app = FastAPI(title="SmartOps Center", version="0.1.0", dependencies=[Depends(require_center_access)])
+app.include_router(agent_runtime_router)
 
 
 @app.exception_handler(RequestValidationError)

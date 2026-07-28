@@ -92,6 +92,19 @@ def current_user(request: Request, session: Session) -> AuthenticatedCenterUser:
     return current
 
 
+def require_system_admin(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> AuthenticatedCenterUser:
+    actor = current_user(request, session)
+    if actor.role != "system_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="当前账号无权执行 Agent Runtime 管理操作",
+        )
+    return actor
+
+
 def _current_user(request: Request, session: Session) -> AuthenticatedCenterUser | None:
     token = request.cookies.get(CENTER_SESSION_COOKIE)
     if not token:

@@ -4,16 +4,23 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.contracts import AgentEventEnvelope, AgentType, new_agent_id
-from center.backend.app.models import AgentEvent, AgentSession, AgentTask
+from center.backend.app.models import AgentEvent, AgentSession, AgentStep, AgentTask, AgentToolCall
 
 
 RUNTIME_MODES = frozenset({"off", "shadow", "diagnosis", "active"})
 TERMINAL_SESSION_STATUSES = frozenset({"completed", "blocked", "failed", "cancelled"})
+RETRYABLE_SESSION_STATUSES = frozenset({"failed", "blocked", "cancelled"})
+ACTIVE_TASK_STATUSES = frozenset({"queued", "claimed", "running", "retryable"})
+RESETTABLE_TASK_STATUSES = frozenset({"failed", "cancelled", "retryable"})
+
+
+class AgentSessionTransitionError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -242,6 +249,200 @@ class AgentRuntimeRepository:
         self.session.commit()
         self.session.expire_all()
         return self.session.get(AgentTask, updated_task_id)
+
+    def runtime_counts(self) -> tuple[dict[str, int], dict[str, int]]:
+        session_counts = {
+            str(status): int(count)
+            for status, count in self.session.execute(
+                select(AgentSession.status, func.count())
+                .group_by(AgentSession.status)
+                .order_by(AgentSession.status)
+            )
+        }
+        task_counts = {
+            str(status): int(count)
+            for status, count in self.session.execute(
+                select(AgentTask.status, func.count())
+                .group_by(AgentTask.status)
+                .order_by(AgentTask.status)
+            )
+        }
+        return session_counts, task_counts
+
+    def list_sessions(
+        self,
+        *,
+        status: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[AgentSession], int]:
+        filters = [AgentSession.status == status] if status is not None else []
+        total = self.session.scalar(select(func.count()).select_from(AgentSession).where(*filters)) or 0
+        items = list(
+            self.session.scalars(
+                select(AgentSession)
+                .where(*filters)
+                .order_by(AgentSession.created_at.desc(), AgentSession.session_id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        return items, int(total)
+
+    def get_session(self, session_id: str) -> AgentSession | None:
+        return self.session.get(AgentSession, session_id)
+
+    def list_tasks(self, session_id: str) -> list[AgentTask]:
+        return list(
+            self.session.scalars(
+                select(AgentTask)
+                .where(AgentTask.session_id == session_id)
+                .order_by(AgentTask.created_at, AgentTask.task_id)
+            )
+        )
+
+    def session_timeline(
+        self,
+        session_id: str,
+    ) -> tuple[list[AgentEvent], list[tuple[AgentStep, list[AgentToolCall]]]]:
+        events = list(
+            self.session.scalars(
+                select(AgentEvent)
+                .where(AgentEvent.session_id == session_id)
+                .order_by(AgentEvent.sequence)
+            )
+        )
+        steps = list(
+            self.session.scalars(
+                select(AgentStep)
+                .where(AgentStep.session_id == session_id)
+                .order_by(AgentStep.created_at, AgentStep.step_id)
+            )
+        )
+        if not steps:
+            return events, []
+        tool_calls = list(
+            self.session.scalars(
+                select(AgentToolCall)
+                .where(AgentToolCall.step_id.in_([step.step_id for step in steps]))
+                .order_by(AgentToolCall.created_at, AgentToolCall.tool_call_id)
+            )
+        )
+        calls_by_step: dict[str, list[AgentToolCall]] = {}
+        for tool_call in tool_calls:
+            calls_by_step.setdefault(tool_call.step_id, []).append(tool_call)
+        return events, [(step, calls_by_step.get(step.step_id, [])) for step in steps]
+
+    def cancel_session(self, session_id: str) -> AgentSession | None:
+        runtime_session = self.session.get(AgentSession, session_id)
+        if runtime_session is None:
+            return None
+        if runtime_session.status == "cancelled":
+            return runtime_session
+        if runtime_session.status == "completed":
+            raise AgentSessionTransitionError("已完成的 Agent 会话不能取消")
+        now = self._now()
+        updated_session_id = self.session.execute(
+            update(AgentSession)
+            .where(
+                AgentSession.session_id == session_id,
+                AgentSession.version == runtime_session.version,
+                AgentSession.status != "completed",
+            )
+            .values(
+                status="cancelled",
+                version=runtime_session.version + 1,
+                updated_at=now,
+                ended_at=now,
+            )
+            .execution_options(synchronize_session=False)
+            .returning(AgentSession.session_id)
+        ).scalar_one_or_none()
+        if updated_session_id is None:
+            self.session.rollback()
+            raise AgentSessionTransitionError("Agent 会话状态已变化，请刷新后重试")
+        self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.session_id == session_id,
+                AgentTask.status.in_(ACTIVE_TASK_STATUSES),
+            )
+            .values(
+                status="cancelled",
+                next_attempt_at=None,
+                last_enqueued_at=None,
+                lease_token=None,
+                lease_expires_at=None,
+                heartbeat_at=None,
+                error_category="session_cancelled",
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.commit()
+        self.session.expire_all()
+        return self.session.get(AgentSession, updated_session_id)
+
+    def retry_session(self, session_id: str) -> AgentSession | None:
+        runtime_session = self.session.get(AgentSession, session_id)
+        if runtime_session is None:
+            return None
+        if runtime_session.status == "completed":
+            raise AgentSessionTransitionError("已完成的 Agent 会话不能重试")
+        if runtime_session.status not in RETRYABLE_SESSION_STATUSES:
+            raise AgentSessionTransitionError("当前 Agent 会话状态不允许重试")
+        retryable_task_count = self.session.scalar(
+            select(func.count())
+            .select_from(AgentTask)
+            .where(
+                AgentTask.session_id == session_id,
+                AgentTask.status.in_(RESETTABLE_TASK_STATUSES),
+            )
+        )
+        if not retryable_task_count:
+            raise AgentSessionTransitionError("该 Agent 会话没有可重试任务")
+        now = self._now()
+        updated_session_id = self.session.execute(
+            update(AgentSession)
+            .where(
+                AgentSession.session_id == session_id,
+                AgentSession.version == runtime_session.version,
+                AgentSession.status.in_(RETRYABLE_SESSION_STATUSES),
+            )
+            .values(
+                status="waiting_retry",
+                version=runtime_session.version + 1,
+                updated_at=now,
+                ended_at=None,
+            )
+            .execution_options(synchronize_session=False)
+            .returning(AgentSession.session_id)
+        ).scalar_one_or_none()
+        if updated_session_id is None:
+            self.session.rollback()
+            raise AgentSessionTransitionError("Agent 会话状态已变化，请刷新后重试")
+        self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.session_id == session_id,
+                AgentTask.status.in_(RESETTABLE_TASK_STATUSES),
+            )
+            .values(
+                status="queued",
+                attempts=0,
+                next_attempt_at=now,
+                last_enqueued_at=None,
+                lease_token=None,
+                lease_expires_at=None,
+                heartbeat_at=None,
+                error_category=None,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.commit()
+        self.session.expire_all()
+        return self.session.get(AgentSession, updated_session_id)
 
     def update_session_status(
         self,
