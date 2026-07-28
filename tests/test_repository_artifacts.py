@@ -1132,7 +1132,7 @@ def test_center_action_run_detail_is_customer_readable() -> None:
 
 
 def test_center_ui_visual_baseline_is_product_grade() -> None:
-    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = _frontend_tsx_source("center/frontend")
     styles = (ROOT / "center/frontend/src/styles.css").read_text()
 
     for copy in (
@@ -1145,7 +1145,7 @@ def test_center_ui_visual_baseline_is_product_grade() -> None:
         assert copy in source
 
     for symbol in (
-        "renderCommandHero",
+        "CommandHero",
         "MetricCard",
         "tone-warning",
         "tone-danger",
