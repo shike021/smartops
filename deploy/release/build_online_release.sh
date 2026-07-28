@@ -23,7 +23,34 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 STAGING="$WORK_DIR/$PACKAGE_ROOT"
 mkdir -p "$STAGING"
 
-awk '/^  - / {print substr($0, 5)}' "$MANIFEST" | while IFS= read -r relative_path; do
+manifest_value() {
+  awk -v key="$1" '$1 == key ":" {print $2; exit}' "$MANIFEST"
+}
+
+agent_runtime_service="$(manifest_value agent_runtime_service)"
+agent_runtime_queue="$(manifest_value agent_runtime_queue)"
+if [ "$agent_runtime_service" = "" ] || [ "$agent_runtime_queue" = "" ]; then
+  echo "Release manifest must declare agent_runtime_service and agent_runtime_queue." >&2
+  exit 1
+fi
+
+for compose_file in docker-compose.yaml docker-compose.center.yaml; do
+  compose_path="$ROOT_DIR/deploy/docker-compose/$compose_file"
+  if ! grep -q "^  $agent_runtime_service:" "$compose_path"; then
+    echo "Compose file is missing $agent_runtime_service: $compose_file" >&2
+    exit 1
+  fi
+  if ! grep -q "\"$agent_runtime_queue\"" "$compose_path"; then
+    echo "Compose file is missing queue $agent_runtime_queue: $compose_file" >&2
+    exit 1
+  fi
+done
+
+awk '
+  /^include:/ {in_include = 1; next}
+  in_include && /^[^ ]/ {exit}
+  in_include && /^  - / {print substr($0, 5)}
+' "$MANIFEST" | while IFS= read -r relative_path; do
   if [ ! -f "$ROOT_DIR/$relative_path" ]; then
     echo "Manifest file is missing: $relative_path" >&2
     exit 1
