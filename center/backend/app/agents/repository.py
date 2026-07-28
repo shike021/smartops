@@ -379,7 +379,7 @@ class AgentRuntimeRepository:
             )
             .execution_options(synchronize_session=False)
         )
-        self.session.commit()
+        self.session.flush()
         self.session.expire_all()
         return self.session.get(AgentSession, updated_session_id)
 
@@ -391,15 +391,15 @@ class AgentRuntimeRepository:
             raise AgentSessionTransitionError("已完成的 Agent 会话不能重试")
         if runtime_session.status not in RETRYABLE_SESSION_STATUSES:
             raise AgentSessionTransitionError("当前 Agent 会话状态不允许重试")
-        retryable_task_count = self.session.scalar(
-            select(func.count())
-            .select_from(AgentTask)
-            .where(
-                AgentTask.session_id == session_id,
-                AgentTask.status.in_(RESETTABLE_TASK_STATUSES),
+        retryable_task_ids = list(
+            self.session.scalars(
+                _resettable_tasks_statement(
+                    session_id,
+                    dialect_name=self.session.get_bind().dialect.name,
+                )
             )
         )
-        if not retryable_task_count:
+        if not retryable_task_ids:
             raise AgentSessionTransitionError("该 Agent 会话没有可重试任务")
         now = self._now()
         updated_session_id = self.session.execute(
@@ -421,10 +421,10 @@ class AgentRuntimeRepository:
         if updated_session_id is None:
             self.session.rollback()
             raise AgentSessionTransitionError("Agent 会话状态已变化，请刷新后重试")
-        self.session.execute(
+        reset_result = self.session.execute(
             update(AgentTask)
             .where(
-                AgentTask.session_id == session_id,
+                AgentTask.task_id.in_(retryable_task_ids),
                 AgentTask.status.in_(RESETTABLE_TASK_STATUSES),
             )
             .values(
@@ -440,7 +440,10 @@ class AgentRuntimeRepository:
             )
             .execution_options(synchronize_session=False)
         )
-        self.session.commit()
+        if reset_result.rowcount != len(retryable_task_ids):
+            self.session.rollback()
+            raise AgentSessionTransitionError("Agent 任务状态已变化，请刷新后重试")
+        self.session.flush()
         self.session.expire_all()
         return self.session.get(AgentSession, updated_session_id)
 
@@ -521,6 +524,20 @@ class AgentRuntimeRepository:
         if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
             statement = statement.with_for_update()
         return self.session.scalar(statement)
+
+
+def _resettable_tasks_statement(session_id: str, *, dialect_name: str):
+    statement = (
+        select(AgentTask.task_id)
+        .where(
+            AgentTask.session_id == session_id,
+            AgentTask.status.in_(RESETTABLE_TASK_STATUSES),
+        )
+        .order_by(AgentTask.task_id)
+    )
+    if dialect_name == "postgresql":
+        statement = statement.with_for_update()
+    return statement
 
 
 def _claimed_task(task: AgentTask) -> ClaimedAgentTask:

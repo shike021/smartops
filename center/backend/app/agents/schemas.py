@@ -22,7 +22,10 @@ _REDACTED_FIELD_NAMES = frozenset(
         "credential",
         "credentials",
         "encrypted_secret",
+        "instruction",
+        "instructions",
         "key",
+        "message_history",
         "messages",
         "password",
         "passwd",
@@ -33,12 +36,16 @@ _REDACTED_FIELD_NAMES = frozenset(
         "raw_prompt",
         "secret",
         "system_prompt",
+        "system_instruction",
         "token",
         "user_prompt",
+        "developer_instruction",
     }
 )
 _SECRET_TEXT_PATTERNS = (
+    re.compile(r"(?i)(authorization\s*:\s*(?:basic|bearer|digest|token)\s+)[^\s,;]+"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"(?i)(basic\s+)[A-Za-z0-9+/=]{8,}"),
     re.compile(r"(?i)((?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*)[^\s,;]+"),
     re.compile(r"-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----", re.DOTALL),
     re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"),
