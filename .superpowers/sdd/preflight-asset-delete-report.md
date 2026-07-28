@@ -80,7 +80,33 @@ So the existing rejection audit event remains intact. Because rejection now happ
 - No unrelated refactor was introduced.
 - The fix enforces the product rule before any delete-side mutation begins.
 
-## Additional Check / Concern
+## Follow-up Alignment
+
+Follow-up requirement clarified the product decision: assets with any account or credential binding must not be deleted automatically; users must unbind first.
+
+To align the stale legacy expectation with that rule, I updated `tests/test_asset_management.py`:
+
+- renamed the legacy test to reflect rejection behavior,
+- changed the expected delete response from `204` to `409`,
+- asserted response detail `资产存在关联记录，无法删除`,
+- asserted the asset still exists,
+- asserted the binding still exists,
+- asserted the credential still exists,
+- asserted `asset_delete_rejected` is audited,
+- asserted no binding-removal audit event is emitted.
+
+Follow-up verification command:
+
+```bash
+/tmp/smartops-test-venv/bin/python -m pytest -q tests/test_center_credentials_bindings.py tests/test_asset_management.py
+```
+
+Follow-up result:
+
+- `25 passed`
+- exit code `0`
+
+## Historical Note
 
 I ran one adjacent legacy-behavior test during self-review:
 
@@ -90,4 +116,4 @@ I ran one adjacent legacy-behavior test during self-review:
 
 It now fails because that older test still expects deleting an asset with a legacy/default credential relationship to return `204`, while the new product rule blocks deletion with `409` when any credential binding exists.
 
-This neighboring expectation is outside the briefed scope and outside the required verification command, so I did not modify it here. The bounded fix is complete for the requested preflight path, but the broader suite likely needs follow-up alignment on legacy asset deletion semantics.
+This neighboring expectation originally sat outside the first bounded change. The follow-up work above now brings that legacy test into line with the confirmed product rule.
