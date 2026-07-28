@@ -59,3 +59,17 @@
 
 - PostgreSQL behavior is verified by SQL compilation because no live PostgreSQL service is required or available for this task.
 - Full-suite warnings are existing Starlette/httpx deprecation warnings; no test failures occurred.
+
+## Final Recovery Hardening
+
+- Retryable publications now use the same 120-second stale-delivery recovery window as queued tasks, so messages accepted by Redis but never consumed are republished.
+- Heartbeat rejection, exceptions, and deadline expiry are visible to the Worker, prevent successful completion, and return the task to the durable retry policy.
+- Production heartbeat calls apply transaction-local PostgreSQL statement and lock timeouts, or SQLite `busy_timeout`; Worker shutdown waits are bounded.
+- Heartbeat timing configuration is validated before task claim, so invalid configuration cannot strand a task in `running`.
+
+## Final Verification
+
+- Agent Runtime suite: `63 passed`.
+- Full Python suite: `403 passed`, with only existing Starlette/httpx deprecation warnings.
+- Final independent review: `Spec: APPROVED`, `Quality: APPROVED`.
+- Live PostgreSQL lock contention remains a deployment acceptance check; SQL generation and transaction ownership are covered in automated tests.
