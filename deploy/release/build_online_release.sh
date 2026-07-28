@@ -58,7 +58,14 @@ for compose_file in docker-compose.yaml docker-compose.center.yaml; do
   if ! awk -v service="$agent_runtime_service" -v expected="$expected_runtime_command" '
     $0 == "  " service ":" {in_service = 1; found_service = 1; next}
     in_service && /^  [[:alnum:]_-]+:/ {exit}
-    in_service && index($0, expected) {found_command = 1}
+    in_service {
+      candidate = $0
+      sub(/^[[:space:]]+/, "", candidate)
+      sub(/[[:space:]]+$/, "", candidate)
+      if (candidate == expected) {
+        found_command = 1
+      }
+    }
     END {exit !(found_service && found_command)}
   ' "$compose_path"; then
     echo "Runtime command is invalid in $compose_file." >&2

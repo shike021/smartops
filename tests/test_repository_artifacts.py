@@ -402,11 +402,13 @@ def test_online_release_rejects_runtime_compose_missing_from_manifest(tmp_path) 
 def test_online_release_rejects_runtime_queue_outside_runtime_service(tmp_path) -> None:
     fixture_root = _agent_runtime_release_fixture(tmp_path)
     compose_path = fixture_root / "deploy/docker-compose/docker-compose.center.yaml"
+    expected_command = 'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]'
     compose_source = compose_path.read_text().replace(
-        'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]',
-        'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "wrong-queue"]',
+        expected_command,
+        f'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "wrong-queue"]'
+        f"\n    # {expected_command}",
     )
-    compose_path.write_text(f'{compose_source}\n# unrelated marker: "agent-runtime"\n')
+    compose_path.write_text(compose_source)
 
     result = subprocess.run(
         ["sh", str(fixture_root / "deploy/release/build_online_release.sh"), str(tmp_path / "output")],
