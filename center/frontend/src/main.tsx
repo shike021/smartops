@@ -58,6 +58,7 @@ import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import { UserManagement } from './users/UserManagement';
 import { MessageIntegration } from './im/MessageIntegration';
+import { CommandHero, MetricCard } from './overview/OverviewSummary';
 import { formatChinaTime } from './time';
 import './styles.css';
 
@@ -759,20 +760,9 @@ type RenderContext = {
   roleLabel: string;
 };
 
-type MetricTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger';
-
-type MetricCardProps = {
-  title: string;
-  value: React.ReactNode;
-  suffix?: React.ReactNode;
-  hint: React.ReactNode;
-  tone?: MetricTone;
-  loading?: boolean;
-  onClick?: () => void;
-};
-
-function renderCommandHero(ctx: RenderContext) {
-  const overview = ctx.payload.overview;
+function renderCenterSection(ctx: RenderContext) {
+  const { section, payload, loading } = ctx;
+  const overview = payload.overview;
   const highRisk = overview?.incident_summary.by_severity.high ?? 0;
   const pendingApproval = overview?.approval_summary.pending ?? 0;
   const failedActions = overview?.action_summary.failed ?? 0;
@@ -780,67 +770,6 @@ function renderCommandHero(ctx: RenderContext) {
   const assetTotal = overview?.asset_summary.total ?? 0;
   const assetLimit = overview?.asset_summary.limit ?? overview?.license.max_assets ?? 0;
   const assetPercent = assetLimit > 0 ? Math.min(100, Math.round((assetTotal / assetLimit) * 100)) : 0;
-  return (
-    <section className="ops-hero">
-      <div className="ops-hero-main">
-        <Typography.Text className="hero-kicker">SmartOps 本地中心</Typography.Text>
-        <Typography.Title level={2}>运维指挥台</Typography.Title>
-        <Typography.Paragraph>
-          采集、检测、AI 分析、审批、执行、验证一屏掌控，面向客户交付的本地运维闭环。
-        </Typography.Paragraph>
-        <Space wrap>
-          <Button type="primary" onClick={() => ctx.setActiveSection('incidents')}>处理事件</Button>
-          <Button onClick={() => ctx.setActiveSection('approvals')}>工单审批</Button>
-          <Button onClick={() => ctx.setActiveSection('collection')}>运行采集</Button>
-        </Space>
-      </div>
-      <div className="ops-hero-side">
-        <div className="hero-status-row">
-          <span>闭环效率</span>
-          <strong>{overview?.action_summary.success_rate ?? 0}%</strong>
-          <small>执行成功率</small>
-        </div>
-        <div className="hero-status-row">
-          <span>安全边界</span>
-          <strong>R1</strong>
-          <small>人工审批 / Playbook 执行</small>
-        </div>
-        <div className={`hero-status-row ${focusCount > 0 ? 'is-attention' : 'is-calm'}`}>
-          <span>今日重点</span>
-          <strong>{focusCount}</strong>
-          <small>高危、待审批、失败执行</small>
-        </div>
-        <div className="hero-status-row">
-          <span>资产额度</span>
-          <Progress percent={assetPercent} size="small" showInfo={false} />
-          <small>{assetTotal} / {assetLimit || '-'} 台</small>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function MetricCard({ title, value, suffix, hint, tone = 'neutral', loading, onClick }: MetricCardProps) {
-  const content = (
-    <>
-      <span className="metric-label">{title}</span>
-      <strong className="metric-value">
-        {loading ? '读取中' : value}
-        {suffix ? <small>{suffix}</small> : null}
-      </strong>
-      <span className="metric-hint">{hint}</span>
-    </>
-  );
-  const className = `metric-card tone-${tone}${onClick ? ' is-clickable' : ''}`;
-  if (onClick) {
-    return <button type="button" className={`${className} as-button`} onClick={onClick} disabled={loading}>{content}</button>;
-  }
-  return <div className={className} aria-busy={loading}>{content}</div>;
-}
-
-function renderCenterSection(ctx: RenderContext) {
-  const { section, payload, loading } = ctx;
-  const overview = payload.overview;
   switch (section) {
     case 'assets':
       return renderAssetSection(ctx);
@@ -870,7 +799,16 @@ function renderCenterSection(ctx: RenderContext) {
     default:
       return (
         <>
-          {renderCommandHero(ctx)}
+          <CommandHero
+            successRate={overview?.action_summary.success_rate ?? 0}
+            focusCount={focusCount}
+            assetPercent={assetPercent}
+            assetTotal={assetTotal}
+            assetLimit={assetLimit}
+            onOpenIncidents={() => ctx.setActiveSection('incidents')}
+            onOpenApprovals={() => ctx.setActiveSection('approvals')}
+            onOpenCollection={() => ctx.setActiveSection('collection')}
+          />
           {ctx.role === 'system_admin' ? renderFirstUseWizard(ctx) : null}
           <div className="summary-grid center-summary">
             <MetricCard
