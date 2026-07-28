@@ -517,7 +517,7 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
         Index("ix_agent_sessions_incident_status", "incident_id", "status"),
-        CheckConstraint("session_id LIKE 'ags_%'", name="ck_agent_sessions_id_prefix"),
+        CheckConstraint("substr(session_id, 1, 4) = 'ags_'", name="ck_agent_sessions_id_prefix"),
         CheckConstraint(
             f"status IN ({', '.join(repr(status) for status in AGENT_SESSION_STATUSES)})",
             name="ck_agent_sessions_status",
@@ -551,7 +551,7 @@ class AgentTask(Base):
     __table_args__ = (
         Index("ix_agent_tasks_dispatch", "status", "next_attempt_at"),
         UniqueConstraint("task_id", "session_id", name="uq_agent_tasks_task_session"),
-        CheckConstraint("task_id LIKE 'agtask_%'", name="ck_agent_tasks_id_prefix"),
+        CheckConstraint("substr(task_id, 1, 7) = 'agtask_'", name="ck_agent_tasks_id_prefix"),
         CheckConstraint(
             f"agent_type IN ({', '.join(repr(agent_type) for agent_type in AGENT_TYPES)})",
             name="ck_agent_tasks_agent_type",
@@ -593,7 +593,7 @@ class AgentStep(Base):
             ["agent_tasks.task_id", "agent_tasks.session_id"],
             name="fk_agent_steps_task_session",
         ),
-        CheckConstraint("step_id LIKE 'agstep_%'", name="ck_agent_steps_id_prefix"),
+        CheckConstraint("substr(step_id, 1, 7) = 'agstep_'", name="ck_agent_steps_id_prefix"),
         CheckConstraint(
             f"agent_type IN ({', '.join(repr(agent_type) for agent_type in AGENT_TYPES)})",
             name="ck_agent_steps_agent_type",
@@ -619,7 +619,7 @@ class AgentEvent(Base):
     __table_args__ = (
         UniqueConstraint("session_id", "sequence", name="uq_agent_events_session_sequence"),
         Index("ix_agent_events_session_sequence", "session_id", "sequence"),
-        CheckConstraint("event_id LIKE 'agevt_%'", name="ck_agent_events_id_prefix"),
+        CheckConstraint("substr(event_id, 1, 6) = 'agevt_'", name="ck_agent_events_id_prefix"),
         CheckConstraint("sequence > 0", name="ck_agent_events_sequence_positive"),
         CheckConstraint(
             f"producer IN ({', '.join(repr(agent_type) for agent_type in AGENT_TYPES)})",
@@ -642,7 +642,7 @@ class AgentToolCall(Base):
     __tablename__ = "agent_tool_calls"
     __table_args__ = (
         Index("ix_agent_tool_calls_step_created", "step_id", "created_at"),
-        CheckConstraint("tool_call_id LIKE 'agtc_%'", name="ck_agent_tool_calls_id_prefix"),
+        CheckConstraint("substr(tool_call_id, 1, 5) = 'agtc_'", name="ck_agent_tool_calls_id_prefix"),
         CheckConstraint("risk_level IN ('R0', 'R1', 'R2', 'R3')", name="ck_agent_tool_calls_risk_level"),
     )
 

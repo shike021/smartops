@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -54,6 +55,7 @@ SECRET_FIELD_NAMES = frozenset(
         "token",
     }
 )
+SAFE_RUNTIME_METADATA_FIELD_NAMES = frozenset({"completion_tokens", "prompt_tokens", "token_count", "total_tokens"})
 
 AgentType = Literal[
     "supervisor",
@@ -91,14 +93,23 @@ def ensure_safe_runtime_payload(value: Any, *, path: str = "payload") -> None:
 
     if isinstance(value, dict):
         for key, nested_value in value.items():
-            normalized_key = str(key).lower().replace("-", "_").replace(" ", "_")
+            normalized_key = _normalize_runtime_field_name(key)
             nested_path = f"{path}.{key}"
-            if normalized_key in SECRET_FIELD_NAMES:
+            if normalized_key not in SAFE_RUNTIME_METADATA_FIELD_NAMES and _is_secret_like_field_name(normalized_key):
                 raise ValueError(f"secret-like field is not allowed in agent runtime data: {nested_path}")
             ensure_safe_runtime_payload(nested_value, path=nested_path)
     elif isinstance(value, list):
         for index, nested_value in enumerate(value):
             ensure_safe_runtime_payload(nested_value, path=f"{path}[{index}]")
+
+
+def _normalize_runtime_field_name(value: object) -> str:
+    raw_value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(value))
+    return re.sub(r"[^a-z0-9]+", "_", raw_value.lower()).strip("_")
+
+
+def _is_secret_like_field_name(normalized_key: str) -> bool:
+    return normalized_key in SECRET_FIELD_NAMES or bool(set(normalized_key.split("_")) & SECRET_FIELD_NAMES)
 
 
 def new_agent_id(prefix: Literal["ags_", "agtask_", "agstep_", "agevt_", "agtc_"]) -> str:

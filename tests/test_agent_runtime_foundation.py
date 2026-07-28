@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timezone
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -8,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, StatementError
 
 from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
-from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
+from center.backend.app.db.session import create_engine_for_url, create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import AgentEvent, AgentSession, AgentStep, AgentTask, AgentToolCall
 
 
@@ -68,6 +69,16 @@ def test_agent_event_envelope_rejects_nested_secret_like_payloads() -> None:
             payload={"connection": {"api_key": "never-store-me"}},
         )
 
+    with pytest.raises(ValidationError, match="secret-like field"):
+        AgentEventEnvelope(
+            event_id="agevt_2",
+            session_id="ags_1",
+            event_type="task.created",
+            producer="supervisor",
+            correlation_id="inc_1",
+            payload={"connection": {"clientSecret": "never-store-me", "ssh_key": "never-store-me"}},
+        )
+
 
 def test_agent_ids_use_runtime_prefixes() -> None:
     assert new_agent_id("ags_").startswith("ags_")
@@ -82,7 +93,6 @@ def test_agent_task_idempotency_key_is_unique() -> None:
     initialize_database(engine)
 
     with session_factory() as session:
-        session.execute(text("PRAGMA foreign_keys=ON"))
         _add_session(session)
         session.add_all(
             [
@@ -139,11 +149,10 @@ def test_agent_event_sequence_is_unique_within_a_session() -> None:
 
 
 def test_agent_step_cannot_reference_a_task_from_another_session() -> None:
-    engine, session_factory = create_sqlite_memory_session_factory()
+    engine, session_factory = create_sqlite_memory_session_factory(enforce_foreign_keys=True)
     initialize_database(engine)
 
     with session_factory() as session:
-        session.execute(text("PRAGMA foreign_keys=ON"))
         _add_session(session)
         session.add(
             AgentSession(
@@ -177,6 +186,13 @@ def test_agent_step_cannot_reference_a_task_from_another_session() -> None:
         )
         with pytest.raises(IntegrityError):
             session.commit()
+
+
+def test_center_sqlite_database_connections_enable_foreign_keys(tmp_path: Path) -> None:
+    engine = create_engine_for_url(f"sqlite+pysqlite:///{tmp_path / 'center.db'}")
+
+    with engine.connect() as connection:
+        assert connection.scalar(text("PRAGMA foreign_keys")) == 1
 
 
 def test_agent_runtime_models_reject_secret_like_json_before_persistence() -> None:
@@ -219,6 +235,26 @@ def test_agent_runtime_models_enforce_agent_type_status_and_prefixes() -> None:
             session.commit()
 
 
+def test_agent_runtime_model_prefix_checks_require_literal_underscores() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            AgentSession(
+                session_id="agsXnot-a-runtime-id",
+                kind="incident_remediation",
+                goal="Investigate incident inc_1",
+                trigger_source="incident",
+                asset_ids=[],
+                runtime_mode="shadow",
+                status="created",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
 def test_agent_steps_and_tool_calls_reference_durable_runtime_rows() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -248,7 +284,11 @@ def test_agent_steps_and_tool_calls_reference_durable_runtime_rows() -> None:
             input_hash="abc123",
             status="succeeded",
         )
-        session.add_all([task, step, tool_call])
+        session.add(task)
+        session.commit()
+        session.add(step)
+        session.commit()
+        session.add(tool_call)
         session.commit()
 
         assert session.get(AgentToolCall, "agtc_1").tool_name == "asset.read"

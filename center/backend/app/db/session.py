@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -26,21 +26,46 @@ def database_url_from_env(default: str = "sqlite+pysqlite:///./smartops-center.d
 def create_engine_for_url(database_url: str | None = None) -> Engine:
     url = database_url or database_url_from_env()
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, connect_args=connect_args, future=True)
+    return _create_configured_engine(url, connect_args=connect_args, enforce_sqlite_foreign_keys=True)
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
 
 
-def create_sqlite_memory_session_factory() -> tuple[Engine, sessionmaker[Session]]:
-    engine = create_engine(
+def create_sqlite_memory_session_factory(
+    *, enforce_foreign_keys: bool = False
+) -> tuple[Engine, sessionmaker[Session]]:
+    """Create the legacy SQLite test helper, optionally with production FK semantics."""
+
+    engine = _create_configured_engine(
         "sqlite+pysqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
-        future=True,
+        enforce_sqlite_foreign_keys=enforce_foreign_keys,
     )
     return engine, create_session_factory(engine)
+
+
+def _create_configured_engine(
+    database_url: str,
+    *,
+    enforce_sqlite_foreign_keys: bool = False,
+    **kwargs: object,
+) -> Engine:
+    engine = create_engine(database_url, future=True, **kwargs)
+    if enforce_sqlite_foreign_keys and engine.dialect.name == "sqlite":
+        event.listen(engine, "connect", _enable_sqlite_foreign_keys)
+    return engine
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
+    del connection_record
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
 
 
 def initialize_database(engine: Engine) -> None:

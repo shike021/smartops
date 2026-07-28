@@ -43,6 +43,16 @@ def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_pat
     assert "ix_agent_tasks_dispatch" in task_indexes
     task_unique_constraints = {item["name"] for item in inspector.get_unique_constraints("agent_tasks")}
     assert "uq_agent_tasks_task_session" in task_unique_constraints
+    session_checks = {item["name"]: item["sqltext"] for item in inspector.get_check_constraints("agent_sessions")}
+    assert "substr(session_id, 1, 4)" in session_checks["ck_agent_sessions_id_prefix"].lower()
+    task_checks = {item["name"]: item["sqltext"] for item in inspector.get_check_constraints("agent_tasks")}
+    assert "substr(task_id, 1, 7)" in task_checks["ck_agent_tasks_id_prefix"].lower()
+    step_checks = {item["name"]: item["sqltext"] for item in inspector.get_check_constraints("agent_steps")}
+    assert "substr(step_id, 1, 7)" in step_checks["ck_agent_steps_id_prefix"].lower()
+    event_checks = {item["name"]: item["sqltext"] for item in inspector.get_check_constraints("agent_events")}
+    assert "substr(event_id, 1, 6)" in event_checks["ck_agent_events_id_prefix"].lower()
+    tool_checks = {item["name"]: item["sqltext"] for item in inspector.get_check_constraints("agent_tool_calls")}
+    assert "substr(tool_call_id, 1, 5)" in tool_checks["ck_agent_tool_calls_id_prefix"].lower()
     event_unique_constraints = {item["name"] for item in inspector.get_unique_constraints("agent_events")}
     assert "uq_agent_events_session_sequence" in event_unique_constraints
 
