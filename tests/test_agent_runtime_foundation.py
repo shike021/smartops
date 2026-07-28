@@ -4,7 +4,8 @@ from datetime import timezone
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, StatementError
 
 from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
@@ -56,6 +57,18 @@ def test_agent_event_envelope_is_strict_and_uses_utc() -> None:
         AgentEventEnvelope(**envelope.model_dump(), ignored_field=True)
 
 
+def test_agent_event_envelope_rejects_nested_secret_like_payloads() -> None:
+    with pytest.raises(ValidationError, match="secret-like field"):
+        AgentEventEnvelope(
+            event_id="agevt_1",
+            session_id="ags_1",
+            event_type="task.created",
+            producer="supervisor",
+            correlation_id="inc_1",
+            payload={"connection": {"api_key": "never-store-me"}},
+        )
+
+
 def test_agent_ids_use_runtime_prefixes() -> None:
     assert new_agent_id("ags_").startswith("ags_")
     assert new_agent_id("agtask_").startswith("agtask_")
@@ -69,6 +82,7 @@ def test_agent_task_idempotency_key_is_unique() -> None:
     initialize_database(engine)
 
     with session_factory() as session:
+        session.execute(text("PRAGMA foreign_keys=ON"))
         _add_session(session)
         session.add_all(
             [
@@ -119,6 +133,87 @@ def test_agent_event_sequence_is_unique_within_a_session() -> None:
                     correlation_id="inc_1",
                 ),
             ]
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_agent_step_cannot_reference_a_task_from_another_session() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.execute(text("PRAGMA foreign_keys=ON"))
+        _add_session(session)
+        session.add(
+            AgentSession(
+                session_id="ags_2",
+                kind="incident_remediation",
+                goal="Investigate incident inc_2",
+                trigger_source="incident",
+                asset_ids=[],
+                runtime_mode="shadow",
+                status="created",
+            )
+        )
+        session.add(
+            AgentTask(
+                task_id="agtask_1",
+                session_id="ags_1",
+                agent_type="supervisor",
+                objective="plan",
+                idempotency_key="incident:inc_1:rev:1",
+            )
+        )
+        session.commit()
+        session.add(
+            AgentStep(
+                step_id="agstep_1",
+                session_id="ags_2",
+                task_id="agtask_1",
+                agent_type="supervisor",
+                status="running",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_agent_runtime_models_reject_secret_like_json_before_persistence() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        _add_session(session)
+        session.add(
+            AgentTask(
+                task_id="agtask_1",
+                session_id="ags_1",
+                agent_type="supervisor",
+                objective="plan",
+                input_refs={"credential": {"private_key": "do-not-store"}},
+                idempotency_key="incident:inc_1:rev:1",
+            )
+        )
+        with pytest.raises(StatementError, match="secret-like field"):
+            session.commit()
+
+
+def test_agent_runtime_models_enforce_agent_type_status_and_prefixes() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.add(
+            AgentSession(
+                session_id="wrong_1",
+                kind="incident_remediation",
+                goal="Investigate incident inc_1",
+                trigger_source="incident",
+                asset_ids=[],
+                runtime_mode="shadow",
+                status="not-a-status",
+            )
         )
         with pytest.raises(IntegrityError):
             session.commit()

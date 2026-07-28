@@ -41,11 +41,18 @@ def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_pat
 
     task_indexes = {index["name"] for index in inspector.get_indexes("agent_tasks")}
     assert "ix_agent_tasks_dispatch" in task_indexes
+    task_unique_constraints = {item["name"] for item in inspector.get_unique_constraints("agent_tasks")}
+    assert "uq_agent_tasks_task_session" in task_unique_constraints
     event_unique_constraints = {item["name"] for item in inspector.get_unique_constraints("agent_events")}
     assert "uq_agent_events_session_sequence" in event_unique_constraints
 
     task_foreign_keys = inspector.get_foreign_keys("agent_tasks")
     assert any(item["referred_table"] == "agent_sessions" for item in task_foreign_keys)
+    step_foreign_keys = inspector.get_foreign_keys("agent_steps")
+    assert any(
+        item["referred_table"] == "agent_tasks" and item["constrained_columns"] == ["task_id", "session_id"]
+        for item in step_foreign_keys
+    )
     tool_call_foreign_keys = inspector.get_foreign_keys("agent_tool_calls")
     assert any(item["referred_table"] == "agent_steps" for item in tool_call_foreign_keys)
 

@@ -40,6 +40,12 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["incident_id"], ["incidents.incident_id"]),
+        sa.CheckConstraint("session_id LIKE 'ags_%'", name="ck_agent_sessions_id_prefix"),
+        sa.CheckConstraint(
+            "status IN ('created', 'running', 'waiting_approval', 'waiting_retry', 'verifying', "
+            "'completed', 'blocked', 'failed', 'cancelled')",
+            name="ck_agent_sessions_status",
+        ),
     )
     op.create_index("ix_agent_sessions_incident_status", "agent_sessions", ["incident_id", "status"])
 
@@ -65,6 +71,17 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["session_id"], ["agent_sessions.session_id"]),
         sa.UniqueConstraint("idempotency_key", name="uq_agent_tasks_idempotency_key"),
+        sa.UniqueConstraint("task_id", "session_id", name="uq_agent_tasks_task_session"),
+        sa.CheckConstraint("task_id LIKE 'agtask_%'", name="ck_agent_tasks_id_prefix"),
+        sa.CheckConstraint(
+            "agent_type IN ('supervisor', 'observation', 'detection', 'diagnosis', 'approval', "
+            "'execution_verification', 'interaction')",
+            name="ck_agent_tasks_agent_type",
+        ),
+        sa.CheckConstraint(
+            "status IN ('queued', 'claimed', 'running', 'succeeded', 'retryable', 'failed', 'cancelled')",
+            name="ck_agent_tasks_status",
+        ),
     )
     op.create_index("ix_agent_tasks_dispatch", "agent_tasks", ["status", "next_attempt_at"])
 
@@ -84,6 +101,17 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["session_id"], ["agent_sessions.session_id"]),
         sa.ForeignKeyConstraint(["task_id"], ["agent_tasks.task_id"]),
+        sa.ForeignKeyConstraint(
+            ["task_id", "session_id"],
+            ["agent_tasks.task_id", "agent_tasks.session_id"],
+            name="fk_agent_steps_task_session",
+        ),
+        sa.CheckConstraint("step_id LIKE 'agstep_%'", name="ck_agent_steps_id_prefix"),
+        sa.CheckConstraint(
+            "agent_type IN ('supervisor', 'observation', 'detection', 'diagnosis', 'approval', "
+            "'execution_verification', 'interaction')",
+            name="ck_agent_steps_agent_type",
+        ),
     )
     op.create_index("ix_agent_steps_session_created", "agent_steps", ["session_id", "created_at"])
 
@@ -100,6 +128,13 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["session_id"], ["agent_sessions.session_id"]),
         sa.UniqueConstraint("session_id", "sequence", name="uq_agent_events_session_sequence"),
+        sa.CheckConstraint("event_id LIKE 'agevt_%'", name="ck_agent_events_id_prefix"),
+        sa.CheckConstraint("sequence > 0", name="ck_agent_events_sequence_positive"),
+        sa.CheckConstraint(
+            "producer IN ('supervisor', 'observation', 'detection', 'diagnosis', 'approval', "
+            "'execution_verification', 'interaction')",
+            name="ck_agent_events_producer",
+        ),
     )
     op.create_index("ix_agent_events_session_sequence", "agent_events", ["session_id", "sequence"])
 
@@ -118,6 +153,8 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["step_id"], ["agent_steps.step_id"]),
         sa.ForeignKeyConstraint(["audit_id"], ["system_audit_logs.audit_id"]),
+        sa.CheckConstraint("tool_call_id LIKE 'agtc_%'", name="ck_agent_tool_calls_id_prefix"),
+        sa.CheckConstraint("risk_level IN ('R0', 'R1', 'R2', 'R3')", name="ck_agent_tool_calls_risk_level"),
     )
     op.create_index("ix_agent_tool_calls_step_created", "agent_tool_calls", ["step_id", "created_at"])
 

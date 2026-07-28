@@ -2,8 +2,29 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+from center.backend.app.agents.contracts import (
+    AGENT_SESSION_STATUSES,
+    AGENT_TASK_STATUSES,
+    AGENT_TYPES,
+    ensure_safe_runtime_payload,
+)
 
 
 class Base(DeclarativeBase):
@@ -481,10 +502,26 @@ def _agent_utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class RuntimeSafeJSON(TypeDecorator):
+    """JSON storage that never accepts credentials or other secret-bearing fields."""
+
+    impl = JSON
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        ensure_safe_runtime_payload(value)
+        return value
+
+
 class AgentSession(Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
         Index("ix_agent_sessions_incident_status", "incident_id", "status"),
+        CheckConstraint("session_id LIKE 'ags_%'", name="ck_agent_sessions_id_prefix"),
+        CheckConstraint(
+            f"status IN ({', '.join(repr(status) for status in AGENT_SESSION_STATUSES)})",
+            name="ck_agent_sessions_status",
+        ),
     )
 
     session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -492,7 +529,7 @@ class AgentSession(Base):
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     trigger_source: Mapped[str] = mapped_column(String(64), nullable=False)
     incident_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("incidents.incident_id"))
-    asset_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    asset_ids: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
     evidence_revision: Mapped[int | None] = mapped_column(Integer)
     runtime_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="created")
@@ -513,13 +550,23 @@ class AgentTask(Base):
     __tablename__ = "agent_tasks"
     __table_args__ = (
         Index("ix_agent_tasks_dispatch", "status", "next_attempt_at"),
+        UniqueConstraint("task_id", "session_id", name="uq_agent_tasks_task_session"),
+        CheckConstraint("task_id LIKE 'agtask_%'", name="ck_agent_tasks_id_prefix"),
+        CheckConstraint(
+            f"agent_type IN ({', '.join(repr(agent_type) for agent_type in AGENT_TYPES)})",
+            name="ck_agent_tasks_agent_type",
+        ),
+        CheckConstraint(
+            f"status IN ({', '.join(repr(status) for status in AGENT_TASK_STATUSES)})",
+            name="ck_agent_tasks_status",
+        ),
     )
 
     task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     session_id: Mapped[str] = mapped_column(String(64), ForeignKey("agent_sessions.session_id"), nullable=False)
     agent_type: Mapped[str] = mapped_column(String(32), nullable=False)
     objective: Mapped[str] = mapped_column(Text, nullable=False)
-    input_refs: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    input_refs: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
@@ -541,6 +588,16 @@ class AgentStep(Base):
     __tablename__ = "agent_steps"
     __table_args__ = (
         Index("ix_agent_steps_session_created", "session_id", "created_at"),
+        ForeignKeyConstraint(
+            ["task_id", "session_id"],
+            ["agent_tasks.task_id", "agent_tasks.session_id"],
+            name="fk_agent_steps_task_session",
+        ),
+        CheckConstraint("step_id LIKE 'agstep_%'", name="ck_agent_steps_id_prefix"),
+        CheckConstraint(
+            f"agent_type IN ({', '.join(repr(agent_type) for agent_type in AGENT_TYPES)})",
+            name="ck_agent_steps_agent_type",
+        ),
     )
 
     step_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -548,9 +605,9 @@ class AgentStep(Base):
     task_id: Mapped[str] = mapped_column(String(64), ForeignKey("agent_tasks.task_id"), nullable=False)
     agent_type: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
-    input_summary: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
-    decision: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
-    output_summary: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    input_summary: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    decision: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    output_summary: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
     model_workload: Mapped[str | None] = mapped_column(String(64))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -562,6 +619,12 @@ class AgentEvent(Base):
     __table_args__ = (
         UniqueConstraint("session_id", "sequence", name="uq_agent_events_session_sequence"),
         Index("ix_agent_events_session_sequence", "session_id", "sequence"),
+        CheckConstraint("event_id LIKE 'agevt_%'", name="ck_agent_events_id_prefix"),
+        CheckConstraint("sequence > 0", name="ck_agent_events_sequence_positive"),
+        CheckConstraint(
+            f"producer IN ({', '.join(repr(agent_type) for agent_type in AGENT_TYPES)})",
+            name="ck_agent_events_producer",
+        ),
     )
 
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -569,7 +632,7 @@ class AgentEvent(Base):
     sequence: Mapped[int] = mapped_column(Integer, nullable=False)
     event_type: Mapped[str] = mapped_column(String(128), nullable=False)
     producer: Mapped[str] = mapped_column(String(32), nullable=False)
-    payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    payload: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
     correlation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     causation_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_agent_utcnow)
@@ -579,6 +642,8 @@ class AgentToolCall(Base):
     __tablename__ = "agent_tool_calls"
     __table_args__ = (
         Index("ix_agent_tool_calls_step_created", "step_id", "created_at"),
+        CheckConstraint("tool_call_id LIKE 'agtc_%'", name="ck_agent_tool_calls_id_prefix"),
+        CheckConstraint("risk_level IN ('R0', 'R1', 'R2', 'R3')", name="ck_agent_tool_calls_risk_level"),
     )
 
     tool_call_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -587,7 +652,7 @@ class AgentToolCall(Base):
     tool_version: Mapped[str] = mapped_column(String(64), nullable=False)
     risk_level: Mapped[str] = mapped_column(String(16), nullable=False)
     input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    output_summary: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    output_summary: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     audit_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("system_audit_logs.audit_id"))
