@@ -52,13 +52,37 @@ def dispatch_agent_tasks(
 
 
 def _dispatchable_tasks_statement(now: datetime, stale_before: datetime, *, dialect_name: str):
-    publication_due = AgentTask.last_enqueued_at.is_(None) | (AgentTask.last_enqueued_at <= stale_before)
     statement = (
         select(AgentTask.task_id)
         .where(
-            publication_due,
-            (AgentTask.status == "queued")
-            | ((AgentTask.status == "retryable") & (AgentTask.next_attempt_at <= now)),
+            _dispatchable_task_predicate(now, stale_before),
+        )
+        .order_by(AgentTask.priority, AgentTask.created_at, AgentTask.task_id)
+    )
+    if dialect_name == "postgresql":
+        statement = statement.with_for_update(skip_locked=True)
+    return statement
+
+
+def _dispatchable_task_predicate(now: datetime, stale_before: datetime):
+    queued_publication_due = AgentTask.last_enqueued_at.is_(None) | (AgentTask.last_enqueued_at <= stale_before)
+    retry_publication_due = AgentTask.last_enqueued_at.is_(None) | (
+        AgentTask.last_enqueued_at < AgentTask.next_attempt_at
+    )
+    return ((AgentTask.status == "queued") & queued_publication_due) | (
+        (AgentTask.status == "retryable")
+        & (AgentTask.next_attempt_at <= now)
+        & retry_publication_due
+    )
+
+
+def _expired_leases_statement(now: datetime, *, dialect_name: str):
+    statement = (
+        select(AgentTask.task_id, AgentTask.attempts, AgentTask.max_attempts)
+        .where(
+            AgentTask.status.in_(("claimed", "running")),
+            AgentTask.lease_expires_at.is_not(None),
+            AgentTask.lease_expires_at < now,
         )
         .order_by(AgentTask.priority, AgentTask.created_at, AgentTask.task_id)
     )
@@ -68,16 +92,40 @@ def _dispatchable_tasks_statement(now: datetime, stale_before: datetime, *, dial
 
 
 def _recover_expired_leases(session: Session, now: datetime) -> None:
+    expired_rows = list(
+        session.execute(
+            _expired_leases_statement(now, dialect_name=session.get_bind().dialect.name)
+        )
+    )
+    retryable_task_ids = [row.task_id for row in expired_rows if row.attempts < row.max_attempts]
+    exhausted_task_ids = [row.task_id for row in expired_rows if row.attempts >= row.max_attempts]
+    _recover_expired_task_ids(session, retryable_task_ids, now, status="retryable", next_attempt_at=now)
+    _recover_expired_task_ids(session, exhausted_task_ids, now, status="failed", next_attempt_at=None)
+    session.commit()
+    session.expire_all()
+
+
+def _recover_expired_task_ids(
+    session: Session,
+    task_ids: list[str],
+    now: datetime,
+    *,
+    status: str,
+    next_attempt_at: datetime | None,
+) -> None:
+    if not task_ids:
+        return
     session.execute(
         update(AgentTask)
         .where(
+            AgentTask.task_id.in_(task_ids),
             AgentTask.status.in_(("claimed", "running")),
             AgentTask.lease_expires_at.is_not(None),
             AgentTask.lease_expires_at < now,
         )
         .values(
-            status="retryable",
-            next_attempt_at=now,
+            status=status,
+            next_attempt_at=next_attempt_at,
             last_enqueued_at=None,
             lease_token=None,
             lease_expires_at=None,
@@ -86,8 +134,6 @@ def _recover_expired_leases(session: Session, now: datetime) -> None:
         )
         .execution_options(synchronize_session=False)
     )
-    session.commit()
-    session.expire_all()
 
 
 def _claim_publication(session: Session, task_id: str, now: datetime, stale_before: datetime) -> bool:
@@ -95,8 +141,7 @@ def _claim_publication(session: Session, task_id: str, now: datetime, stale_befo
         update(AgentTask)
         .where(
             AgentTask.task_id == task_id,
-            AgentTask.status.in_(("queued", "retryable")),
-            AgentTask.last_enqueued_at.is_(None) | (AgentTask.last_enqueued_at <= stale_before),
+            _dispatchable_task_predicate(now, stale_before),
         )
         .values(last_enqueued_at=now)
         .execution_options(synchronize_session=False)

@@ -82,6 +82,24 @@ def test_heartbeat_extends_lease_and_retryable_failure_uses_exponential_backoff(
         assert claimed_again.attempts == 2
 
 
+def test_retryable_failure_clears_prior_publication_claim() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    session_factory, repository_for = _repository(now)
+    with session_factory() as session:
+        repo = repository_for(session)
+        task = repo.enqueue_task(_session(repo), "diagnosis", "diagnose", {}, "task:published")
+        task.last_enqueued_at = now
+        session.commit()
+        claimed = repo.claim_task(task.task_id)
+
+        assert claimed is not None
+        retried = repo.fail_task(task.task_id, claimed.lease_token, retryable=True, error_category="TimeoutError")
+
+        assert retried is not None
+        assert retried.status == "retryable"
+        assert retried.last_enqueued_at is None
+
+
 def test_max_attempts_turns_retryable_failure_into_terminal_failure() -> None:
     now = datetime(2026, 7, 28, tzinfo=timezone.utc)
     session_factory, repository_for = _repository(now)
@@ -95,6 +113,24 @@ def test_max_attempts_turns_retryable_failure_into_terminal_failure() -> None:
         assert failed is not None
         assert failed.status == "failed"
         assert failed.error_category == "upstream_timeout"
+
+
+def test_claim_task_terminally_fails_exhausted_task() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    session_factory, repository_for = _repository(now)
+    with session_factory() as session:
+        repo = repository_for(session)
+        task = repo.enqueue_task(_session(repo), "diagnosis", "diagnose", {}, "task:exhausted", max_attempts=1)
+        task.status = "retryable"
+        task.attempts = 1
+        task.next_attempt_at = now
+        session.commit()
+
+        assert repo.claim_task(task.task_id) is None
+        exhausted = session.get(AgentTask, task.task_id)
+        assert exhausted is not None
+        assert exhausted.status == "failed"
+        assert exhausted.next_attempt_at is None
 
 
 def test_session_version_compare_and_set_rejects_stale_writer() -> None:

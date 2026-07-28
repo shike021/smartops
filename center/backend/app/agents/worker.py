@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -15,6 +17,9 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - unit tests do not require worker dependencies.
     dramatiq = None
     RedisBroker = None
+
+
+DEFAULT_AGENT_HEARTBEAT_INTERVAL_SECONDS = 30.0
 
 
 def configure_agent_broker(
@@ -35,14 +40,24 @@ def run_agent_task_worker(
     session: Session,
     task_id: str,
     dispatcher: AgentDispatcher,
+    *,
+    heartbeat: Callable[[str, str], bool] | None = None,
+    heartbeat_interval_seconds: float = DEFAULT_AGENT_HEARTBEAT_INTERVAL_SECONDS,
 ) -> dict[str, Any]:
     repository = AgentRuntimeRepository(session)
     claimed = repository.claim_task(task_id)
     if claimed is None:
         return {"task_id": task_id, "status": "ignored"}
+    heartbeat_stop, heartbeat_thread = _start_periodic_heartbeat(
+        task_id,
+        claimed.lease_token,
+        heartbeat,
+        heartbeat_interval_seconds,
+    )
     try:
         output_summary = dispatcher.dispatch(claimed)
     except Exception as exc:
+        _stop_periodic_heartbeat(heartbeat_stop, heartbeat_thread)
         session.rollback()
         repository.fail_task(
             task_id,
@@ -51,6 +66,7 @@ def run_agent_task_worker(
             error_category=type(exc).__name__,
         )
         raise
+    _stop_periodic_heartbeat(heartbeat_stop, heartbeat_thread)
     if not repository.complete_task(task_id, claimed.lease_token, output_summary):
         raise RuntimeError(f"agent task lease was lost before completion: {task_id}")
     return {"task_id": task_id, "status": "succeeded"}
@@ -60,9 +76,65 @@ def get_agent_dispatcher() -> AgentDispatcher:
     return AgentDispatcher({})
 
 
-def execute_agent_task_message(task_id: str) -> dict[str, Any]:
-    with SessionLocal() as session:
-        return run_agent_task_worker(session, task_id, get_agent_dispatcher())
+def execute_agent_task_message(
+    task_id: str,
+    *,
+    dispatcher: AgentDispatcher | None = None,
+    session_factory: Callable[[], Session] = SessionLocal,
+    heartbeat_interval_seconds: float = DEFAULT_AGENT_HEARTBEAT_INTERVAL_SECONDS,
+) -> dict[str, Any]:
+    with session_factory() as session:
+        return run_agent_task_worker(
+            session,
+            task_id,
+            dispatcher or get_agent_dispatcher(),
+            heartbeat=lambda claimed_task_id, lease_token: _heartbeat_agent_task(
+                claimed_task_id,
+                lease_token,
+                session_factory=session_factory,
+            ),
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+        )
+
+
+def _heartbeat_agent_task(
+    task_id: str,
+    lease_token: str,
+    *,
+    session_factory: Callable[[], Session],
+) -> bool:
+    with session_factory() as heartbeat_session:
+        return AgentRuntimeRepository(heartbeat_session).heartbeat_task(task_id, lease_token)
+
+
+def _start_periodic_heartbeat(
+    task_id: str,
+    lease_token: str,
+    heartbeat: Callable[[str, str], bool] | None,
+    interval_seconds: float,
+) -> tuple[threading.Event | None, threading.Thread | None]:
+    if heartbeat is None:
+        return None, None
+    if interval_seconds <= 0:
+        raise ValueError("heartbeat interval must be greater than zero")
+
+    stop = threading.Event()
+
+    def send_heartbeats() -> None:
+        while not stop.wait(interval_seconds):
+            if not heartbeat(task_id, lease_token):
+                return
+
+    thread = threading.Thread(target=send_heartbeats, name=f"agent-heartbeat-{task_id}", daemon=True)
+    thread.start()
+    return stop, thread
+
+
+def _stop_periodic_heartbeat(stop: threading.Event | None, thread: threading.Thread | None) -> None:
+    if stop is None or thread is None:
+        return
+    stop.set()
+    thread.join()
 
 
 def enqueue_agent_task(task_id: str) -> None:

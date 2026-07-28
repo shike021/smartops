@@ -198,9 +198,67 @@ def test_agent_scheduler_dispatches_due_retryable_task_and_recovers_expired_runn
         assert recovered.next_attempt_at == now.replace(tzinfo=None)
 
 
+def test_agent_scheduler_dispatches_retry_when_backoff_is_due_despite_recent_delivery() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    retry_at = now + timedelta(seconds=2)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_agent_task(
+            session,
+            task_id="agtask_backoff",
+            status="retryable",
+            next_attempt_at=retry_at,
+            last_enqueued_at=now,
+        )
+
+        dispatched = agent_scheduler.dispatch_agent_tasks(session, retry_at, enqueue)
+
+        assert dispatched == ["agtask_backoff"]
+        assert enqueue.calls == dispatched
+
+
+def test_agent_scheduler_terminally_fails_expired_exhausted_task() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_agent_task(
+            session,
+            task_id="agtask_expired_exhausted",
+            status="running",
+            attempts=3,
+            max_attempts=3,
+            lease_token="agtc_expired",
+            lease_expires_at=now - timedelta(seconds=1),
+        )
+
+        assert agent_scheduler.dispatch_agent_tasks(session, now, enqueue) == []
+        recovered = session.get(AgentTask, "agtask_expired_exhausted")
+        assert recovered is not None
+        assert recovered.status == "failed"
+        assert recovered.next_attempt_at is None
+        assert recovered.lease_token is None
+
+
 def test_agent_dispatch_query_uses_skip_locked_only_for_postgresql() -> None:
     now = datetime(2026, 7, 28, tzinfo=timezone.utc)
     statement = agent_scheduler._dispatchable_tasks_statement(now, now - timedelta(seconds=120), dialect_name="postgresql")
+
+    postgres_sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    sqlite_sql = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+
+    assert "FOR UPDATE SKIP LOCKED" in postgres_sql
+    assert "FOR UPDATE" not in sqlite_sql
+
+
+def test_agent_expired_lease_query_uses_skip_locked_only_for_postgresql() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    statement = agent_scheduler._expired_leases_statement(now, dialect_name="postgresql")
 
     postgres_sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     sqlite_sql = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
@@ -399,6 +457,51 @@ def test_only_one_scheduler_can_claim_the_same_queued_run_for_publication() -> N
         assert CollectionRunRepository(second).claim_enqueue(
             "run_claim_once", now, stale_before=now - timedelta(seconds=120)
         ) is False
+
+
+def test_two_agent_schedulers_publish_due_retryable_task_once(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = create_engine(
+        f"sqlite+pysqlite:///{tmp_path / 'agent-scheduler-race.db'}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+        future=True,
+    )
+    with engine.begin() as connection:
+        connection.execute(text("PRAGMA journal_mode=WAL"))
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    with session_factory() as session:
+        _add_agent_task(
+            session,
+            task_id="agtask_publish_race",
+            status="retryable",
+            next_attempt_at=now,
+            last_enqueued_at=now - timedelta(seconds=1),
+        )
+
+    barrier = Barrier(2)
+    original_claim = agent_scheduler._claim_publication
+
+    def claim_after_both_schedulers_select(session, task_id, current, stale_before):
+        barrier.wait()
+        return original_claim(session, task_id, current, stale_before)
+
+    monkeypatch.setattr(agent_scheduler, "_claim_publication", claim_after_both_schedulers_select)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    def dispatch() -> list[str]:
+        with session_factory() as session:
+            return agent_scheduler.dispatch_agent_tasks(session, now, enqueue)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result() for future in (pool.submit(dispatch), pool.submit(dispatch))]
+
+    assert sum(len(result) for result in results) == 1
+    assert enqueue.calls == ["agtask_publish_race"]
+    with session_factory() as session:
+        task = session.get(AgentTask, "agtask_publish_race")
+        assert task is not None
+        assert task.last_enqueued_at == now.replace(tzinfo=None)
 
 
 def test_one_publish_failure_does_not_block_other_due_jobs() -> None:
@@ -763,8 +866,11 @@ def _add_agent_task(
     task_id: str,
     status: str,
     next_attempt_at: datetime | None = None,
+    last_enqueued_at: datetime | None = None,
     lease_token: str | None = None,
     lease_expires_at: datetime | None = None,
+    attempts: int = 0,
+    max_attempts: int = 3,
 ) -> None:
     session_id = f"ags_{task_id.removeprefix('agtask_')}"
     session.add(
@@ -787,7 +893,10 @@ def _add_agent_task(
             input_refs={"incident_ref": "inc_1"},
             idempotency_key=f"idempotency:{task_id}",
             status=status,
+            attempts=attempts,
+            max_attempts=max_attempts,
             next_attempt_at=next_attempt_at,
+            last_enqueued_at=last_enqueued_at,
             lease_token=lease_token,
             lease_expires_at=lease_expires_at,
         )

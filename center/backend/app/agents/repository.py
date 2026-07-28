@@ -106,6 +106,30 @@ class AgentRuntimeRepository:
 
     def claim_task(self, task_id: str, lease_seconds: int = 300) -> ClaimedAgentTask | None:
         now = self._now()
+        exhausted_task_id = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status.in_(("queued", "retryable")),
+                AgentTask.attempts >= AgentTask.max_attempts,
+            )
+            .values(
+                status="failed",
+                next_attempt_at=None,
+                last_enqueued_at=None,
+                lease_token=None,
+                lease_expires_at=None,
+                heartbeat_at=None,
+                error_category="attempts_exhausted",
+            )
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        ).scalar_one_or_none()
+        if exhausted_task_id is not None:
+            self.session.commit()
+            self.session.expire_all()
+            return None
+
         lease_token = new_agent_id("agtc_")
         lease_expires_at = now + timedelta(seconds=lease_seconds)
         result = self.session.execute(
@@ -116,6 +140,7 @@ class AgentRuntimeRepository:
                     (AgentTask.status == "queued")
                     | ((AgentTask.status == "retryable") & (AgentTask.next_attempt_at <= now))
                 ),
+                AgentTask.attempts < AgentTask.max_attempts,
             )
             .values(
                 status="running",
@@ -196,6 +221,7 @@ class AgentRuntimeRepository:
             "lease_token": None,
             "lease_expires_at": None,
             "heartbeat_at": None,
+            "last_enqueued_at": None,
             "next_attempt_at": now + timedelta(seconds=2**task.attempts) if should_retry else None,
         }
         result = self.session.execute(
