@@ -112,7 +112,7 @@ class AssetRepository:
         if asset is None:
             self._reject("asset_delete_rejected", {"asset_id": asset_id, "reason": "not_found"}, 404, "资产不存在")
         assert asset is not None
-        reference = asset_has_references(self.session, asset_id, include_credential_bindings=False)
+        reference = asset_has_references(self.session, asset_id)
         if reference:
             self._reject("asset_delete_rejected", {"asset_id": asset_id, "reason": reference}, 409, _delete_reference_message(reference))
         bindings = list(self.session.scalars(select(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id)))
@@ -176,6 +176,7 @@ class AssetRepository:
 
 def _delete_reference_message(reference: str) -> str:
     messages = {
+        "credential_binding": "资产存在关联记录，无法删除",
         "collection_job": "资产仍被巡检任务引用，无法删除。请先在巡检任务中移除此资产。",
         "incident": "资产仍关联事件记录，无法删除。请保留历史记录或先处理关联事件。",
         "approval_execution": "资产仍关联审批或执行记录，无法删除。请保留历史记录或先处理关联审批。",
