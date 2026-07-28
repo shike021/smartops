@@ -27,6 +27,15 @@ manifest_value() {
   awk -v key="$1" '$1 == key ":" {print $2; exit}' "$MANIFEST"
 }
 
+manifest_includes() {
+  awk -v target="$1" '
+    /^include:/ {in_include = 1; next}
+    in_include && /^[^ ]/ {exit}
+    in_include && /^  - / && substr($0, 5) == target {found = 1}
+    END {exit found ? 0 : 1}
+  ' "$MANIFEST"
+}
+
 agent_runtime_service="$(manifest_value agent_runtime_service)"
 agent_runtime_queue="$(manifest_value agent_runtime_queue)"
 if [ "$agent_runtime_service" = "" ] || [ "$agent_runtime_queue" = "" ]; then
@@ -35,13 +44,24 @@ if [ "$agent_runtime_service" = "" ] || [ "$agent_runtime_queue" = "" ]; then
 fi
 
 for compose_file in docker-compose.yaml docker-compose.center.yaml; do
+  relative_compose_path="deploy/docker-compose/$compose_file"
+  if ! manifest_includes "$relative_compose_path"; then
+    echo "Release manifest is missing $relative_compose_path." >&2
+    exit 1
+  fi
   compose_path="$ROOT_DIR/deploy/docker-compose/$compose_file"
   if ! grep -q "^  $agent_runtime_service:" "$compose_path"; then
     echo "Compose file is missing $agent_runtime_service: $compose_file" >&2
     exit 1
   fi
-  if ! grep -q "\"$agent_runtime_queue\"" "$compose_path"; then
-    echo "Compose file is missing queue $agent_runtime_queue: $compose_file" >&2
+  expected_runtime_command="command: [\"dramatiq\", \"center.backend.app.agents.worker\", \"--queues\", \"$agent_runtime_queue\"]"
+  if ! awk -v service="$agent_runtime_service" -v expected="$expected_runtime_command" '
+    $0 == "  " service ":" {in_service = 1; found_service = 1; next}
+    in_service && /^  [[:alnum:]_-]+:/ {exit}
+    in_service && index($0, expected) {found_command = 1}
+    END {exit !(found_service && found_command)}
+  ' "$compose_path"; then
+    echo "Runtime command is invalid in $compose_file." >&2
     exit 1
   fi
 done

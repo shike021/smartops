@@ -5,7 +5,7 @@
 分离部署适用于 SmartOps 公司统一运行云授权后台、客户独立运行本地中心的场景：
 
 - 公司侧使用 `docker-compose.cloud.yaml`，只运行 PostgreSQL、云后端和云前端。
-- 客户侧使用 `docker-compose.center.yaml`，只运行本地 PostgreSQL、Redis、Guard、中心后端、Worker、Scheduler 和中心前端。
+- 客户侧使用 `docker-compose.center.yaml`，只运行本地 PostgreSQL、Redis、Guard、中心后端、Worker、独立 Agent Runtime、Scheduler、消息网关和中心前端。
 - 客户中心的 `SMARTOPS_CLOUD_URL` 指向公司云后端的内网地址或专用网络地址。
 - AI 供应商 API Key 只配置在公司侧 `.env.cloud`，绝不配置到客户侧。
 
@@ -61,13 +61,14 @@ SMARTOPS_CLOUD_URL=http://192.168.88.97:8001
 SMARTOPS_PUBLIC_BASE_URL=http://最终可访问地址
 SMARTOPS_LICENSE_KEY=云端创建的许可证密钥
 SMARTOPS_CENTER_ENCRYPTION_KEY=持久随机密钥
+SMARTOPS_AGENT_RUNTIME_MODE=off
 SMARTOPS_CENTER_ADMIN_PASSWORD=随机强密码
 SMARTOPS_CENTER_OPERATOR_USERNAME=operator
 SMARTOPS_CENTER_OPERATOR_PASSWORD=随机强密码
 CENTER_FRONTEND_PORT=3000
 ```
 
-启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。迁移脚本会先写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份失败时不会执行升级。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
+启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。`center-agent-runtime` 使用独立 `agent-runtime` 队列，默认 `off`；只有完成 Runtime 验收后才切换为其他模式。迁移脚本会先停止 Runtime、Worker 和 Scheduler，再写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份或迁移失败时三者保持停止。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
 
 ## 验收
 
@@ -76,3 +77,4 @@ CENTER_FRONTEND_PORT=3000
 3. 本地中心许可证状态为`有效`，AI 服务状态为`已就绪`。
 4. 公司侧容器不包含中心服务，客户侧容器不包含云服务。
 5. 客户浏览器和 API 响应不显示 AI API Key。
+6. 客户侧 `center-agent-runtime` 健康，且未挂载 `center-raw-logs`。

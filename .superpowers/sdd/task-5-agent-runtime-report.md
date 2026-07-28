@@ -29,6 +29,15 @@
 - 补丁：`git diff --check`
   - 通过。
 
+## 独立审查修复
+
+- 发布脚本现在要求 `docker-compose.yaml` 和 `docker-compose.center.yaml` 都明确列入 `manifest.include`。
+- 队列校验限定在 `center-agent-runtime` 服务块，并匹配完整 Dramatiq 命令，不再接受其他位置的同名字符串。
+- 新增两个负向制品测试，覆盖清单漏项和 Runtime 队列错配。
+- 测试锁定 Runtime 环境恰好为五项，防止误注入云端 AI API Key 等秘密。
+- 更新随包交付的部署、分离部署和 Demo 文档，补齐 Runtime 的默认关闭模式、健康检查、日志查看和失败保持停止说明。
+- 修复后重新执行制品测试、两套 Compose 配置检查、Shell 语法检查、补丁检查和全量测试，全部通过。
+
 ## 约束说明
 
 - Runtime 默认关闭，只有显式设置 `SMARTOPS_AGENT_RUNTIME_MODE` 才进入 shadow、diagnosis 或 active。

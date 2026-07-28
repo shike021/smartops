@@ -15,6 +15,37 @@ def _frontend_tsx_source(frontend: str) -> str:
     return "\n".join(path.read_text() for path in sorted((ROOT / frontend / "src").rglob("*.tsx")))
 
 
+def _write_release_manifest(path: Path, manifest: dict) -> None:
+    source = yaml.safe_dump(manifest, sort_keys=False).replace("\n- ", "\n  - ")
+    path.write_text(source)
+
+
+def _agent_runtime_release_fixture(tmp_path: Path) -> Path:
+    fixture_root = tmp_path / "release-fixture"
+    release_dir = fixture_root / "deploy/release"
+    compose_dir = fixture_root / "deploy/docker-compose"
+    release_dir.mkdir(parents=True)
+    compose_dir.mkdir(parents=True)
+    shutil.copy(ROOT / "deploy/release/build_online_release.sh", release_dir / "build_online_release.sh")
+    for filename in ("docker-compose.yaml", "docker-compose.center.yaml"):
+        shutil.copy(ROOT / "deploy/docker-compose" / filename, compose_dir / filename)
+    manifest = {
+        "name": "smartops-commercial-v1",
+        "target_version": "commercial-v1",
+        "package_type": "online_docker_compose",
+        "requires_online_access": True,
+        "agent_runtime_service": "center-agent-runtime",
+        "agent_runtime_queue": "agent-runtime",
+        "include": [
+            "deploy/docker-compose/docker-compose.yaml",
+            "deploy/docker-compose/docker-compose.center.yaml",
+            "deploy/release/manifest.yaml",
+        ],
+    }
+    _write_release_manifest(release_dir / "manifest.yaml", manifest)
+    return fixture_root
+
+
 def test_default_playbooks_and_rules_are_present() -> None:
     nginx_reload = yaml.safe_load((ROOT / "playbooks/nginx/nginx_reload.yaml").read_text())
     nginx_config_test = yaml.safe_load((ROOT / "playbooks/nginx/nginx_config_test.yaml").read_text())
@@ -196,6 +227,13 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         assert runtime["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
         assert runtime["environment"]["SMARTOPS_CENTER_ENCRYPTION_KEY"] == "${SMARTOPS_CENTER_ENCRYPTION_KEY}"
         assert runtime["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"
+        assert set(runtime["environment"]) == {
+            "DATABASE_URL",
+            "REDIS_URL",
+            "SMARTOPS_CLOUD_URL",
+            "SMARTOPS_CENTER_ENCRYPTION_KEY",
+            "SMARTOPS_AGENT_RUNTIME_MODE",
+        }
         assert services["center-backend"]["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == (
             "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"
         )
@@ -341,6 +379,44 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
         "smartops-commercial-v1/docs/ai_credential_security.md",
     }
     assert expected_members.issubset(names)
+
+
+def test_online_release_rejects_runtime_compose_missing_from_manifest(tmp_path) -> None:
+    fixture_root = _agent_runtime_release_fixture(tmp_path)
+    manifest_path = fixture_root / "deploy/release/manifest.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["include"].remove("deploy/docker-compose/docker-compose.center.yaml")
+    _write_release_manifest(manifest_path, manifest)
+
+    result = subprocess.run(
+        ["sh", str(fixture_root / "deploy/release/build_online_release.sh"), str(tmp_path / "output")],
+        cwd=fixture_root,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "Release manifest is missing deploy/docker-compose/docker-compose.center.yaml" in result.stderr
+
+
+def test_online_release_rejects_runtime_queue_outside_runtime_service(tmp_path) -> None:
+    fixture_root = _agent_runtime_release_fixture(tmp_path)
+    compose_path = fixture_root / "deploy/docker-compose/docker-compose.center.yaml"
+    compose_source = compose_path.read_text().replace(
+        'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]',
+        'command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "wrong-queue"]',
+    )
+    compose_path.write_text(f'{compose_source}\n# unrelated marker: "agent-runtime"\n')
+
+    result = subprocess.run(
+        ["sh", str(fixture_root / "deploy/release/build_online_release.sh"), str(tmp_path / "output")],
+        cwd=fixture_root,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "Runtime command is invalid in docker-compose.center.yaml" in result.stderr
 
 
 def test_demo_delivery_guide_documents_image_tar_deployment_flow() -> None:
@@ -525,6 +601,8 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
     demo_guide = (ROOT / "docs/demo_delivery_guide.md").read_text()
     combined_guides = "\n".join((deployment_guide, demo_guide))
 
+    for guide in (deployment_guide, demo_guide, (ROOT / "docs/split_deployment_guide.md").read_text()):
+        assert "center-agent-runtime" in guide
     assert "stop center-worker center-scheduler center-agent-runtime" in migrate_script
     assert "up -d center-worker center-scheduler center-agent-runtime" in migrate_script
     assert '"$ROOT_DIR/scripts/migrate.sh" --no-restart' in install_script
