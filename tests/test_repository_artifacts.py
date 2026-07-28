@@ -529,7 +529,8 @@ def test_agentic_roadmap_documents_define_v1_and_post_v1_boundaries() -> None:
 
     for boundary in ("Agent", "Tool", "Service", "Worker", "Guard"):
         assert f"## {boundary}" in agent_architecture
-    assert "Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe" in agent_architecture
+    assert "Observe -> Detect -> Diagnose -> Approve -> Execute -> Verify -> Observe" in agent_architecture
+    assert "Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe" not in agent_architecture
     assert "v1 does not expose open-ended shell autonomy" in agent_architecture
 
 

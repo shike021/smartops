@@ -19,12 +19,10 @@ SmartOps 使用 7 个逻辑 Agent：
 总控、诊断和交互 Agent 使用模型；观测、检测、审批和执行验证保持确定性。多个逻辑 Agent 共用一个本地 Ops Agent Runtime、PostgreSQL 状态和异步 Worker，不按 Agent 数量部署容器。
 
 ```text
-Observe -> Detect -> Diagnose -> Approve -> Act -> Verify -> Observe
+Observe -> Detect -> Diagnose -> Approve -> Execute -> Verify -> Observe
 ```
 
-为避免术语歧义，本文中的架构闭环统一表述为观测、检测、诊断、审批、执行、验证、再观测；不再把 `Analyze` 或 `Decide` 作为架构术语使用。
-
-仓库契约测试当前仍匹配一条历史英文字面量，保留如下仅供兼容引用，不代表本文的架构术语或实际控制环定义：`Observe -> Detect -> Analyze -> Decide -> Approve -> Act -> Verify -> Observe`。
+本文中的架构闭环统一表述为观测、检测、诊断、审批、执行、验证、再观测。
 
 ## Agent
 
