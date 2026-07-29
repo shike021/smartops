@@ -17,6 +17,7 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----", re.DOTALL),
     re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@"),
     re.compile(r"(?i)^\s*(?:sudo\s+)?(?:rm|shutdown|reboot|systemctl|service|docker|kubectl|bash|sh)\b"),
+    re.compile(r"(?i)\bhttps?://"),
 )
 
 
@@ -128,8 +129,13 @@ def _ensure_no_secret_values(value: Any, *, path: str) -> None:
         for index, nested in enumerate(value):
             _ensure_no_secret_values(nested, path=f"{path}[{index}]")
         return
-    if isinstance(value, str) and any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
-        raise ValueError(f"secret-like value is not allowed in tool result: {path}")
+    if isinstance(value, str):
+        if any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+            raise ValueError(f"secret-like value is not allowed in tool result: {path}")
+        if any(character in value for character in ("\n", "\r", ";", "&", "|", "`", "$", ">", "<")):
+            raise ValueError(f"command-like value is not allowed in tool result: {path}")
+        if value.isascii() and any(character.isspace() for character in value.strip()):
+            raise ValueError(f"unstructured ASCII text is not allowed in tool result: {path}")
 
 
 __all__ = [

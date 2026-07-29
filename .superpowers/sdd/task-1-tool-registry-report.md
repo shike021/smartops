@@ -52,4 +52,17 @@
 - 所有 BaseModel 摘要先转回普通数据再重新验证，tuple 和构造型 ToolResult 不能绕过秘密/命令值扫描。
 - handler 返回 failed/blocked 时回滚业务 Session；幂等重放完整恢复 `object_refs`。
 - 原子 claim 事务在创建 running ToolCall 前重新锁定并校验 Task、Session、Step 和 User；摘要同时扫描 Mapping 键和值，并保留 `_object_refs` 为内部专用键。
+- 高风险 claim 在同一 PostgreSQL 事务中使用 `FOR UPDATE` 锁定本地 User，避免禁用用户或角色变更与执行声明竞态。
+- 安全摘要禁止 URL、Shell 控制字符和未结构化 ASCII 命令文本，避免依赖有限命令前缀黑名单。
 - 新增文件型 SQLite 事务隔离、并发一次执行、迁移升降级和旧 Runtime 迁移链回归测试；修复后全量测试重新达到 100%。
+
+## 最终验证
+
+- `pytest -q tests/test_agent_tool_registry.py`
+  - 22 passed。
+- `pytest -q`
+  - 100% 通过，仅有既有 Starlette 弃用告警。
+- `python -m compileall -q center/backend/app/agents center/backend/alembic/versions/6d9e4a1c2b70_add_agent_tool_idempotency.py`
+  - 通过。
+- `git diff --check`
+  - 通过。

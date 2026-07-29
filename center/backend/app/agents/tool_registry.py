@@ -159,6 +159,8 @@ class ToolRegistry:
     def _validate_actor(
         audit_session: Session,
         context: ToolExecutionContext,
+        *,
+        lock: bool = False,
     ) -> _ActorIdentity | None:
         if context.actor_user_id is None and context.actor_role is None:
             return None
@@ -167,7 +169,10 @@ class ToolRegistry:
                 "actor identity does not match an active local user",
                 category="actor_identity_invalid",
             )
-        user = audit_session.get(User, context.actor_user_id)
+        user_query = select(User).where(User.id == context.actor_user_id)
+        if lock and audit_session.get_bind().dialect.name == "postgresql":
+            user_query = user_query.with_for_update()
+        user = audit_session.scalar(user_query)
         if user is None or not user.is_active or user.role != context.actor_role:
             raise ToolPolicyError(
                 "actor identity does not match an active local user",
@@ -240,7 +245,11 @@ class ToolRegistry:
         identity: _ActorIdentity | None,
     ) -> str | ToolResult:
         with self._audit_session_factory() as audit_session:
-            claimed_identity = self._validate_actor(audit_session, context)
+            claimed_identity = self._validate_actor(
+                audit_session,
+                context,
+                lock=definition.side_effect,
+            )
             self._validate_execution_context(
                 audit_session,
                 context,

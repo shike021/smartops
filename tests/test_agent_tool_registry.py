@@ -578,6 +578,7 @@ def test_safe_summary_rejects_secret_values_and_records_only_category(tool_sessi
         ("safe", "Bearer tuple-secret"),
         {"Bearer key-secret": "safe"},
         "rm -rf /",
+        "curl https://example.test/secret",
     ],
 )
 def test_safe_summary_revalidates_constructed_results_and_nested_values(tool_session, unsafe_value) -> None:
