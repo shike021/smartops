@@ -51,4 +51,5 @@
 - Task 与 Session 终态会阻断 Tool；缺失 Step 也必须写 SystemAuditLog。
 - 所有 BaseModel 摘要先转回普通数据再重新验证，tuple 和构造型 ToolResult 不能绕过秘密/命令值扫描。
 - handler 返回 failed/blocked 时回滚业务 Session；幂等重放完整恢复 `object_refs`。
+- 原子 claim 事务在创建 running ToolCall 前重新锁定并校验 Task、Session、Step 和 User；摘要同时扫描 Mapping 键和值，并保留 `_object_refs` 为内部专用键。
 - 新增文件型 SQLite 事务隔离、并发一次执行、迁移升降级和旧 Runtime 迁移链回归测试；修复后全量测试重新达到 100%。

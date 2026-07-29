@@ -96,6 +96,8 @@ class ToolResult(BaseModel):
     @field_validator("output_summary")
     @classmethod
     def _validate_output_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if "_object_refs" in value:
+            raise ValueError("_object_refs is reserved for Tool Registry persistence")
         ensure_safe_runtime_payload(value, path="tool_result.output_summary")
         _ensure_no_secret_values(value, path="tool_result.output_summary")
         return value
@@ -119,6 +121,7 @@ class ToolResult(BaseModel):
 def _ensure_no_secret_values(value: Any, *, path: str) -> None:
     if isinstance(value, Mapping):
         for key, nested in value.items():
+            _ensure_no_secret_values(str(key), path=f"{path}.<key>")
             _ensure_no_secret_values(nested, path=f"{path}.{key}")
         return
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):

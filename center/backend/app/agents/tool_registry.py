@@ -95,7 +95,8 @@ class ToolRegistry:
         identity: _ActorIdentity | None = None
         try:
             with self._audit_session_factory() as audit_session:
-                identity = self._validate_execution_context(audit_session, context)
+                identity = self._validate_actor(audit_session, context)
+                self._validate_execution_context(audit_session, context)
                 self._enforce_policy(registered.definition, context, identity)
             validated_input = registered.input_schema.model_validate(payload)
         except ValidationError:
@@ -174,14 +175,23 @@ class ToolRegistry:
             )
         return _ActorIdentity(user.id, user.username, user.role)
 
+    @staticmethod
     def _validate_execution_context(
-        self,
         audit_session: Session,
         context: ToolExecutionContext,
-    ) -> _ActorIdentity | None:
-        step = audit_session.get(AgentStep, context.step_id)
-        task = audit_session.get(AgentTask, context.task_id)
-        runtime_session = audit_session.get(AgentSession, context.session_id)
+        *,
+        lock: bool = False,
+    ) -> None:
+        step_query = select(AgentStep).where(AgentStep.step_id == context.step_id)
+        task_query = select(AgentTask).where(AgentTask.task_id == context.task_id)
+        session_query = select(AgentSession).where(AgentSession.session_id == context.session_id)
+        if lock and audit_session.get_bind().dialect.name == "postgresql":
+            step_query = step_query.with_for_update()
+            task_query = task_query.with_for_update()
+            session_query = session_query.with_for_update()
+        step = audit_session.scalar(step_query)
+        task = audit_session.scalar(task_query)
+        runtime_session = audit_session.scalar(session_query)
         if (
             step is None
             or task is None
@@ -199,7 +209,6 @@ class ToolRegistry:
                 "tool execution context does not match the persisted running Agent step",
                 category="execution_context_invalid",
             )
-        return self._validate_actor(audit_session, context)
 
     @staticmethod
     def _enforce_policy(
@@ -231,6 +240,17 @@ class ToolRegistry:
         identity: _ActorIdentity | None,
     ) -> str | ToolResult:
         with self._audit_session_factory() as audit_session:
+            claimed_identity = self._validate_actor(audit_session, context)
+            self._validate_execution_context(
+                audit_session,
+                context,
+                lock=definition.side_effect,
+            )
+            if claimed_identity != identity:
+                raise ToolPolicyError(
+                    "actor identity changed before tool execution claim",
+                    category="actor_identity_invalid",
+                )
             if definition.side_effect:
                 replay = audit_session.scalar(
                     select(AgentToolCall).where(

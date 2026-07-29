@@ -324,6 +324,8 @@ def test_missing_step_is_still_audited(tool_session) -> None:
     assert audit is not None
     assert audit.result == "blocked"
     assert audit.object_id == "agstep_missing"
+    assert audit.actor_name == "operator"
+    assert audit.actor_role == "operations_user"
 
 
 def test_side_effect_idempotency_key_replays_once_and_rejects_conflicts(tool_session) -> None:
@@ -574,6 +576,7 @@ def test_safe_summary_rejects_secret_values_and_records_only_category(tool_sessi
     "unsafe_value",
     [
         ("safe", "Bearer tuple-secret"),
+        {"Bearer key-secret": "safe"},
         "rm -rf /",
     ],
 )
