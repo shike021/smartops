@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -9,6 +10,12 @@ from center.backend.app.agents.contracts import AgentType, ensure_safe_runtime_p
 
 RiskLevel = Literal["R0", "R1", "R2", "R3"]
 ActorRole = Literal["operations_user", "system_admin"]
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"(?i)(?:password|secret|token|api[_-]?key)\s*[:=]\s*[^\s,;]+"),
+    re.compile(r"-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@"),
+)
 
 
 class ToolDefinition(BaseModel):
@@ -33,6 +40,10 @@ class ToolDefinition(BaseModel):
     def _validate_risk_policy(self) -> ToolDefinition:
         if self.risk_level == "R0" and self.side_effect:
             raise ValueError("R0 tools cannot have side effects")
+        if self.risk_level == "R1" and self.required_roles != frozenset(
+            {"operations_user", "system_admin"}
+        ):
+            raise ValueError("R1 tools must require operations_user and system_admin roles")
         if self.risk_level == "R2" and self.required_roles != frozenset({"system_admin"}):
             raise ValueError("R2 tools must require the system_admin role")
         return self
@@ -84,13 +95,36 @@ class ToolResult(BaseModel):
     @classmethod
     def _validate_output_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
         ensure_safe_runtime_payload(value, path="tool_result.output_summary")
+        _ensure_no_secret_values(value, path="tool_result.output_summary")
         return value
 
     @field_validator("object_refs")
     @classmethod
     def _validate_object_refs(cls, value: dict[str, str]) -> dict[str, str]:
         ensure_safe_runtime_payload(value, path="tool_result.object_refs")
+        _ensure_no_secret_values(value, path="tool_result.object_refs")
         return value
+
+    @model_validator(mode="after")
+    def _validate_error_category(self) -> ToolResult:
+        if self.status in {"failed", "blocked"} and self.error_category is None:
+            raise ValueError("error_category is required for failed or blocked tool results")
+        if self.status == "success" and self.error_category is not None:
+            raise ValueError("successful tool results cannot include error_category")
+        return self
+
+
+def _ensure_no_secret_values(value: Any, *, path: str) -> None:
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            _ensure_no_secret_values(nested, path=f"{path}.{key}")
+        return
+    if isinstance(value, list):
+        for index, nested in enumerate(value):
+            _ensure_no_secret_values(nested, path=f"{path}[{index}]")
+        return
+    if isinstance(value, str) and any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS):
+        raise ValueError(f"secret-like value is not allowed in tool result: {path}")
 
 
 __all__ = [

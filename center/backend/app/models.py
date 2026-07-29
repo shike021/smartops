@@ -642,6 +642,7 @@ class AgentToolCall(Base):
     __tablename__ = "agent_tool_calls"
     __table_args__ = (
         Index("ix_agent_tool_calls_step_created", "step_id", "created_at"),
+        Index("uq_agent_tool_calls_idempotency_key", "idempotency_key", unique=True),
         CheckConstraint("substr(tool_call_id, 1, 5) = 'agtc_'", name="ck_agent_tool_calls_id_prefix"),
         CheckConstraint("risk_level IN ('R0', 'R1', 'R2', 'R3')", name="ck_agent_tool_calls_risk_level"),
     )
@@ -652,6 +653,7 @@ class AgentToolCall(Base):
     tool_version: Mapped[str] = mapped_column(String(64), nullable=False)
     risk_level: Mapped[str] = mapped_column(String(16), nullable=False)
     input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
     output_summary: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     duration_ms: Mapped[int | None] = mapped_column(Integer)

@@ -7,16 +7,18 @@ from time import monotonic
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
 from aiops_common.crypto import canonical_json, sha256_hex
 from center.backend.app.agents.contracts import new_agent_id
 from center.backend.app.agents.tools import ToolDefinition, ToolExecutionContext, ToolResult
-from center.backend.app.models import AgentToolCall
+from center.backend.app.models import AgentStep, AgentTask, AgentToolCall, User
 from center.backend.app.services.audit import record_audit
 
 
-ToolHandler = Callable[[ToolExecutionContext, BaseModel], Any]
+ToolHandler = Callable[[ToolExecutionContext, BaseModel, int], Any]
 ToolSafeSummary = Callable[[Any], ToolResult | dict[str, Any]]
 _SAFE_TOOL_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$")
 
@@ -39,11 +41,24 @@ class _RegisteredTool:
     safe_summary: ToolSafeSummary
 
 
-class ToolRegistry:
-    """Code-owned tool whitelist and durable policy enforcement boundary."""
+@dataclass(frozen=True)
+class _ActorIdentity:
+    user_id: int
+    username: str
+    role: str
 
-    def __init__(self, session: Session) -> None:
-        self.session = session
+
+class ToolRegistry:
+    """Code-owned tool whitelist with isolated audit transactions."""
+
+    def __init__(self, business_session: Session) -> None:
+        self.business_session = business_session
+        self._audit_session_factory = sessionmaker(
+            bind=business_session.get_bind(),
+            autoflush=False,
+            expire_on_commit=False,
+            future=True,
+        )
         self._tools: dict[str, _RegisteredTool] = {}
 
     def register(
@@ -61,12 +76,7 @@ class ToolRegistry:
             raise TypeError("input_schema must be a Pydantic BaseModel type")
         if not callable(handler) or not callable(safe_summary):
             raise TypeError("tool handler and safe_summary must be callable")
-        self._tools[qualified_name] = _RegisteredTool(
-            definition=definition,
-            input_schema=input_schema,
-            handler=handler,
-            safe_summary=safe_summary,
-        )
+        self._tools[qualified_name] = _RegisteredTool(definition, input_schema, handler, safe_summary)
 
     def invoke(
         self,
@@ -76,46 +86,47 @@ class ToolRegistry:
     ) -> ToolResult:
         registered = self._tools.get(qualified_name)
         if registered is None:
-            self._record_unknown_tool(qualified_name, context)
+            with self._audit_session_factory() as audit_session:
+                identity = self._validate_actor(audit_session, context)
+                self._record_unknown_tool(audit_session, qualified_name, identity)
             raise ToolPolicyError("tool is not registered", category="unknown_tool")
 
-        input_hash = _input_hash(payload)
+        raw_input_hash = _input_hash(payload)
+        identity: _ActorIdentity | None = None
         try:
-            self._enforce_policy(registered.definition, context)
+            with self._audit_session_factory() as audit_session:
+                identity = self._validate_execution_context(audit_session, context)
+                self._enforce_policy(registered.definition, context, identity)
             validated_input = registered.input_schema.model_validate(payload)
         except ValidationError:
             error = ToolPolicyError("tool input schema validation failed", category="invalid_input")
-            self._record_blocked_call(registered.definition, context, input_hash, error.category)
+            self._record_blocked_call(registered.definition, context, raw_input_hash, error.category, identity)
             raise error from None
         except ToolPolicyError as error:
-            self._record_blocked_call(registered.definition, context, input_hash, error.category)
+            self._record_blocked_call(registered.definition, context, raw_input_hash, error.category, identity)
             raise
 
         input_hash = sha256_hex(canonical_json(validated_input.model_dump(mode="json")))
-        tool_call = AgentToolCall(
-            tool_call_id=new_agent_id("agtc_"),
-            step_id=context.step_id,
-            tool_name=registered.definition.name,
-            tool_version=registered.definition.version,
-            risk_level=registered.definition.risk_level,
-            input_hash=input_hash,
-            output_summary={},
-            status="running",
-        )
-        self.session.add(tool_call)
-        self.session.commit()
+        started = self._start_call(registered.definition, context, input_hash, identity)
+        if isinstance(started, ToolResult):
+            return started
+        tool_call_id = started
 
         started_at = monotonic()
         try:
-            raw_output = registered.handler(context, validated_input)
+            raw_output = registered.handler(
+                context,
+                validated_input,
+                registered.definition.timeout_seconds,
+            )
             result = ToolResult.model_validate(registered.safe_summary(raw_output))
         except Exception as exc:
-            self.session.rollback()
+            self.business_session.rollback()
             error_category = _error_category(exc)
             self._finish_call(
-                tool_call.tool_call_id,
+                tool_call_id,
                 registered.definition,
-                context,
+                identity,
                 status="failed",
                 output_summary={"error_category": error_category},
                 duration_ms=_duration_ms(started_at),
@@ -125,9 +136,9 @@ class ToolRegistry:
 
         persisted_status = "succeeded" if result.status == "success" else result.status
         self._finish_call(
-            tool_call.tool_call_id,
+            tool_call_id,
             registered.definition,
-            context,
+            identity,
             status=persisted_status,
             output_summary=result.output_summary,
             duration_ms=_duration_ms(started_at),
@@ -136,18 +147,62 @@ class ToolRegistry:
         return result
 
     @staticmethod
-    def _enforce_policy(definition: ToolDefinition, context: ToolExecutionContext) -> None:
+    def _validate_actor(
+        audit_session: Session,
+        context: ToolExecutionContext,
+    ) -> _ActorIdentity | None:
+        if context.actor_user_id is None and context.actor_role is None:
+            return None
+        if context.actor_user_id is None or context.actor_role is None:
+            raise ToolPolicyError(
+                "actor identity does not match an active local user",
+                category="actor_identity_invalid",
+            )
+        user = audit_session.get(User, context.actor_user_id)
+        if user is None or not user.is_active or user.role != context.actor_role:
+            raise ToolPolicyError(
+                "actor identity does not match an active local user",
+                category="actor_identity_invalid",
+            )
+        return _ActorIdentity(user.id, user.username, user.role)
+
+    def _validate_execution_context(
+        self,
+        audit_session: Session,
+        context: ToolExecutionContext,
+    ) -> _ActorIdentity | None:
+        step = audit_session.get(AgentStep, context.step_id)
+        task = audit_session.get(AgentTask, context.task_id)
+        if (
+            step is None
+            or task is None
+            or step.status != "running"
+            or step.session_id != context.session_id
+            or step.task_id != context.task_id
+            or step.agent_type != context.agent_type
+            or task.session_id != context.session_id
+            or task.agent_type != context.agent_type
+        ):
+            raise ToolPolicyError(
+                "tool execution context does not match the persisted running Agent step",
+                category="execution_context_invalid",
+            )
+        return self._validate_actor(audit_session, context)
+
+    @staticmethod
+    def _enforce_policy(
+        definition: ToolDefinition,
+        context: ToolExecutionContext,
+        identity: _ActorIdentity | None,
+    ) -> None:
         if context.agent_type not in definition.allowed_agents:
             raise ToolPolicyError("agent is not allowed to invoke this tool", category="agent_not_allowed")
         if definition.risk_level == "R3":
             raise ToolPolicyError("R3 tools are blocked", category="risk_r3_blocked")
-        if (
-            context.expected_risk_level is not None
-            and context.expected_risk_level != definition.risk_level
-        ):
+        if context.expected_risk_level is not None and context.expected_risk_level != definition.risk_level:
             raise ToolPolicyError("tool risk mismatch", category="risk_mismatch")
         if definition.required_roles and (
-            context.actor_user_id is None or context.actor_role not in definition.required_roles
+            identity is None or identity.role not in definition.required_roles
         ):
             raise ToolPolicyError("tool requires role not held by actor", category="role_not_allowed")
         if definition.side_effect and not context.idempotency_key.strip():
@@ -156,14 +211,108 @@ class ToolRegistry:
                 category="missing_idempotency_key",
             )
 
-    def _record_unknown_tool(self, qualified_name: str, context: ToolExecutionContext) -> None:
+    def _start_call(
+        self,
+        definition: ToolDefinition,
+        context: ToolExecutionContext,
+        input_hash: str,
+        identity: _ActorIdentity | None,
+    ) -> str | ToolResult:
+        with self._audit_session_factory() as audit_session:
+            if definition.side_effect:
+                replay = audit_session.scalar(
+                    select(AgentToolCall).where(
+                        AgentToolCall.idempotency_key == context.idempotency_key
+                    )
+                )
+                if replay is not None:
+                    return self._resolve_replay(
+                        audit_session,
+                        replay,
+                        definition,
+                        input_hash,
+                        identity,
+                    )
+            call = AgentToolCall(
+                tool_call_id=new_agent_id("agtc_"),
+                step_id=context.step_id,
+                tool_name=definition.name,
+                tool_version=definition.version,
+                risk_level=definition.risk_level,
+                input_hash=input_hash,
+                idempotency_key=context.idempotency_key if definition.side_effect else None,
+                output_summary={},
+                status="running",
+            )
+            audit_session.add(call)
+            try:
+                audit_session.commit()
+            except IntegrityError:
+                audit_session.rollback()
+                replay = audit_session.scalar(
+                    select(AgentToolCall).where(
+                        AgentToolCall.idempotency_key == context.idempotency_key
+                    )
+                )
+                if replay is None:
+                    raise
+                return self._resolve_replay(
+                    audit_session,
+                    replay,
+                    definition,
+                    input_hash,
+                    identity,
+                )
+            return call.tool_call_id
+
+    def _resolve_replay(
+        self,
+        audit_session: Session,
+        call: AgentToolCall,
+        definition: ToolDefinition,
+        input_hash: str,
+        identity: _ActorIdentity | None,
+    ) -> ToolResult:
+        if (
+            call.tool_name != definition.name
+            or call.tool_version != definition.version
+            or call.input_hash != input_hash
+        ):
+            self._add_audit(
+                audit_session,
+                call.tool_call_id,
+                definition,
+                identity,
+                status="blocked",
+                duration_ms=0,
+                error_category="idempotency_conflict",
+            )
+            audit_session.commit()
+            raise ToolPolicyError("tool idempotency conflict", category="idempotency_conflict")
+        if call.status == "running":
+            raise ToolPolicyError("tool idempotency key is already in progress", category="idempotency_in_progress")
+        result_status = "success" if call.status == "succeeded" else call.status
+        return ToolResult(
+            status=result_status,
+            output_summary=call.output_summary,
+            error_category=(
+                None if result_status == "success" else str(call.output_summary.get("error_category") or "ToolError")
+            ),
+        )
+
+    def _record_unknown_tool(
+        self,
+        audit_session: Session,
+        qualified_name: str,
+        identity: _ActorIdentity | None,
+    ) -> None:
         safe_identifier = (
             qualified_name
             if _SAFE_TOOL_IDENTIFIER.fullmatch(qualified_name)
             else f"unknown:{sha256_hex(qualified_name)[:16]}"
         )
         audit = record_audit(
-            self.session,
+            audit_session,
             "agent_tool_blocked",
             {"status": "blocked", "error_type": "unknown_tool"},
             source="agent_runtime",
@@ -173,8 +322,8 @@ class ToolRegistry:
             result="blocked",
             summary="Agent Tool 调用被阻断",
         )
-        _apply_actor_context(audit, context)
-        self.session.commit()
+        _apply_actor_identity(audit, identity)
+        audit_session.commit()
 
     def _record_blocked_call(
         self,
@@ -182,65 +331,74 @@ class ToolRegistry:
         context: ToolExecutionContext,
         input_hash: str,
         error_category: str,
+        identity: _ActorIdentity | None,
     ) -> None:
-        tool_call = AgentToolCall(
-            tool_call_id=new_agent_id("agtc_"),
-            step_id=context.step_id,
-            tool_name=definition.name,
-            tool_version=definition.version,
-            risk_level=definition.risk_level,
-            input_hash=input_hash,
-            output_summary={"error_category": error_category},
-            status="blocked",
-            duration_ms=0,
-        )
-        self.session.add(tool_call)
-        audit = self._add_audit(
-            tool_call.tool_call_id,
-            definition,
-            context,
-            status="blocked",
-            duration_ms=0,
-            error_category=error_category,
-        )
-        self.session.flush()
-        tool_call.audit_id = audit.audit_id
-        self.session.commit()
+        with self._audit_session_factory() as audit_session:
+            if audit_session.get(AgentStep, context.step_id) is None:
+                return
+            call = AgentToolCall(
+                tool_call_id=new_agent_id("agtc_"),
+                step_id=context.step_id,
+                tool_name=definition.name,
+                tool_version=definition.version,
+                risk_level=definition.risk_level,
+                input_hash=input_hash,
+                idempotency_key=None,
+                output_summary={"error_category": error_category},
+                status="blocked",
+                duration_ms=0,
+            )
+            audit_session.add(call)
+            audit = self._add_audit(
+                audit_session,
+                call.tool_call_id,
+                definition,
+                identity,
+                status="blocked",
+                duration_ms=0,
+                error_category=error_category,
+            )
+            audit_session.flush()
+            call.audit_id = audit.audit_id
+            audit_session.commit()
 
     def _finish_call(
         self,
         tool_call_id: str,
         definition: ToolDefinition,
-        context: ToolExecutionContext,
+        identity: _ActorIdentity | None,
         *,
         status: str,
         output_summary: dict[str, Any],
         duration_ms: int,
         error_category: str | None,
     ) -> None:
-        tool_call = self.session.get(AgentToolCall, tool_call_id)
-        if tool_call is None:
-            raise RuntimeError(f"agent tool call does not exist: {tool_call_id}")
-        tool_call.status = status
-        tool_call.output_summary = output_summary
-        tool_call.duration_ms = duration_ms
-        audit = self._add_audit(
-            tool_call_id,
-            definition,
-            context,
-            status=status,
-            duration_ms=duration_ms,
-            error_category=error_category,
-        )
-        self.session.flush()
-        tool_call.audit_id = audit.audit_id
-        self.session.commit()
+        with self._audit_session_factory() as audit_session:
+            call = audit_session.get(AgentToolCall, tool_call_id)
+            if call is None:
+                raise RuntimeError(f"agent tool call does not exist: {tool_call_id}")
+            call.status = status
+            call.output_summary = output_summary
+            call.duration_ms = duration_ms
+            audit = self._add_audit(
+                audit_session,
+                tool_call_id,
+                definition,
+                identity,
+                status=status,
+                duration_ms=duration_ms,
+                error_category=error_category,
+            )
+            audit_session.flush()
+            call.audit_id = audit.audit_id
+            audit_session.commit()
 
+    @staticmethod
     def _add_audit(
-        self,
+        audit_session: Session,
         tool_call_id: str,
         definition: ToolDefinition,
-        context: ToolExecutionContext,
+        identity: _ActorIdentity | None,
         *,
         status: str,
         duration_ms: int,
@@ -254,7 +412,7 @@ class ToolRegistry:
         if error_category is not None:
             payload["error_type"] = error_category
         audit = record_audit(
-            self.session,
+            audit_session,
             "agent_tool_invoked",
             payload,
             source="agent_runtime",
@@ -265,8 +423,16 @@ class ToolRegistry:
             risk_level=definition.risk_level,
             summary="Agent Tool 调用完成" if status == "succeeded" else "Agent Tool 调用未成功",
         )
-        _apply_actor_context(audit, context)
+        _apply_actor_identity(audit, identity)
         return audit
+
+
+def _apply_actor_identity(audit, identity: _ActorIdentity | None) -> None:
+    if identity is None:
+        return
+    audit.actor_id = str(identity.user_id)
+    audit.actor_name = identity.username
+    audit.actor_role = identity.role
 
 
 def _input_hash(payload: dict[str, Any]) -> str:
@@ -294,16 +460,4 @@ def _audit_result(status: str) -> str:
     return "failed"
 
 
-def _apply_actor_context(audit, context: ToolExecutionContext) -> None:
-    if context.actor_user_id is None:
-        return
-    audit.actor_id = str(context.actor_user_id)
-    audit.actor_name = f"用户 {context.actor_user_id}"
-    audit.actor_role = context.actor_role
-
-
-__all__ = [
-    "ToolExecutionError",
-    "ToolPolicyError",
-    "ToolRegistry",
-]
+__all__ = ["ToolExecutionError", "ToolPolicyError", "ToolRegistry"]

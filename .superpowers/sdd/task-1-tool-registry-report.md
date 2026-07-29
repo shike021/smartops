@@ -38,3 +38,14 @@
 - Tool 原始输入不持久化，只保存 canonical JSON 的 SHA-256。
 - Tool 原始输出只能经过代码内注册的 `safe_summary` 转换为 `ToolResult`。
 - 未注册 Tool、错误 Agent、错误角色、风险不匹配、R3 和缺少幂等键均留下阻断审计。
+
+## 独立审查修复
+
+- `ToolExecutionContext` 必须匹配数据库中处于 running 的 AgentStep 和 AgentTask，不能伪造 Agent 类型。
+- actor ID、角色、启用状态和用户名从本地 User 表重新验证，审计不再信任上下文自报角色。
+- `AgentToolCall.idempotency_key` 增加持久唯一索引和 Alembic 升降级迁移；顺序重放返回原结果，并发重放不再次执行 handler，参数冲突 fail-closed。
+- Registry 使用独立审计 Session 持久化调用状态，不再提交调用方未完成的业务事务；handler 失败会回滚业务 Session。
+- ToolResult 除秘密字段名外还拒绝 Bearer、密码/Token/API Key 赋值、私钥块和 URL 账号密码等秘密值模式。
+- R1 必须声明运维人员和系统管理员角色，R2 只能声明系统管理员，R3 永远阻断。
+- handler 必须接收代码声明的 `timeout_seconds`；失败或阻断 ToolResult 必须包含受限 `error_category`。
+- 新增文件型 SQLite 事务隔离、并发一次执行、迁移升降级和旧 Runtime 迁移链回归测试；修复后全量测试重新达到 100%。

@@ -35,9 +35,10 @@ def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_pat
     assert RUNTIME_TABLES.issubset(inspector.get_table_names())
 
     scripts = ScriptDirectory.from_config(config)
-    revision = scripts.get_current_head()
-    assert revision is not None
-    assert scripts.get_revision(revision).down_revision == "d6f4b2a9c803"
+    foundation_revision = scripts.get_revision("f2b7c3a9d104")
+    assert foundation_revision is not None
+    assert foundation_revision.down_revision == "d6f4b2a9c803"
+    assert scripts.get_current_head() == "6d9e4a1c2b70"
 
     task_indexes = {index["name"] for index in inspector.get_indexes("agent_tasks")}
     assert "ix_agent_tasks_dispatch" in task_indexes
@@ -53,6 +54,8 @@ def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_pat
     assert "substr(event_id, 1, 6)" in event_checks["ck_agent_events_id_prefix"].lower()
     tool_checks = {item["name"]: item["sqltext"] for item in inspector.get_check_constraints("agent_tool_calls")}
     assert "substr(tool_call_id, 1, 5)" in tool_checks["ck_agent_tool_calls_id_prefix"].lower()
+    tool_indexes = {index["name"] for index in inspector.get_indexes("agent_tool_calls")}
+    assert "uq_agent_tool_calls_idempotency_key" in tool_indexes
     event_unique_constraints = {item["name"] for item in inspector.get_unique_constraints("agent_events")}
     assert "uq_agent_events_session_sequence" in event_unique_constraints
 

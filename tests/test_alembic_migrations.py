@@ -32,6 +32,13 @@ def _upgrade_center_revision(database_url: str, revision: str) -> None:
     command.upgrade(config, revision)
 
 
+def _downgrade_center_revision(database_url: str, revision: str) -> None:
+    config = Config(str(ROOT / "center" / "backend" / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "center" / "backend" / "alembic"))
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.downgrade(config, revision)
+
+
 def _head_revision(component: str) -> str:
     config = Config(str(ROOT / component / "backend" / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / component / "backend" / "alembic"))
@@ -134,6 +141,24 @@ def test_center_and_cloud_revision_chains_create_empty_sqlite_databases(tmp_path
         table_names = set(inspect(create_engine(database_url)).get_table_names())
         assert expected_table in table_names
         assert f"{component}_alembic_version" in table_names
+
+
+def test_agent_tool_idempotency_migration_upgrades_and_downgrades(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'agent-tool-idempotency.db'}"
+    _upgrade_center_revision(database_url, "f2b7c3a9d104")
+    engine = create_engine(database_url)
+
+    _upgrade("center", database_url)
+
+    columns = {column["name"] for column in inspect(engine).get_columns("agent_tool_calls")}
+    indexes = {index["name"]: index for index in inspect(engine).get_indexes("agent_tool_calls")}
+    assert "idempotency_key" in columns
+    assert bool(indexes["uq_agent_tool_calls_idempotency_key"]["unique"]) is True
+
+    _downgrade_center_revision(database_url, "f2b7c3a9d104")
+
+    downgraded_columns = {column["name"] for column in inspect(engine).get_columns("agent_tool_calls")}
+    assert "idempotency_key" not in downgraded_columns
 
 
 def test_center_role_migration_converts_readonly_auditors_to_operations_users(tmp_path: Path) -> None:
