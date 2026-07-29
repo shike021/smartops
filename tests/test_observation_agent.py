@@ -14,6 +14,7 @@ from center.backend.app.agents.observation import (
 )
 from center.backend.app.agents import observation as observation_module
 from center.backend.app.agents.repository import AgentRuntimeRepository
+from center.backend.app.agents.runtime import AgentDispatcher
 from center.backend.app.agents.tool_registry import ToolExecutionError
 from center.backend.app.agents.worker import get_agent_dispatcher, run_agent_task_worker
 from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
@@ -697,6 +698,75 @@ def test_retry_failed_shadow_observation_returns_to_legacy_tracking() -> None:
         retried_run = session.get(CollectionRun, run.run_id)
         assert retried_run.status == "queued"
         assert retried_run.agent_event_published_at is None
+
+
+def test_retryable_process_event_does_not_consume_final_run_event_id(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session.add(
+            Asset(
+                asset_id="asset_retry_event",
+                hostname="retry-event",
+                ip="10.0.0.47",
+                asset_type="host_linux",
+                os_type="linux",
+            )
+        )
+        job = CollectionJob(
+            job_id="job_retry_event",
+            name="retry event",
+            asset_ids=["asset_retry_event"],
+            template_id="linux_basic_collect",
+            schedule="manual",
+        )
+        session.add(job)
+        session.commit()
+        task, run = create_manual_observation_task(
+            session,
+            job,
+            runtime_mode="diagnosis",
+        )
+
+        class RetryableFailure:
+            def run(self, _task):
+                raise RuntimeError("temporary failure")
+
+        with pytest.raises(RuntimeError, match="temporary failure"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                AgentDispatcher({"observation": RetryableFailure()}),
+            )
+        retry_event = session.scalar(
+            select(AgentEvent).where(AgentEvent.event_type == "observation.retryable")
+        )
+        assert retry_event is not None
+        assert retry_event.event_id != run.agent_event_id
+        task = session.get(AgentTask, task.task_id)
+        task.next_attempt_at = datetime.now(timezone.utc)
+        session.commit()
+
+        enqueued: list[str] = []
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        run_collection_job_worker(
+            session=session,
+            run_id=run.run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, _command, _timeout: CommandOutput(
+                stdout="ok\n",
+                stderr="",
+                exit_code=0,
+            ),
+        )
+
+        final_event = session.get(AgentEvent, run.agent_event_id)
+        assert final_event is not None
+        assert final_event.event_type == "observation.completed"
 
 
 def _raise_runtime_error(message: str) -> CommandOutput:

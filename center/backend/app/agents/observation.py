@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
-from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
+from center.backend.app.agents.contracts import new_agent_id
+from center.backend.app.agents.repository import ClaimedAgentTask
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.agents.tool_registry import ToolRegistry
 from center.backend.app.agents.tools import (
@@ -22,6 +22,7 @@ from center.backend.app.models import (
     AgentSession,
     AgentStep,
     AgentTask,
+    AgentEvent,
     Asset,
     CollectionJob,
     CollectionRun,
@@ -192,6 +193,50 @@ def publish_observation_event(
     task = session.get(AgentTask, run.agent_task_id)
     if task is None:
         raise ValueError(f"observation agent task does not exist: {run.agent_task_id}")
+    dialect_name = session.get_bind().dialect.name
+    session_statement = select(AgentSession).where(
+        AgentSession.session_id == task.session_id
+    )
+    task_statement = select(AgentTask).where(AgentTask.task_id == task.task_id)
+    run_statement = select(CollectionRun).where(CollectionRun.run_id == run_id)
+    if dialect_name == "postgresql":
+        session_statement = session_statement.with_for_update()
+        task_statement = task_statement.with_for_update()
+        run_statement = run_statement.with_for_update()
+    runtime_session = session.scalar(session_statement.execution_options(populate_existing=True))
+    task = session.scalar(task_statement.execution_options(populate_existing=True))
+    run = session.scalar(run_statement.execution_options(populate_existing=True))
+    if runtime_session is None or task is None or run is None:
+        session.rollback()
+        raise ValueError(f"observation runtime state is incomplete: {run_id}")
+    if run.agent_event_published_at is not None:
+        session.rollback()
+        return False
+    existing_event = session.get(AgentEvent, run.agent_event_id)
+    if task.status == "cancelled":
+        if existing_event is None:
+            sequence = runtime_session.next_event_sequence
+            runtime_session.next_event_sequence = sequence + 1
+            runtime_session.version += 1
+            session.add(
+                AgentEvent(
+                    event_id=run.agent_event_id,
+                    session_id=task.session_id,
+                    sequence=sequence,
+                    event_type="observation.cancelled",
+                    producer="observation",
+                    payload={"run_id": run.run_id, "status": run.status},
+                    correlation_id=run.run_id,
+                    causation_id=task.task_id,
+                    created_at=_aware_utc(now or datetime.now(timezone.utc)),
+                )
+            )
+        run.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
+        session.commit()
+        return False
+    if task.status != "waiting_external":
+        session.rollback()
+        raise RuntimeError(f"observation agent task is not awaiting a result: {task.task_id}")
     ended_at = _aware_utc(run.ended_at or now or datetime.now(timezone.utc))
     bundle = ObservationBundle(
         run_id=run.run_id,
@@ -200,38 +245,52 @@ def publish_observation_event(
         evidence_refs=run.evidence_refs or [],
         collected_at=ended_at,
     )
-    AgentRuntimeRepository(session).append_event(
-        AgentEventEnvelope(
-            event_id=run.agent_event_id,
-            session_id=task.session_id,
-            event_type=(
-                "observation.failed"
-                if run.status == "failed"
-                else "observation.completed"
-            ),
-            producer="observation",
-            correlation_id=run.run_id,
-            causation_id=task.task_id,
-            payload=bundle.model_dump(mode="json"),
-            occurred_at=ended_at,
+    event_type = "observation.failed" if run.status == "failed" else "observation.completed"
+    if existing_event is None:
+        sequence = runtime_session.next_event_sequence
+        runtime_session.next_event_sequence = sequence + 1
+        runtime_session.version += 1
+        session.add(
+            AgentEvent(
+                event_id=run.agent_event_id,
+                session_id=task.session_id,
+                sequence=sequence,
+                event_type=event_type,
+                producer="observation",
+                payload=bundle.model_dump(mode="json"),
+                correlation_id=run.run_id,
+                causation_id=task.task_id,
+                created_at=ended_at,
+            )
         )
+    elif existing_event.event_type != event_type:
+        session.rollback()
+        raise RuntimeError(f"observation result event conflicts with persisted event: {run.agent_event_id}")
+    succeeded = run.status in {"success", "partial_failure"}
+    task.status = "succeeded" if succeeded else "failed"
+    task.error_category = None if succeeded else "CollectionFailed"
+    step = session.scalar(
+        select(AgentStep)
+        .where(
+            AgentStep.task_id == task.task_id,
+            AgentStep.status == "waiting_external",
+        )
+        .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+        .limit(1)
     )
-    finalized = AgentRuntimeRepository(session).finalize_external_task(
-        task.task_id,
-        succeeded=run.status in {"success", "partial_failure"},
-        output_summary={
-            "run_id": run.run_id,
-            "status": run.status,
-            "completeness": bundle.completeness,
-        },
-        error_category=None if run.status != "failed" else "CollectionFailed",
-        finalize_session=True,
-    )
-    if not finalized:
-        raise RuntimeError(f"observation agent task could not be finalized: {task.task_id}")
-    refreshed = session.get(CollectionRun, run_id)
-    assert refreshed is not None
-    refreshed.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
+    if step is None:
+        session.rollback()
+        raise RuntimeError(f"observation waiting step does not exist: {task.task_id}")
+    step.status = task.status
+    step.output_summary = {
+        "run_id": run.run_id,
+        "status": run.status,
+        "completeness": bundle.completeness,
+    }
+    step.ended_at = ended_at
+    runtime_session.status = "completed" if succeeded else "failed"
+    runtime_session.ended_at = ended_at
+    run.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
     session.commit()
     return True
 

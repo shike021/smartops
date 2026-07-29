@@ -168,7 +168,7 @@ class AgentRuntimeRepository:
             step.status = "failed"
             step.output_summary = {"error_category": error_category}
             step.ended_at = now
-        runtime_session = self.session.get(AgentSession, task.session_id)
+        runtime_session = self._load_session_for_event(task.session_id)
         if runtime_session is None:
             self.session.rollback()
             return False
@@ -507,7 +507,7 @@ class AgentRuntimeRepository:
         step.status = "failed"
         step.output_summary = {"error_category": error_category}
         step.ended_at = now
-        runtime_session = self.session.get(AgentSession, task.session_id)
+        runtime_session = self._load_session_for_event(task.session_id)
         if runtime_session is None:
             self.session.rollback()
             return None
@@ -534,9 +534,13 @@ class AgentRuntimeRepository:
         self.session.add(
             AgentEvent(
                 event_id=(
-                    linked_run.agent_event_id
-                    if linked_run is not None and linked_run.agent_event_id is not None
-                    else new_agent_id("agevt_")
+                    new_agent_id("agevt_")
+                    if should_retry
+                    else (
+                        linked_run.agent_event_id
+                        if linked_run is not None and linked_run.agent_event_id is not None
+                        else new_agent_id("agevt_")
+                    )
                 ),
                 session_id=task.session_id,
                 sequence=sequence,
@@ -670,20 +674,21 @@ class AgentRuntimeRepository:
         )
         next_sequence = runtime_session.next_event_sequence
         for run, task in unpublished_runs:
-            self.session.add(
-                AgentEvent(
-                    event_id=run.agent_event_id,
-                    session_id=session_id,
-                    sequence=next_sequence,
-                    event_type="observation.cancelled",
-                    producer="observation",
-                    payload={"run_id": run.run_id, "status": run.status},
-                    correlation_id=run.run_id,
-                    causation_id=task.task_id,
-                    created_at=now,
+            if self.session.get(AgentEvent, run.agent_event_id) is None:
+                self.session.add(
+                    AgentEvent(
+                        event_id=run.agent_event_id,
+                        session_id=session_id,
+                        sequence=next_sequence,
+                        event_type="observation.cancelled",
+                        producer="observation",
+                        payload={"run_id": run.run_id, "status": run.status},
+                        correlation_id=run.run_id,
+                        causation_id=task.task_id,
+                        created_at=now,
+                    )
                 )
-            )
-            next_sequence += 1
+                next_sequence += 1
         updated_session_id = self.session.execute(
             update(AgentSession)
             .where(
