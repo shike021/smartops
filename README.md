@@ -20,6 +20,10 @@ SmartOps 是面向系统集成商和中小企业的垂直 AI 运维产品。客�
 
 本地中心应按多 Agent 的开发范式持续演进，而不是以单体页面、脚本或某一个大模型会话为中心。这里的“多 Agent”是面向运维职责的组合，不是把通用聊天机器人简单拼接进产品。
 
+Agent Runtime 使用 `SMARTOPS_AGENT_RUNTIME_MODE` 请求运行阶段，并由
+`SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` 记录已验收阶段；实际阶段取两者中较低者，
+必须按 `off -> shadow -> diagnosis -> active` 逐级验收后再提升。
+
 ```text
 资产与日志
     -> Ops 总控 Agent

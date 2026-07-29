@@ -25,7 +25,7 @@ from center.backend.app.services.reports import WeeklyReportEmailEnqueuer, gener
 from center.backend.app.services.smtp_notifications import process_due_email_deliveries
 from center.backend.app.worker.collection import enqueue_collection_run
 from center.backend.app.agents.worker import enqueue_agent_task
-from center.backend.app.agents.modes import normalize_agent_runtime_mode
+from center.backend.app.agents.modes import configured_agent_runtime_mode
 from center.backend.app.worker.notifications import enqueue_incident_notification
 
 
@@ -77,9 +77,7 @@ def _scheduled_collection() -> None:
                     datetime.now(timezone.utc),
                     enqueue_collection_run,
                     agent_enqueue=enqueue_agent_task,
-                    runtime_mode=normalize_agent_runtime_mode(
-                        os.getenv("SMARTOPS_AGENT_RUNTIME_MODE")
-                    ),
+                    runtime_mode=configured_agent_runtime_mode(),
                     recovery_after_seconds=collection_reenqueue_after_seconds(),
                     running_lease_seconds=collection_running_lease_seconds(),
                 )

@@ -63,10 +63,18 @@ def test_only_one_worker_claims_a_task_and_stale_lease_cannot_complete() -> None
         claimed = first_repo.claim_task(task.task_id, lease_seconds=300)
 
         assert claimed is not None
+        runtime_session = first_session.get(AgentSession, task.session_id)
+        assert runtime_session.version == 2
+        assert first_repo.update_session_status(
+            task.session_id,
+            "completed",
+            expected_version=1,
+        ) is None
         assert second_repo.claim_task(task.task_id, lease_seconds=300) is None
         assert first_repo.complete_task(task.task_id, "stale-token", {"result": "ignored"}) is False
         assert first_repo.complete_task(task.task_id, claimed.lease_token, {"result": "complete"}) is True
         assert first_session.get(AgentTask, task.task_id).status == "succeeded"
+        assert first_session.get(AgentSession, task.session_id).status == "completed"
 
 
 def test_expired_lease_cannot_complete_defer_or_fail_task() -> None:

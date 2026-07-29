@@ -227,18 +227,28 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         assert runtime["environment"]["SMARTOPS_CLOUD_URL"] == "${SMARTOPS_CLOUD_URL}"
         assert runtime["environment"]["SMARTOPS_CENTER_ENCRYPTION_KEY"] == "${SMARTOPS_CENTER_ENCRYPTION_KEY}"
         assert runtime["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"
+        assert runtime["environment"]["SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE"] == (
+            "${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}"
+        )
         assert set(runtime["environment"]) == {
             "DATABASE_URL",
             "REDIS_URL",
             "SMARTOPS_CLOUD_URL",
             "SMARTOPS_CENTER_ENCRYPTION_KEY",
             "SMARTOPS_AGENT_RUNTIME_MODE",
+            "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE",
         }
         assert services["center-backend"]["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == (
             "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"
         )
+        assert services["center-backend"]["environment"]["SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE"] == (
+            "${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}"
+        )
         assert services["center-scheduler"]["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == (
             "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"
+        )
+        assert services["center-scheduler"]["environment"]["SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE"] == (
+            "${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}"
         )
         for dependency in ("postgres", "redis"):
             assert runtime["depends_on"][dependency]["condition"] == "service_healthy"
@@ -254,6 +264,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
             assert required in healthcheck
 
     assert "SMARTOPS_AGENT_RUNTIME_MODE=off" in env_example
+    assert "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE=off" in env_example
     assert manifest["agent_runtime_service"] == "center-agent-runtime"
     assert manifest["agent_runtime_queue"] == "agent-runtime"
     assert "agent_runtime_service" in build_script

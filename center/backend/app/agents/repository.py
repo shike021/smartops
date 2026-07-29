@@ -205,9 +205,6 @@ class AgentRuntimeRepository:
                     created_at=now,
                 )
             )
-        runtime_session.status = "failed"
-        runtime_session.ended_at = now
-        runtime_session.version += 1
         if linked_run is not None and linked_run.status in {"queued", "running"}:
             linked_run.status = "failed"
             linked_run.error_summary = error_category
@@ -215,6 +212,12 @@ class AgentRuntimeRepository:
             linked_run.heartbeat_at = None
             linked_run.ended_at = now
             linked_run.agent_event_published_at = now
+        self.session.flush()
+        aggregate_agent_session_status(
+            self.session,
+            runtime_session,
+            now=now,
+        )
         if commit:
             self.session.commit()
             self.session.expire_all()
@@ -288,6 +291,7 @@ class AgentRuntimeRepository:
                 step_count=AgentSession.step_count + 1,
                 status="running",
                 ended_at=None,
+                version=AgentSession.version + 1,
             )
             .execution_options(synchronize_session=False)
         )
@@ -345,6 +349,20 @@ class AgentRuntimeRepository:
         step.status = "succeeded"
         step.output_summary = output_summary
         step.ended_at = now
+        task = self.session.get(AgentTask, task_id)
+        if task is None:
+            self.session.rollback()
+            return False
+        runtime_session = self._load_session_for_event(task.session_id)
+        if runtime_session is None:
+            self.session.rollback()
+            return False
+        self.session.flush()
+        aggregate_agent_session_status(
+            self.session,
+            runtime_session,
+            now=now,
+        )
         self.session.commit()
         return True
 
@@ -432,20 +450,15 @@ class AgentRuntimeRepository:
             if task is None:
                 self.session.rollback()
                 return False
-            self.session.execute(
-                update(AgentSession)
-                .where(
-                    AgentSession.session_id == task.session_id,
-                    AgentSession.status.not_in(
-                        ("completed", "blocked", "failed", "cancelled")
-                    ),
-                )
-                .values(
-                    status="completed" if succeeded else "failed",
-                    ended_at=now,
-                    version=AgentSession.version + 1,
-                )
-                .execution_options(synchronize_session=False)
+            runtime_session = self._load_session_for_event(task.session_id)
+            if runtime_session is None:
+                self.session.rollback()
+                return False
+            self.session.flush()
+            aggregate_agent_session_status(
+                self.session,
+                runtime_session,
+                now=now,
             )
         self.session.commit()
         self.session.expire_all()
@@ -512,22 +525,8 @@ class AgentRuntimeRepository:
             self.session.rollback()
             return None
         sequence = runtime_session.next_event_sequence
-        self.session.execute(
-            update(AgentSession)
-            .where(
-                AgentSession.session_id == task.session_id,
-                AgentSession.status.not_in(
-                    ("completed", "blocked", "failed", "cancelled")
-                ),
-            )
-            .values(
-                status="waiting_retry" if should_retry else "failed",
-                ended_at=None if should_retry else now,
-                next_event_sequence=sequence + 1,
-                version=AgentSession.version + 1,
-            )
-            .execution_options(synchronize_session=False)
-        )
+        runtime_session.next_event_sequence = sequence + 1
+        runtime_session.version += 1
         linked_run = self.session.scalar(
             select(CollectionRun).where(CollectionRun.agent_task_id == task.task_id)
         )
@@ -560,6 +559,12 @@ class AgentRuntimeRepository:
             linked_run.error_summary = error_category
             linked_run.ended_at = now
             linked_run.agent_event_published_at = now
+        self.session.flush()
+        aggregate_agent_session_status(
+            self.session,
+            runtime_session,
+            now=now,
+        )
         self.session.commit()
         self.session.expire_all()
         return self.session.get(AgentTask, updated_task_id)
@@ -1026,6 +1031,8 @@ def aggregate_agent_session_status(
     *,
     now: datetime,
 ) -> str:
+    previous_status = runtime_session.status
+    previous_ended_at = runtime_session.ended_at
     statuses = list(
         session.scalars(
             select(AgentTask.status).where(
@@ -1047,4 +1054,9 @@ def aggregate_agent_session_status(
         target_status = "completed"
         runtime_session.ended_at = now
     runtime_session.status = target_status
+    if (
+        previous_status != runtime_session.status
+        or previous_ended_at != runtime_session.ended_at
+    ):
+        runtime_session.version += 1
     return target_status

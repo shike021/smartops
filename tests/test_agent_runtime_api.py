@@ -31,6 +31,7 @@ def _client(monkeypatch) -> tuple[TestClient, object]:
 
     monkeypatch.setenv("SMARTOPS_AUTH_DISABLED", "0")
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "shadow")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
     monkeypatch.setenv("SMARTOPS_CENTER_ADMIN_USERNAME", "admin")
     monkeypatch.setenv("SMARTOPS_CENTER_ADMIN_PASSWORD", "Center-Admin-2026!")
     monkeypatch.setenv("SMARTOPS_CENTER_OPERATOR_USERNAME", "operator")

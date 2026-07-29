@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import os
-
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.contracts import AgentSessionStatus
+from center.backend.app.agents.modes import configured_agent_runtime_mode
 from center.backend.app.agents.repository import (
-    RUNTIME_MODES,
     AgentRuntimeRepository,
     AgentSessionTransitionError,
 )
@@ -36,9 +34,7 @@ router = APIRouter(prefix="/api/agent", tags=["Agent Runtime"])
 @router.get("/runtime/status", response_model=AgentRuntimeStatusResponse)
 def runtime_status(session: Session = Depends(get_session)) -> AgentRuntimeStatusResponse:
     session_counts, task_counts = AgentRuntimeRepository(session).runtime_counts()
-    runtime_mode = os.getenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
-    if runtime_mode not in RUNTIME_MODES:
-        runtime_mode = "off"
+    runtime_mode = configured_agent_runtime_mode()
     return AgentRuntimeStatusResponse(
         runtime_mode=runtime_mode,
         enabled=runtime_mode != "off",

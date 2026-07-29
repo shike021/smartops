@@ -20,6 +20,7 @@ from aiops_common.license import LicenseClaims, LicenseTokenError, verify_licens
 from center.backend.app.agents.api import router as agent_runtime_router
 from center.backend.app.agents.observation import create_manual_observation_task
 from center.backend.app.agents.modes import (
+    configured_agent_runtime_mode,
     normalize_agent_runtime_mode,
     observation_agent_tracks_shadow,
 )
@@ -217,7 +218,7 @@ def get_agent_task_enqueuer():
 
 
 def get_agent_runtime_mode() -> str:
-    return normalize_agent_runtime_mode(os.getenv("SMARTOPS_AGENT_RUNTIME_MODE"))
+    return configured_agent_runtime_mode()
 
 
 def get_ai_gateway_transport() -> AITransport:
