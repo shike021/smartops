@@ -69,6 +69,30 @@ def test_only_one_worker_claims_a_task_and_stale_lease_cannot_complete() -> None
         assert first_session.get(AgentTask, task.task_id).status == "succeeded"
 
 
+def test_expired_lease_cannot_complete_defer_or_fail_task() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    session_factory, repository_for = _repository(now)
+    with session_factory() as session:
+        repo = repository_for(session)
+        task = repo.enqueue_task(_session(repo), "observation", "observe", {}, "task:expired")
+        claimed = repo.claim_task(task.task_id, lease_seconds=60)
+        assert claimed is not None
+        expired_repo = AgentRuntimeRepository(
+            session,
+            now=lambda: now + timedelta(seconds=61),
+        )
+
+        assert expired_repo.complete_task(task.task_id, claimed.lease_token, {}) is False
+        assert expired_repo.defer_task(task.task_id, claimed.lease_token, {}) is False
+        assert expired_repo.fail_task(
+            task.task_id,
+            claimed.lease_token,
+            retryable=False,
+            error_category="late_worker",
+        ) is None
+        assert session.get(AgentTask, task.task_id).status == "running"
+
+
 def test_heartbeat_extends_lease_and_retryable_failure_uses_exponential_backoff() -> None:
     now = datetime(2026, 7, 28, tzinfo=timezone.utc)
     session_factory, repository_for = _repository(now)
@@ -171,6 +195,46 @@ def test_cancel_session_closes_waiting_external_step() -> None:
         assert run.agent_event_published_at is not None
 
 
+def test_cancel_session_marks_unpublished_terminal_run_with_cancel_event() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    session_factory, repository_for = _repository(now)
+    with session_factory() as session:
+        repo = repository_for(session)
+        task = repo.enqueue_task(_session(repo), "observation", "observe", {}, "task:terminal-cancel")
+        claimed = repo.claim_task(task.task_id)
+        assert claimed is not None
+        assert repo.defer_task(task.task_id, claimed.lease_token, {"run_id": "run_terminal_cancel"})
+        session.add(
+            CollectionJob(
+                job_id="job_terminal_cancel",
+                name="terminal cancel",
+                asset_ids=[],
+                template_id="linux_basic_collect",
+                schedule="manual",
+            )
+        )
+        session.add(
+            CollectionRun(
+                run_id="run_terminal_cancel",
+                job_id="job_terminal_cancel",
+                status="success",
+                trigger_source="agent",
+                agent_task_id=task.task_id,
+                agent_event_id="agevt_terminal_cancel",
+            )
+        )
+        session.commit()
+
+        repo.cancel_session(task.session_id)
+
+        run = session.get(CollectionRun, "run_terminal_cancel")
+        assert run.status == "success"
+        assert run.agent_event_published_at is not None
+        event = session.get(AgentEvent, "agevt_terminal_cancel")
+        assert event is not None
+        assert event.event_type == "observation.cancelled"
+
+
 def test_claim_task_terminally_fails_exhausted_task() -> None:
     now = datetime(2026, 7, 28, tzinfo=timezone.utc)
     session_factory, repository_for = _repository(now)
@@ -222,6 +286,7 @@ def test_claim_task_terminally_fails_exhausted_task() -> None:
             )
         )
         assert event is not None
+        assert event.event_id == session.get(CollectionRun, "run_exhausted").agent_event_id
 
 
 def test_session_version_compare_and_set_rejects_stale_writer() -> None:

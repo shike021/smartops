@@ -654,5 +654,50 @@ def test_retry_failed_observation_resets_collection_run_before_requeue() -> None
         assert enqueued == [run.run_id, run.run_id]
 
 
+def test_retry_failed_shadow_observation_returns_to_legacy_tracking() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session.add(
+            Asset(
+                asset_id="asset_shadow_retry",
+                hostname="shadow-retry",
+                ip="10.0.0.46",
+                asset_type="host_linux",
+                os_type="linux",
+            )
+        )
+        job = CollectionJob(
+            job_id="job_shadow_retry",
+            name="shadow retry",
+            asset_ids=["asset_shadow_retry"],
+            template_id="linux_basic_collect",
+            schedule="manual",
+        )
+        session.add(job)
+        session.commit()
+        task, run = create_manual_observation_task(
+            session,
+            job,
+            runtime_mode="shadow",
+        )
+        task.status = "failed"
+        runtime_session = session.get(AgentSession, task.session_id)
+        runtime_session.status = "failed"
+        run.status = "failed"
+        run.agent_event_published_at = datetime.now(timezone.utc)
+        step = session.scalar(select(AgentStep).where(AgentStep.task_id == task.task_id))
+        step.status = "failed"
+        session.commit()
+
+        AgentRuntimeRepository(session).retry_session(task.session_id)
+
+        assert session.get(AgentTask, task.task_id).status == "waiting_external"
+        assert session.get(AgentSession, task.session_id).status == "running"
+        retried_run = session.get(CollectionRun, run.run_id)
+        assert retried_run.status == "queued"
+        assert retried_run.agent_event_published_at is None
+
+
 def _raise_runtime_error(message: str) -> CommandOutput:
     raise RuntimeError(message)

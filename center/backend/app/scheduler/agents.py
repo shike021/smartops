@@ -107,6 +107,7 @@ def _recover_expired_leases(session: Session, now: datetime) -> None:
         AgentRuntimeRepository(session, now=lambda: now).terminally_fail_unleased_task(
             task_id,
             error_category="lease_expired",
+            commit=False,
         )
     session.commit()
     session.expire_all()
