@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from center.backend.app.agents.contracts import AgentType, ensure_safe_runtime_payload
+
+
+RiskLevel = Literal["R0", "R1", "R2", "R3"]
+ActorRole = Literal["operations_user", "system_admin"]
+
+
+class ToolDefinition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$")
+    version: str = Field(pattern=r"^v[1-9][0-9]*$")
+    description: str = Field(min_length=1, max_length=500)
+    risk_level: RiskLevel
+    side_effect: bool
+    allowed_agents: frozenset[AgentType] = Field(min_length=1)
+    required_roles: frozenset[ActorRole] = Field(default_factory=frozenset)
+    timeout_seconds: int = Field(default=30, ge=1, le=300)
+    idempotent: bool
+    audit_category: str = Field(pattern=r"^[a-z][a-z0-9_.-]*$", max_length=128)
+
+    @property
+    def qualified_name(self) -> str:
+        return f"{self.name}.{self.version}"
+
+    @model_validator(mode="after")
+    def _validate_risk_policy(self) -> ToolDefinition:
+        if self.risk_level == "R0" and self.side_effect:
+            raise ValueError("R0 tools cannot have side effects")
+        if self.risk_level == "R2" and self.required_roles != frozenset({"system_admin"}):
+            raise ValueError("R2 tools must require the system_admin role")
+        return self
+
+
+class ToolExecutionContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    task_id: str
+    step_id: str
+    agent_type: AgentType
+    actor_user_id: int | None
+    actor_role: ActorRole | None
+    idempotency_key: str = Field(default="", max_length=255)
+    expected_risk_level: RiskLevel | None = None
+
+    @field_validator("session_id")
+    @classmethod
+    def _validate_session_id(cls, value: str) -> str:
+        if not value.startswith("ags_"):
+            raise ValueError("session_id must use the ags_ prefix")
+        return value
+
+    @field_validator("task_id")
+    @classmethod
+    def _validate_task_id(cls, value: str) -> str:
+        if not value.startswith("agtask_"):
+            raise ValueError("task_id must use the agtask_ prefix")
+        return value
+
+    @field_validator("step_id")
+    @classmethod
+    def _validate_step_id(cls, value: str) -> str:
+        if not value.startswith("agstep_"):
+            raise ValueError("step_id must use the agstep_ prefix")
+        return value
+
+
+class ToolResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success", "failed", "blocked"]
+    output_summary: dict[str, Any]
+    object_refs: dict[str, str] = Field(default_factory=dict)
+    error_category: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+
+    @field_validator("output_summary")
+    @classmethod
+    def _validate_output_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
+        ensure_safe_runtime_payload(value, path="tool_result.output_summary")
+        return value
+
+    @field_validator("object_refs")
+    @classmethod
+    def _validate_object_refs(cls, value: dict[str, str]) -> dict[str, str]:
+        ensure_safe_runtime_payload(value, path="tool_result.object_refs")
+        return value
+
+
+__all__ = [
+    "ActorRole",
+    "RiskLevel",
+    "ToolDefinition",
+    "ToolExecutionContext",
+    "ToolResult",
+]
