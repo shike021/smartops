@@ -163,11 +163,11 @@
 | --- | --- |
 | Runtime 基础 | 完成 |
 | Tool Registry | 完成 |
-| 观测 Agent | 完成 |
+| 观测 Agent | 审查修复中 |
 | 检测 Agent | 未开始 |
 | 审批 Agent | 未开始 |
 | 执行验证 Agent | 未开始 |
 | Ops 总控 Agent | 未开始 |
 | 诊断 Agent | 未开始 |
 | 交互 Agent | 未开始 |
-| 业务 Agent 完成度 | 1/7 |
+| 业务 Agent 完成度 | 0/7 |

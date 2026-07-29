@@ -27,6 +27,7 @@ class ToolPolicyError(RuntimeError):
     def __init__(self, message: str, *, category: str) -> None:
         super().__init__(message)
         self.category = category
+        self.retryable = False
 
 
 class ToolExecutionError(RuntimeError):

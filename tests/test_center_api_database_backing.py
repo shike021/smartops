@@ -22,6 +22,7 @@ from center.backend.app.im.webhook import build_webhook_delivery
 from center.backend.app.models import (
     AIAnalysisRecord,
     ActionRun,
+    AgentTask,
     ApprovalRequest,
     Asset,
     CollectionJob,
@@ -51,7 +52,7 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_collection_executor] = lambda: _fake_nginx_executor
-    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
     state.assets.clear()
     state.collection_jobs.clear()
     state.license_claims = _active_claims()
@@ -98,7 +99,10 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
             assert session.scalar(select(Asset.hostname).where(Asset.asset_id == asset_id)) == "web-gateway-db"
             assert session.scalar(select(CollectionJob.template_id).where(CollectionJob.job_id == job_id)) == "nginx_basic_collect"
             assert session.scalar(select(CollectionRun.status).where(CollectionRun.run_id == run_id)) == "queued"
-            assert enqueue.calls == [run_id]
+            stored_run = session.get(CollectionRun, run_id)
+            assert stored_run is not None
+            assert stored_run.agent_task_id == enqueue.calls[0]
+            assert session.get(AgentTask, enqueue.calls[0]) is not None
 
         listed_assets = client.get("/api/assets").json()["items"]
         listed_jobs = client.get("/api/collection/jobs").json()["items"]
@@ -709,7 +713,7 @@ def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_e
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_collection_executor] = lambda: _fake_nginx_executor
-    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
@@ -754,11 +758,12 @@ def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_e
             assert stored_run is not None
             assert stored_run.job_id == job_id
             assert stored_run.status == "queued"
-            assert stored_run.last_enqueued_at is not None
+            assert stored_run.last_enqueued_at is None
             assert session.scalar(select(LogEvent.event_id).where(LogEvent.source_type == "nginx_error_log")) is None
             assert session.get(Incident, f"inc_nginx_upstream_timeout_{asset_id}") is None
 
-        assert enqueue.calls == [run_id]
+        assert len(enqueue.calls) == 1
+        assert enqueue.calls[0].startswith("agtask_")
         assert ssh_runner.calls == []
     finally:
         app.dependency_overrides.clear()
@@ -774,7 +779,7 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
-    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _FailingCollectionRunEnqueuer("broker unavailable")
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: _FailingCollectionRunEnqueuer("broker unavailable")
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -818,6 +823,7 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
             assert audit.payload == {
                 "job_id": job_response.json()["job_id"],
                 "run_id": stored_run.run_id,
+                "task_id": stored_run.agent_task_id,
                 "trigger_source": "manual",
                 "error_type": "RuntimeError",
             }
@@ -835,7 +841,7 @@ def test_collection_job_run_returns_chinese_409_when_job_already_has_active_run(
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -861,7 +867,8 @@ def test_collection_job_run_returns_chinese_409_when_job_already_has_active_run(
         with session_factory() as session:
             runs = list(session.scalars(select(CollectionRun).where(CollectionRun.job_id == job_id)))
             assert [run.run_id for run in runs] == [first.json()["run_id"]]
-        assert enqueue.calls == [first.json()["run_id"]]
+        assert len(enqueue.calls) == 1
+        assert enqueue.calls[0].startswith("agtask_")
     finally:
         app.dependency_overrides.clear()
 
@@ -1005,7 +1012,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     if hasattr(center_main, "get_ssh_runner"):
         app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
-    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
         session_factory=session_factory,
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
@@ -1056,7 +1063,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
         run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
 
         assert run_response.status_code == 202
-        assert run_response.json()["status"] == "queued"
+        assert run_response.json()["status"] == "success"
         assert {call["command"] for call in ssh_runner.calls} == {str(command["command"]) for command in NGINX_BASIC_COLLECT["commands"]}
         assert {call["host"] for call in ssh_runner.calls} == {"10.0.0.90"}
         assert {call["port"] for call in ssh_runner.calls} == {28075}
@@ -1968,7 +1975,7 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     app.dependency_overrides[center_main.get_ai_provider] = lambda: fake_ai
-    app.dependency_overrides[center_main.get_collection_run_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: _InlineCollectionRunEnqueuer(
         session_factory=session_factory,
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
@@ -2023,7 +2030,7 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
 
         run_response = client.post(f"/api/collection/jobs/{job_response.json()['job_id']}/run")
         assert run_response.status_code == 202
-        assert run_response.json()["status"] == "queued"
+        assert run_response.json()["status"] == "success"
 
         incidents = client.get("/api/incidents").json()["items"]
         incident = next(item for item in incidents if item["title"] == "Nginx 上游超时")
@@ -2614,7 +2621,20 @@ class _InlineCollectionRunEnqueuer:
         self.raw_log_root = raw_log_root
         self.ssh_runner = ssh_runner
 
-    def __call__(self, run_id: str) -> None:
+    def __call__(self, task_id: str) -> None:
+        from center.backend.app.agents.worker import get_agent_dispatcher, run_agent_task_worker
+
+        with self.session_factory() as session:
+            run_agent_task_worker(
+                session,
+                task_id,
+                get_agent_dispatcher(
+                    session,
+                    collection_enqueuer=self._run_collection,
+                ),
+            )
+
+    def _run_collection(self, run_id: str) -> None:
         from center.backend.app.worker.collection import run_collection_job_worker
 
         with self.session_factory() as session:

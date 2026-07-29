@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
+from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.agents.tool_registry import ToolRegistry
 from center.backend.app.agents.tools import (
     ToolDefinition,
@@ -32,6 +33,7 @@ class ObservationRequest(BaseModel):
     template_id: Identifier
     purpose: Literal["scheduled", "manual", "diagnosis_followup"]
     requested_checks: list[CheckIdentifier] = Field(default_factory=list, max_length=32)
+    job_id: Identifier | None = None
 
     @field_validator("asset_ids", "requested_checks")
     @classmethod
@@ -102,7 +104,7 @@ class ObservationAgent:
             ),
         )
 
-    def run(self, task: ClaimedAgentTask) -> dict[str, Any]:
+    def run(self, task: ClaimedAgentTask) -> AgentDispatchResult:
         if task.agent_type != "observation":
             raise ValueError("observation agent received a task for another agent")
         result = self.tool_registry.invoke(
@@ -119,7 +121,13 @@ class ObservationAgent:
             ),
             task.input_refs,
         )
-        return dict(result.output_summary)
+        output_summary = dict(result.output_summary)
+        return AgentDispatchResult.waiting_external(
+            output_summary,
+            after_state_commit=lambda: self._enqueue_collection_run(
+                str(output_summary["run_id"])
+            ),
+        )
 
     def _request_collection(
         self,
@@ -130,21 +138,26 @@ class ObservationAgent:
         template = _validated_template(request)
         _validate_assets(self.session, request, template)
         task_id = _context.task_id
-        job = _get_or_create_internal_job(self.session, task_id, request)
-        run = CollectionRunRepository(self.session).create_queued(
+        job = _get_or_create_job(self.session, task_id, request)
+        runs = CollectionRunRepository(self.session)
+        run = runs.create_queued(
             job.job_id,
-            "agent",
+            request.purpose if request.purpose != "diagnosis_followup" else "agent",
             agent_task_id=task_id,
             agent_event_id=new_agent_id("agevt_"),
             requested_checks=request.requested_checks,
         )
-        if run.status == "queued" and run.last_enqueued_at is None:
-            self.enqueue_collection(run.run_id)
-            CollectionRunRepository(self.session).mark_enqueued(
-                run.run_id,
-                datetime.now(timezone.utc),
-            )
         return {"run_id": run.run_id, "status": run.status}
+
+    def _enqueue_collection_run(self, run_id: str) -> None:
+        run = self.session.get(CollectionRun, run_id)
+        if run is None or run.status != "queued" or run.last_enqueued_at is not None:
+            return
+        self.enqueue_collection(run_id)
+        CollectionRunRepository(self.session).mark_enqueued(
+            run_id,
+            datetime.now(timezone.utc),
+        )
 
 
 def publish_observation_event(
@@ -189,6 +202,19 @@ def publish_observation_event(
             occurred_at=ended_at,
         )
     )
+    finalized = AgentRuntimeRepository(session).finalize_external_task(
+        task.task_id,
+        succeeded=run.status in {"success", "partial_failure"},
+        output_summary={
+            "run_id": run.run_id,
+            "status": run.status,
+            "completeness": bundle.completeness,
+        },
+        error_category=None if run.status != "failed" else "CollectionFailed",
+        finalize_session=True,
+    )
+    if not finalized:
+        raise RuntimeError(f"observation agent task could not be finalized: {task.task_id}")
     refreshed = session.get(CollectionRun, run_id)
     assert refreshed is not None
     refreshed.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
@@ -228,6 +254,45 @@ def recover_observation_events(session: Session) -> list[str]:
             )
             session.commit()
     return published
+
+
+def create_manual_observation_task(
+    session: Session,
+    job: CollectionJob,
+) -> tuple[AgentTask, CollectionRun]:
+    runs = CollectionRunRepository(session)
+    run = runs.create_queued(job.job_id, "manual")
+    repository = AgentRuntimeRepository(session)
+    runtime_session = repository.create_session(
+        kind="manual_observation",
+        goal=f"运行巡检任务：{job.name}",
+        trigger_source="console",
+        asset_ids=list(job.asset_ids or []),
+        runtime_mode="active",
+    )
+    repository.update_session_status(
+        runtime_session.session_id,
+        "running",
+        expected_version=runtime_session.version,
+    )
+    task = repository.enqueue_task(
+        runtime_session.session_id,
+        "observation",
+        f"采集任务：{job.name}",
+        {
+            "asset_ids": list(job.asset_ids or []),
+            "template_id": job.template_id,
+            "purpose": "manual",
+            "requested_checks": [],
+            "job_id": job.job_id,
+        },
+        f"manual-observation:{run.run_id}",
+    )
+    run.agent_task_id = task.task_id
+    run.agent_event_id = new_agent_id("agevt_")
+    session.commit()
+    session.refresh(run)
+    return task, run
 
 
 def _validated_template(request: ObservationRequest) -> dict[str, object]:
@@ -279,11 +344,21 @@ def _validate_assets(
         )
 
 
-def _get_or_create_internal_job(
+def _get_or_create_job(
     session: Session,
     task_id: str,
     request: ObservationRequest,
 ) -> CollectionJob:
+    if request.job_id is not None:
+        existing_job = session.get(CollectionJob, request.job_id)
+        if existing_job is None:
+            raise ValueError(f"observation collection job does not exist: {request.job_id}")
+        if (
+            existing_job.asset_ids != request.asset_ids
+            or existing_job.template_id != request.template_id
+        ):
+            raise ValueError("observation request conflicts with its collection job")
+        return existing_job
     job_id = f"job_{task_id}"
     existing = session.get(CollectionJob, job_id)
     if existing is not None:
@@ -323,6 +398,7 @@ def _aware_utc(value: datetime) -> datetime:
 
 
 __all__ = [
+    "create_manual_observation_task",
     "ObservationAgent",
     "ObservationAssetResult",
     "ObservationBundle",

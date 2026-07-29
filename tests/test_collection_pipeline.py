@@ -723,7 +723,7 @@ def test_collection_run_worker_commits_failed_terminal_state_after_unexpected_ex
         assert stored_run.status == "failed"
         assert (stored_run.total_assets, stored_run.success_assets, stored_run.failed_assets) == (1, 0, 1)
         assert stored_run.ended_at is not None
-        assert stored_run.error_summary == "RuntimeError: unexpected executor failure"
+        assert stored_run.error_summary == "RuntimeError"
 
 
 def test_collection_run_worker_rolls_back_all_asset_results_when_later_asset_raises(tmp_path) -> None:
@@ -822,7 +822,7 @@ def test_collection_run_worker_rolls_back_failed_transaction_before_marking_run_
         assert stored_run.status == "failed"
         assert stored_run.ended_at is not None
         assert stored_run.error_summary is not None
-        assert stored_run.error_summary.startswith("IntegrityError:")
+        assert stored_run.error_summary == "IntegrityError"
 
 
 def test_collection_message_accepts_only_run_id_and_builds_real_database_executor() -> None:

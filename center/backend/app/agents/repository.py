@@ -15,7 +15,7 @@ from center.backend.app.models import AgentEvent, AgentSession, AgentStep, Agent
 RUNTIME_MODES = frozenset({"off", "shadow", "diagnosis", "active"})
 TERMINAL_SESSION_STATUSES = frozenset({"completed", "blocked", "failed", "cancelled"})
 RETRYABLE_SESSION_STATUSES = frozenset({"failed", "blocked", "cancelled"})
-ACTIVE_TASK_STATUSES = frozenset({"queued", "claimed", "running", "retryable"})
+ACTIVE_TASK_STATUSES = frozenset({"queued", "claimed", "running", "waiting_external", "retryable"})
 RESETTABLE_TASK_STATUSES = frozenset({"failed", "cancelled", "retryable"})
 
 
@@ -112,6 +112,23 @@ class AgentRuntimeRepository:
         self.session.refresh(record)
         return record
 
+    def mark_task_enqueued(self, task_id: str, enqueued_at: datetime) -> bool:
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status.in_(("queued", "retryable")),
+            )
+            .values(last_enqueued_at=enqueued_at)
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        if result.scalar_one_or_none() is None:
+            self.session.rollback()
+            return False
+        self.session.commit()
+        return True
+
     def claim_task(self, task_id: str, lease_seconds: int = 300) -> ClaimedAgentTask | None:
         now = self._now()
         exhausted_task_id = self.session.execute(
@@ -177,6 +194,12 @@ class AgentRuntimeRepository:
             started_at=now,
         )
         self.session.add(step)
+        self.session.execute(
+            update(AgentSession)
+            .where(AgentSession.session_id == task.session_id)
+            .values(step_count=AgentSession.step_count + 1)
+            .execution_options(synchronize_session=False)
+        )
         self.session.commit()
         return _claimed_task(task, step.step_id)
 
@@ -230,6 +253,107 @@ class AgentRuntimeRepository:
         step.output_summary = output_summary
         step.ended_at = now
         self.session.commit()
+        return True
+
+    def defer_task(self, task_id: str, lease_token: str, output_summary: dict[str, Any]) -> bool:
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status == "running",
+                AgentTask.lease_token == lease_token,
+            )
+            .values(
+                status="waiting_external",
+                next_attempt_at=None,
+                lease_token=None,
+                lease_expires_at=None,
+                heartbeat_at=None,
+            )
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        if result.scalar_one_or_none() is None:
+            self.session.rollback()
+            return False
+        step = self.session.scalar(
+            select(AgentStep)
+            .where(AgentStep.task_id == task_id, AgentStep.status == "running")
+            .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+            .limit(1)
+        )
+        if step is None:
+            self.session.rollback()
+            return False
+        step.status = "waiting_external"
+        step.output_summary = output_summary
+        self.session.commit()
+        self.session.expire_all()
+        return True
+
+    def finalize_external_task(
+        self,
+        task_id: str,
+        *,
+        succeeded: bool,
+        output_summary: dict[str, Any],
+        error_category: str | None = None,
+        finalize_session: bool = False,
+    ) -> bool:
+        now = self._now()
+        target_status = "succeeded" if succeeded else "failed"
+        result = self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status == "waiting_external",
+            )
+            .values(
+                status=target_status,
+                error_category=None if succeeded else error_category,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+            .returning(AgentTask.task_id)
+        )
+        if result.scalar_one_or_none() is None:
+            existing = self.session.get(AgentTask, task_id)
+            self.session.rollback()
+            return existing is not None and existing.status == target_status
+        step = self.session.scalar(
+            select(AgentStep)
+            .where(AgentStep.task_id == task_id, AgentStep.status == "waiting_external")
+            .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+            .limit(1)
+        )
+        if step is None:
+            self.session.rollback()
+            return False
+        step.status = target_status
+        step.output_summary = output_summary
+        step.ended_at = now
+        if finalize_session:
+            task = self.session.get(AgentTask, task_id)
+            if task is None:
+                self.session.rollback()
+                return False
+            self.session.execute(
+                update(AgentSession)
+                .where(
+                    AgentSession.session_id == task.session_id,
+                    AgentSession.status.not_in(
+                        ("completed", "blocked", "failed", "cancelled")
+                    ),
+                )
+                .values(
+                    status="completed" if succeeded else "failed",
+                    ended_at=now,
+                    version=AgentSession.version + 1,
+                )
+                .execution_options(synchronize_session=False)
+            )
+        self.session.commit()
+        self.session.expire_all()
         return True
 
     def fail_task(

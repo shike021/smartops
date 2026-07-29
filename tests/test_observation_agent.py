@@ -117,7 +117,7 @@ def test_production_dispatcher_runs_observation_once_and_persists_step() -> None
         first = run_agent_task_worker(session, task.task_id, dispatcher)
         duplicate = run_agent_task_worker(session, task.task_id, dispatcher)
 
-        assert first == {"task_id": task.task_id, "status": "succeeded"}
+        assert first == {"task_id": task.task_id, "status": "waiting_external"}
         assert duplicate == {"task_id": task.task_id, "status": "ignored"}
         assert len(enqueued) == 1
         runs = list(session.scalars(select(CollectionRun)))
@@ -131,11 +131,14 @@ def test_production_dispatcher_runs_observation_once_and_persists_step() -> None
 
         step = session.scalar(select(AgentStep).where(AgentStep.task_id == task.task_id))
         assert step is not None
-        assert step.status == "succeeded"
+        assert step.status == "waiting_external"
         assert step.output_summary == {
             "run_id": run.run_id,
             "status": "queued",
         }
+        runtime_session = session.get(AgentSession, task.session_id)
+        assert runtime_session is not None
+        assert runtime_session.step_count == 1
         tool_call = session.scalar(
             select(AgentToolCall).where(AgentToolCall.step_id == step.step_id)
         )
@@ -160,9 +163,10 @@ def test_observation_agent_reuses_collection_run_for_same_agent_task() -> None:
         first = agent.run(claimed)
         replay = agent.run(claimed)
 
-        assert first == replay
+        assert first.state == replay.state == "waiting_external"
         assert len(list(session.scalars(select(CollectionRun)))) == 1
-        assert enqueued == [first["run_id"]]
+        assert enqueued == []
+        assert first.output_summary == replay.output_summary
 
 
 def test_collection_worker_filters_requested_checks_and_publishes_observation_bundle(tmp_path) -> None:
@@ -224,6 +228,11 @@ def test_collection_worker_filters_requested_checks_and_publishes_observation_bu
             )
         } == {run_id}
         assert "active" not in str(event.payload)
+        assert session.get(AgentTask, task.task_id).status == "succeeded"
+        assert session.scalar(
+            select(AgentStep.status).where(AgentStep.task_id == task.task_id)
+        ) == "succeeded"
+        assert session.get(AgentSession, task.session_id).status == "completed"
 
 
 def test_observation_agent_rejects_check_not_declared_by_template() -> None:
@@ -383,6 +392,14 @@ def test_unexpected_collection_failure_publishes_safe_failed_event(tmp_path) -> 
         assert event is not None
         assert event.payload["completeness"] == "failed"
         assert secret not in str(event.payload)
+        failed_task = session.get(AgentTask, task.task_id)
+        assert failed_task is not None
+        assert failed_task.status == "failed"
+        assert failed_task.error_category == "CollectionFailed"
+        assert session.scalar(
+            select(AgentStep.status).where(AgentStep.task_id == task.task_id)
+        ) == "failed"
+        assert session.get(AgentSession, task.session_id).status == "failed"
 
 
 def test_observation_event_recovery_failure_is_audited_without_stopping_scan(
@@ -458,6 +475,34 @@ def test_invalid_observation_request_fails_without_retry() -> None:
         assert failed is not None
         assert failed.status == "failed"
         assert failed.error_category == "ValueError"
+        assert failed.next_attempt_at is None
+
+
+def test_observation_schema_policy_failure_fails_without_retry() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        task.input_refs = {
+            **task.input_refs,
+            "command": "uptime",
+        }
+        session.commit()
+
+        with pytest.raises(Exception, match="input schema"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                get_agent_dispatcher(
+                    session,
+                    collection_enqueuer=lambda _run_id: None,
+                ),
+            )
+
+        failed = session.get(AgentTask, task.task_id)
+        assert failed is not None
+        assert failed.status == "failed"
+        assert failed.error_category == "invalid_input"
         assert failed.next_attempt_at is None
 
 

@@ -170,7 +170,7 @@ def run_collection_job_worker(
             total_assets=total_assets,
             success_assets=0,
             failed_assets=total_assets,
-            error_summary=f"{type(exc).__name__}: {exc}",
+            error_summary=type(exc).__name__,
             lease_token=lease_token,
             asset_results=[],
             evidence_refs=[],

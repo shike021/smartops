@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.repository import AgentRuntimeRepository
-from center.backend.app.agents.runtime import AgentDispatcher
+from center.backend.app.agents.runtime import AgentDispatchResult, AgentDispatcher
 from center.backend.app.db.session import SessionLocal
 
 try:
@@ -82,7 +82,7 @@ def run_agent_task_worker(
         heartbeat_call_timeout_seconds,
     )
     try:
-        output_summary = dispatcher.dispatch(claimed)
+        dispatch_result = dispatcher.dispatch(claimed)
     except Exception as exc:
         heartbeat_error = _stop_periodic_heartbeat(
             heartbeat_monitor,
@@ -116,6 +116,19 @@ def run_agent_task_worker(
             error_category=heartbeat_error,
         )
         raise RuntimeError(f"agent task heartbeat failed before completion: {task_id} ({heartbeat_error})")
+    if isinstance(dispatch_result, AgentDispatchResult):
+        output_summary = dispatch_result.output_summary
+    else:
+        output_summary = dispatch_result
+    if (
+        isinstance(dispatch_result, AgentDispatchResult)
+        and dispatch_result.state == "waiting_external"
+    ):
+        if not repository.defer_task(task_id, claimed.lease_token, output_summary):
+            raise RuntimeError(f"agent task lease was lost before deferral: {task_id}")
+        if dispatch_result.after_state_commit is not None:
+            dispatch_result.after_state_commit()
+        return {"task_id": task_id, "status": "waiting_external"}
     if not repository.complete_task(task_id, claimed.lease_token, output_summary):
         raise RuntimeError(f"agent task lease was lost before completion: {task_id}")
     return {"task_id": task_id, "status": "succeeded"}

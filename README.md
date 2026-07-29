@@ -39,7 +39,7 @@ SmartOps 是面向系统集成商和中小企业的垂直 AI 运维产品。客�
 | Agent 职责 | 接线状态 | 当前实现与边界 |
 | --- | --- | --- |
 | Ops 总控 Agent | 未完成 | 旧流程由事件状态机和服务层编排；Agent 不得直接 SSH、审批或执行 |
-| 观测 Agent | 已完成 | 已接入 Runtime、`collection.request.v1`、真实采集 Worker、持久步骤和可恢复结果事件 |
+| 观测 Agent | 审查修复中 | 已接入 Runtime、`collection.request.v1` 和真实采集 Worker，正在收敛异步终态与生产入口 |
 | 检测 Agent | 未完成 | 已有规则评估、事件生成和去重能力，尚未注册 Agent handler |
 | 诊断 Agent | 未完成 | 已有云端托管 AI 和中文建议，尚未接入模型 Agent 合同 |
 | 审批 Agent | 未完成 | 已有人工审批链路，尚未接入风险策略和审批快照 Agent |

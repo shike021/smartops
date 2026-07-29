@@ -17,6 +17,9 @@ from aiops_common.approvals import ApprovalTokenError
 from aiops_common.license import LicenseClaims, LicenseTokenError, verify_license_token
 
 from center.backend.app.agents.api import router as agent_runtime_router
+from center.backend.app.agents.observation import create_manual_observation_task
+from center.backend.app.agents.repository import AgentRuntimeRepository
+from center.backend.app.agents.worker import enqueue_agent_task
 from center.backend.app.action.playbook_executor import (
     CommandResult,
     PlaybookCommandExecutor,
@@ -202,6 +205,10 @@ def get_collection_executor(
 
 def get_collection_run_enqueuer():
     return enqueue_collection_run
+
+
+def get_agent_task_enqueuer():
+    return enqueue_agent_task
 
 
 def get_ai_gateway_transport() -> AITransport:
@@ -1059,24 +1066,27 @@ def disable_collection_job(job_id: str, session: Session = Depends(get_session))
 def run_collection_job(
     job_id: str,
     session: Session = Depends(get_session),
-    enqueue=Depends(get_collection_run_enqueuer),
+    enqueue=Depends(get_agent_task_enqueuer),
 ) -> dict[str, Any]:
     _require_capability("collection", session)
     jobs = CollectionJobRepository(session)
-    if jobs.get(job_id) is None:
+    job = jobs.get(job_id)
+    if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
 
-    runs = CollectionRunRepository(session)
     try:
-        run = runs.create_queued(job_id=job_id, trigger_source="manual")
+        task, run = create_manual_observation_task(session, job)
     except ActiveCollectionRunConflict as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="该采集任务已有排队或运行中的执行记录",
         ) from exc
     try:
-        enqueue(run.run_id)
-        runs.mark_enqueued(run.run_id, datetime.now(timezone.utc))
+        enqueue(task.task_id)
+        AgentRuntimeRepository(session).mark_task_enqueued(
+            task.task_id,
+            datetime.now(timezone.utc),
+        )
     except Exception as exc:
         session.rollback()
         record_audit(
@@ -1085,6 +1095,7 @@ def run_collection_job(
             {
                 "job_id": job_id,
                 "run_id": run.run_id,
+                "task_id": task.task_id,
                 "trigger_source": "manual",
                 "error_type": type(exc).__name__,
             },

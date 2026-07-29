@@ -13,8 +13,25 @@ down_revision = "6d9e4a1c2b70"
 branch_labels = None
 depends_on = None
 
+_OLD_AGENT_TASK_STATUSES = (
+    "queued", "claimed", "running", "succeeded", "retryable", "failed", "cancelled"
+)
+_NEW_AGENT_TASK_STATUSES = (
+    "queued", "claimed", "running", "waiting_external", "succeeded", "retryable", "failed", "cancelled"
+)
+
+
+def _status_constraint(statuses: tuple[str, ...]) -> str:
+    return f"status IN ({', '.join(repr(status) for status in statuses)})"
+
 
 def upgrade() -> None:
+    with op.batch_alter_table("agent_tasks") as batch:
+        batch.drop_constraint("ck_agent_tasks_status", type_="check")
+        batch.create_check_constraint(
+            "ck_agent_tasks_status",
+            _status_constraint(_NEW_AGENT_TASK_STATUSES),
+        )
     with op.batch_alter_table("collection_runs") as batch:
         batch.add_column(sa.Column("agent_task_id", sa.String(length=64), nullable=True))
         batch.add_column(sa.Column("agent_event_id", sa.String(length=64), nullable=True))
@@ -95,3 +112,13 @@ def downgrade() -> None:
         batch.drop_column("agent_event_published_at")
         batch.drop_column("agent_event_id")
         batch.drop_column("agent_task_id")
+    op.execute(
+        "UPDATE agent_tasks SET status = 'failed', error_category = "
+        "'migration_downgrade_waiting_external' WHERE status = 'waiting_external'"
+    )
+    with op.batch_alter_table("agent_tasks") as batch:
+        batch.drop_constraint("ck_agent_tasks_status", type_="check")
+        batch.create_check_constraint(
+            "ck_agent_tasks_status",
+            _status_constraint(_OLD_AGENT_TASK_STATUSES),
+        )
