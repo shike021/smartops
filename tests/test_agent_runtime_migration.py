@@ -38,7 +38,7 @@ def test_agent_runtime_migration_creates_tables_indexes_and_foreign_keys(tmp_pat
     foundation_revision = scripts.get_revision("f2b7c3a9d104")
     assert foundation_revision is not None
     assert foundation_revision.down_revision == "d6f4b2a9c803"
-    assert scripts.get_current_head() == "6d9e4a1c2b70"
+    assert scripts.get_current_head() == "8c3f7a2d1e60"
 
     task_indexes = {index["name"] for index in inspector.get_indexes("agent_tasks")}
     assert "ix_agent_tasks_dispatch" in task_indexes

@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from center.backend.app.agents.observation import (
+    ObservationAgent,
+    ObservationRequest,
+    recover_observation_events,
+)
+from center.backend.app.agents import observation as observation_module
+from center.backend.app.agents.repository import AgentRuntimeRepository
+from center.backend.app.agents.tool_registry import ToolExecutionError
+from center.backend.app.agents.worker import get_agent_dispatcher, run_agent_task_worker
+from center.backend.app.collector.runner import CommandOutput, FileRawLogStore
+from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
+from center.backend.app.models import (
+    AgentEvent,
+    AgentSession,
+    AgentStep,
+    AgentTask,
+    AgentToolCall,
+    Asset,
+    CollectionJob,
+    CollectionRun,
+    LogEvent,
+    SystemAuditLog,
+)
+from center.backend.app.services.collection_jobs import CollectionJobRepository
+from center.backend.app.worker import collection as collection_worker
+from center.backend.app.worker.collection import run_collection_job_worker
+
+
+def _seed_observation_task(session) -> AgentTask:
+    session.add(
+        Asset(
+            asset_id="asset_observation",
+            hostname="observation",
+            ip="10.0.0.20",
+            asset_type="nginx",
+            os_type="linux",
+        )
+    )
+    repository = AgentRuntimeRepository(
+        session,
+        now=lambda: datetime(2026, 7, 29, tzinfo=timezone.utc),
+    )
+    runtime_session = repository.create_session(
+        kind="manual_observation",
+        goal="采集 Nginx 服务状态",
+        trigger_source="console",
+        asset_ids=["asset_observation"],
+        runtime_mode="shadow",
+    )
+    repository.update_session_status(
+        runtime_session.session_id,
+        "running",
+        expected_version=runtime_session.version,
+    )
+    return repository.enqueue_task(
+        runtime_session.session_id,
+        "observation",
+        "采集 Nginx 服务状态",
+        {
+            "asset_ids": ["asset_observation"],
+            "template_id": "nginx_basic_collect",
+            "purpose": "manual",
+            "requested_checks": ["check_nginx_service_status"],
+        },
+        "observation:asset_observation:nginx_service",
+    )
+
+
+def test_observation_request_rejects_unknown_fields_duplicate_assets_and_command_text() -> None:
+    with pytest.raises(ValidationError):
+        ObservationRequest.model_validate(
+            {
+                "asset_ids": ["asset_1", "asset_1"],
+                "template_id": "nginx_basic_collect",
+                "purpose": "manual",
+            }
+        )
+    with pytest.raises(ValidationError):
+        ObservationRequest.model_validate(
+            {
+                "asset_ids": ["asset_1"],
+                "template_id": "nginx_basic_collect",
+                "purpose": "diagnosis_followup",
+                "requested_checks": ["rm -rf /"],
+            }
+        )
+    with pytest.raises(ValidationError):
+        ObservationRequest.model_validate(
+            {
+                "asset_ids": ["asset_1"],
+                "template_id": "nginx_basic_collect",
+                "purpose": "manual",
+                "command": "uptime",
+            }
+        )
+
+
+def test_production_dispatcher_runs_observation_once_and_persists_step() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        dispatcher = get_agent_dispatcher(
+            session,
+            collection_enqueuer=enqueued.append,
+        )
+
+        first = run_agent_task_worker(session, task.task_id, dispatcher)
+        duplicate = run_agent_task_worker(session, task.task_id, dispatcher)
+
+        assert first == {"task_id": task.task_id, "status": "succeeded"}
+        assert duplicate == {"task_id": task.task_id, "status": "ignored"}
+        assert len(enqueued) == 1
+        runs = list(session.scalars(select(CollectionRun)))
+        assert len(runs) == 1
+        run = runs[0]
+        assert run.agent_task_id == task.task_id
+        assert run.requested_checks == ["check_nginx_service_status"]
+        assert run.status == "queued"
+        assert session.scalar(select(CollectionJob).where(CollectionJob.job_id == run.job_id)) is not None
+        assert CollectionJobRepository(session).list() == []
+
+        step = session.scalar(select(AgentStep).where(AgentStep.task_id == task.task_id))
+        assert step is not None
+        assert step.status == "succeeded"
+        assert step.output_summary == {
+            "run_id": run.run_id,
+            "status": "queued",
+        }
+        tool_call = session.scalar(
+            select(AgentToolCall).where(AgentToolCall.step_id == step.step_id)
+        )
+        assert tool_call is not None
+        assert tool_call.tool_name == "collection.request"
+        assert tool_call.tool_version == "v1"
+        assert tool_call.risk_level == "R0"
+        assert tool_call.status == "succeeded"
+
+
+def test_observation_agent_reuses_collection_run_for_same_agent_task() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        repository = AgentRuntimeRepository(session)
+        claimed = repository.claim_task(task.task_id)
+        assert claimed is not None
+        agent = ObservationAgent(session, enqueue_collection=enqueued.append)
+
+        first = agent.run(claimed)
+        replay = agent.run(claimed)
+
+        assert first == replay
+        assert len(list(session.scalars(select(CollectionRun)))) == 1
+        assert enqueued == [first["run_id"]]
+
+
+def test_collection_worker_filters_requested_checks_and_publishes_observation_bundle(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    executed: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        dispatcher = get_agent_dispatcher(
+            session,
+            collection_enqueuer=enqueued.append,
+        )
+        run_agent_task_worker(session, task.task_id, dispatcher)
+        run_id = enqueued[0]
+
+        result = run_collection_job_worker(
+            session=session,
+            run_id=run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, command, _timeout: (
+                executed.append(command)
+                or CommandOutput(stdout="active\n", stderr="", exit_code=0)
+            ),
+        )
+
+        assert result["status"] == "success"
+        assert len(executed) == 1
+        assert "systemctl is-active nginx" in executed[0]
+        run = session.get(CollectionRun, run_id)
+        assert run is not None
+        assert run.agent_event_published_at is not None
+        assert run.asset_results == [
+            {
+                "asset_id": "asset_observation",
+                "status": "success",
+                "event_count": 1,
+                "command_count": 1,
+                "failed_command_count": 0,
+            }
+        ]
+        event = session.scalar(
+            select(AgentEvent).where(
+                AgentEvent.session_id == task.session_id,
+                AgentEvent.event_type == "observation.completed",
+            )
+        )
+        assert event is not None
+        assert event.producer == "observation"
+        assert event.causation_id == task.task_id
+        assert event.payload["run_id"] == run_id
+        assert event.payload["completeness"] == "complete"
+        assert event.payload["asset_results"] == run.asset_results
+        assert event.payload["evidence_refs"] == [f"collection_run:{run_id}"]
+        assert {
+            item.collection_run_id
+            for item in session.scalars(
+                select(LogEvent).where(LogEvent.collection_run_id == run_id)
+            )
+        } == {run_id}
+        assert "active" not in str(event.payload)
+
+
+def test_observation_agent_rejects_check_not_declared_by_template() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        task.input_refs = {
+            **task.input_refs,
+            "requested_checks": ["check_caddy_service_status"],
+        }
+        session.commit()
+        claimed = AgentRuntimeRepository(session).claim_task(task.task_id)
+        assert claimed is not None
+
+        with pytest.raises(ToolExecutionError, match="tool handler failed"):
+            ObservationAgent(session, enqueue_collection=lambda _run_id: None).run(claimed)
+
+
+def test_observation_agent_rejects_asset_type_not_supported_by_template() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        session.get(Asset, "asset_observation").asset_type = "caddy"
+        session.commit()
+        claimed = AgentRuntimeRepository(session).claim_task(task.task_id)
+        assert claimed is not None
+
+        with pytest.raises(ToolExecutionError, match="tool handler failed"):
+            ObservationAgent(session, enqueue_collection=lambda _run_id: None).run(claimed)
+
+
+def test_partial_observation_publishes_completed_event_without_raw_error(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        task.input_refs = {
+            **task.input_refs,
+            "requested_checks": [
+                "check_nginx_service_status",
+                "check_nginx_config_status",
+            ],
+        }
+        session.commit()
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+
+        result = run_collection_job_worker(
+            session=session,
+            run_id=enqueued[0],
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, command, _timeout: (
+                CommandOutput(stdout="", stderr="sensitive remote failure", exit_code=1)
+                if "nginx -t" in command
+                else CommandOutput(stdout="active\n", stderr="", exit_code=0)
+            ),
+        )
+
+        assert result["status"] == "partial_failure"
+        event = session.scalar(
+            select(AgentEvent).where(
+                AgentEvent.session_id == task.session_id,
+                AgentEvent.event_type == "observation.completed",
+            )
+        )
+        assert event is not None
+        assert event.payload["completeness"] == "partial"
+        assert "sensitive remote failure" not in str(event.payload)
+
+
+def test_observation_event_publish_failure_is_recoverable(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        run_id = enqueued[0]
+        real_publish = collection_worker.publish_observation_event
+        monkeypatch.setattr(
+            collection_worker,
+            "publish_observation_event",
+            lambda _session, _run_id: (_ for _ in ()).throw(
+                RuntimeError("temporary database failure")
+            ),
+        )
+
+        result = run_collection_job_worker(
+            session=session,
+            run_id=run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, _command, _timeout: CommandOutput(
+                stdout="active\n",
+                stderr="",
+                exit_code=0,
+            ),
+        )
+
+        assert result["status"] == "success"
+        assert session.get(CollectionRun, run_id).agent_event_published_at is None
+        assert list(session.scalars(select(AgentEvent))) == []
+
+        monkeypatch.setattr(
+            collection_worker,
+            "publish_observation_event",
+            real_publish,
+        )
+        assert recover_observation_events(session) == [run_id]
+        assert session.get(CollectionRun, run_id).agent_event_published_at is not None
+        assert session.scalar(
+            select(AgentEvent).where(AgentEvent.event_type == "observation.completed")
+        ) is not None
+
+
+def test_unexpected_collection_failure_publishes_safe_failed_event(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        secret = "ssh-password-must-not-enter-agent-event"
+
+        with pytest.raises(RuntimeError, match="ssh-password"):
+            run_collection_job_worker(
+                session=session,
+                run_id=enqueued[0],
+                raw_log_store=FileRawLogStore(tmp_path),
+                executor=lambda _asset_id, _command, _timeout: (
+                    _raise_runtime_error(secret)
+                ),
+            )
+
+        event = session.scalar(
+            select(AgentEvent).where(
+                AgentEvent.session_id == task.session_id,
+                AgentEvent.event_type == "observation.failed",
+            )
+        )
+        assert event is not None
+        assert event.payload["completeness"] == "failed"
+        assert secret not in str(event.payload)
+
+
+def test_observation_event_recovery_failure_is_audited_without_stopping_scan(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        run_id = enqueued[0]
+        monkeypatch.setattr(collection_worker, "publish_observation_event", lambda *_args: None)
+        run_collection_job_worker(
+            session=session,
+            run_id=run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, _command, _timeout: CommandOutput(
+                stdout="active\n",
+                stderr="",
+                exit_code=0,
+            ),
+        )
+        monkeypatch.setattr(
+            observation_module,
+            "publish_observation_event",
+            lambda *_args: (_ for _ in ()).throw(
+                RuntimeError("database-password-must-not-be-audited")
+            ),
+        )
+
+        assert recover_observation_events(session) == []
+        audit = session.scalar(
+            select(SystemAuditLog).where(
+                SystemAuditLog.event_type == "observation_event_recovery_failed"
+            )
+        )
+        assert audit is not None
+        assert audit.payload == {
+            "run_id": run_id,
+            "error_type": "RuntimeError",
+        }
+        assert "database-password" not in str(audit.payload)
+
+
+def test_invalid_observation_request_fails_without_retry() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        task.input_refs = {
+            **task.input_refs,
+            "requested_checks": ["check_caddy_service_status"],
+        }
+        session.commit()
+
+        with pytest.raises(ToolExecutionError):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                get_agent_dispatcher(
+                    session,
+                    collection_enqueuer=lambda _run_id: None,
+                ),
+            )
+
+        failed = session.get(AgentTask, task.task_id)
+        assert failed is not None
+        assert failed.status == "failed"
+        assert failed.error_category == "ValueError"
+        assert failed.next_attempt_at is None
+
+
+def _raise_runtime_error(message: str) -> CommandOutput:
+    raise RuntimeError(message)

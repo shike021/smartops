@@ -32,6 +32,7 @@ class ClaimedAgentTask:
     input_refs: dict[str, Any]
     priority: int
     attempts: int
+    step_id: str
     lease_token: str
     lease_expires_at: datetime
 
@@ -163,11 +164,21 @@ class AgentRuntimeRepository:
         if claimed_task_id is None:
             self.session.rollback()
             return None
-        self.session.commit()
         self.session.expire_all()
         task = self.session.get(AgentTask, claimed_task_id)
         assert task is not None
-        return _claimed_task(task)
+        step = AgentStep(
+            step_id=new_agent_id("agstep_"),
+            session_id=task.session_id,
+            task_id=task.task_id,
+            agent_type=task.agent_type,
+            status="running",
+            input_summary=task.input_refs,
+            started_at=now,
+        )
+        self.session.add(step)
+        self.session.commit()
+        return _claimed_task(task, step.step_id)
 
     def heartbeat_task(self, task_id: str, lease_token: str, lease_seconds: int = 300) -> bool:
         now = self._now()
@@ -190,7 +201,7 @@ class AgentRuntimeRepository:
         return True
 
     def complete_task(self, task_id: str, lease_token: str, output_summary: dict[str, Any]) -> bool:
-        del output_summary  # Step-level output persistence is intentionally introduced with the dispatcher phase.
+        now = self._now()
         result = self.session.execute(
             update(AgentTask)
             .where(
@@ -206,6 +217,18 @@ class AgentRuntimeRepository:
         if task_id_result is None:
             self.session.rollback()
             return False
+        step = self.session.scalar(
+            select(AgentStep)
+            .where(AgentStep.task_id == task_id, AgentStep.status == "running")
+            .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+            .limit(1)
+        )
+        if step is None:
+            self.session.rollback()
+            return False
+        step.status = "succeeded"
+        step.output_summary = output_summary
+        step.ended_at = now
         self.session.commit()
         return True
 
@@ -246,6 +269,18 @@ class AgentRuntimeRepository:
         if updated_task_id is None:
             self.session.rollback()
             return None
+        step = self.session.scalar(
+            select(AgentStep)
+            .where(AgentStep.task_id == task_id, AgentStep.status == "running")
+            .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+            .limit(1)
+        )
+        if step is None:
+            self.session.rollback()
+            return None
+        step.status = "failed"
+        step.output_summary = {"error_category": error_category}
+        step.ended_at = now
         self.session.commit()
         self.session.expire_all()
         return self.session.get(AgentTask, updated_task_id)
@@ -557,7 +592,7 @@ def _transition_session_statement(session_id: str, *, dialect_name: str):
     return statement
 
 
-def _claimed_task(task: AgentTask) -> ClaimedAgentTask:
+def _claimed_task(task: AgentTask, step_id: str) -> ClaimedAgentTask:
     assert task.lease_token is not None
     assert task.lease_expires_at is not None
     return ClaimedAgentTask(
@@ -568,6 +603,7 @@ def _claimed_task(task: AgentTask) -> ClaimedAgentTask:
         input_refs=task.input_refs,
         priority=task.priority,
         attempts=task.attempts,
+        step_id=step_id,
         lease_token=task.lease_token,
         lease_expires_at=task.lease_expires_at,
     )

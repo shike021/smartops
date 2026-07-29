@@ -92,8 +92,15 @@ def run_agent_task_worker(
         repository.fail_task(
             task_id,
             claimed.lease_token,
-            retryable=True,
-            error_category=heartbeat_error or type(exc).__name__,
+            retryable=(
+                True
+                if heartbeat_error is not None
+                else bool(getattr(exc, "retryable", True))
+            ),
+            error_category=(
+                heartbeat_error
+                or str(getattr(exc, "category", type(exc).__name__))
+            ),
         )
         raise
     heartbeat_error = _stop_periodic_heartbeat(
@@ -114,8 +121,22 @@ def run_agent_task_worker(
     return {"task_id": task_id, "status": "succeeded"}
 
 
-def get_agent_dispatcher() -> AgentDispatcher:
-    return AgentDispatcher({})
+def get_agent_dispatcher(
+    session: Session,
+    *,
+    collection_enqueuer: Callable[[str], None] | None = None,
+) -> AgentDispatcher:
+    from center.backend.app.agents.observation import ObservationAgent
+    from center.backend.app.worker.collection import enqueue_collection_run
+
+    return AgentDispatcher(
+        {
+            "observation": ObservationAgent(
+                session,
+                enqueue_collection=collection_enqueuer or enqueue_collection_run,
+            ),
+        }
+    )
 
 
 def execute_agent_task_message(
@@ -131,7 +152,7 @@ def execute_agent_task_message(
         return run_agent_task_worker(
             session,
             task_id,
-            dispatcher or get_agent_dispatcher(),
+            dispatcher or get_agent_dispatcher(session),
             heartbeat=lambda claimed_task_id, lease_token, timeout_seconds: _heartbeat_agent_task(
                 claimed_task_id,
                 lease_token,

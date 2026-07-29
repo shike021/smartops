@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Annotated, Any, Callable, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
+from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
+from center.backend.app.agents.tool_registry import ToolRegistry
+from center.backend.app.agents.tools import (
+    ToolDefinition,
+    ToolExecutionContext,
+    ToolResult,
+)
+from center.backend.app.collector.templates import default_collection_templates
+from center.backend.app.models import AgentTask, Asset, CollectionJob, CollectionRun
+from center.backend.app.services.audit import record_audit
+from center.backend.app.services.collection_jobs import CollectionRunRepository
+
+
+Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
+CheckIdentifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,127}$")]
+
+
+class ObservationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_ids: list[Identifier] = Field(min_length=1, max_length=500)
+    template_id: Identifier
+    purpose: Literal["scheduled", "manual", "diagnosis_followup"]
+    requested_checks: list[CheckIdentifier] = Field(default_factory=list, max_length=32)
+
+    @field_validator("asset_ids", "requested_checks")
+    @classmethod
+    def _reject_duplicates(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("observation request contains duplicate identifiers")
+        return value
+
+
+class ObservationAssetResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: Identifier
+    status: Literal["success", "partial_failure", "failed"]
+    event_count: int = Field(ge=0)
+    command_count: int = Field(ge=0)
+    failed_command_count: int = Field(ge=0)
+
+
+class ObservationBundle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: Identifier
+    asset_results: list[ObservationAssetResult]
+    completeness: Literal["complete", "partial", "failed"]
+    evidence_refs: list[Identifier]
+    collected_at: datetime
+
+    @model_validator(mode="after")
+    def _validate_collected_at(self) -> ObservationBundle:
+        if self.collected_at.tzinfo is None:
+            raise ValueError("collected_at must include timezone information")
+        return self
+
+
+class ObservationAgent:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        enqueue_collection: Callable[[str], None],
+    ) -> None:
+        self.session = session
+        self.enqueue_collection = enqueue_collection
+        self.tool_registry = ToolRegistry(session)
+        self.tool_registry.register(
+            ToolDefinition(
+                name="collection.request",
+                version="v1",
+                description="提交受控的只读采集模板",
+                risk_level="R0",
+                side_effect=False,
+                allowed_agents=frozenset({"observation"}),
+                required_roles=frozenset(),
+                timeout_seconds=30,
+                idempotent=True,
+                audit_category="agent.observation.collection",
+            ),
+            input_schema=ObservationRequest,
+            handler=self._request_collection,
+            safe_summary=lambda output: ToolResult(
+                status="success",
+                output_summary={
+                    "run_id": output["run_id"],
+                    "status": output["status"],
+                },
+                object_refs={"collection_run_id": output["run_id"]},
+            ),
+        )
+
+    def run(self, task: ClaimedAgentTask) -> dict[str, Any]:
+        if task.agent_type != "observation":
+            raise ValueError("observation agent received a task for another agent")
+        result = self.tool_registry.invoke(
+            "collection.request.v1",
+            ToolExecutionContext(
+                session_id=task.session_id,
+                task_id=task.task_id,
+                step_id=task.step_id,
+                agent_type="observation",
+                actor_user_id=None,
+                actor_role=None,
+                idempotency_key=task.task_id,
+                expected_risk_level="R0",
+            ),
+            task.input_refs,
+        )
+        return dict(result.output_summary)
+
+    def _request_collection(
+        self,
+        _context: ToolExecutionContext,
+        request: ObservationRequest,
+        _timeout_seconds: int,
+    ) -> dict[str, str]:
+        template = _validated_template(request)
+        _validate_assets(self.session, request, template)
+        task_id = _context.task_id
+        job = _get_or_create_internal_job(self.session, task_id, request)
+        run = CollectionRunRepository(self.session).create_queued(
+            job.job_id,
+            "agent",
+            agent_task_id=task_id,
+            agent_event_id=new_agent_id("agevt_"),
+            requested_checks=request.requested_checks,
+        )
+        if run.status == "queued" and run.last_enqueued_at is None:
+            self.enqueue_collection(run.run_id)
+            CollectionRunRepository(self.session).mark_enqueued(
+                run.run_id,
+                datetime.now(timezone.utc),
+            )
+        return {"run_id": run.run_id, "status": run.status}
+
+
+def publish_observation_event(
+    session: Session,
+    run_id: str,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    run = session.get(CollectionRun, run_id)
+    if (
+        run is None
+        or run.agent_task_id is None
+        or run.agent_event_id is None
+        or run.agent_event_published_at is not None
+        or run.status not in {"success", "partial_failure", "failed"}
+    ):
+        return False
+    task = session.get(AgentTask, run.agent_task_id)
+    if task is None:
+        raise ValueError(f"observation agent task does not exist: {run.agent_task_id}")
+    ended_at = _aware_utc(run.ended_at or now or datetime.now(timezone.utc))
+    bundle = ObservationBundle(
+        run_id=run.run_id,
+        asset_results=run.asset_results or [],
+        completeness=_completeness(run.status),
+        evidence_refs=run.evidence_refs or [],
+        collected_at=ended_at,
+    )
+    AgentRuntimeRepository(session).append_event(
+        AgentEventEnvelope(
+            event_id=run.agent_event_id,
+            session_id=task.session_id,
+            event_type=(
+                "observation.failed"
+                if run.status == "failed"
+                else "observation.completed"
+            ),
+            producer="observation",
+            correlation_id=run.run_id,
+            causation_id=task.task_id,
+            payload=bundle.model_dump(mode="json"),
+            occurred_at=ended_at,
+        )
+    )
+    refreshed = session.get(CollectionRun, run_id)
+    assert refreshed is not None
+    refreshed.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
+    session.commit()
+    return True
+
+
+def recover_observation_events(session: Session) -> list[str]:
+    run_ids = list(
+        session.scalars(
+            select(CollectionRun.run_id)
+            .where(
+                CollectionRun.agent_task_id.is_not(None),
+                CollectionRun.agent_event_published_at.is_(None),
+                CollectionRun.status.in_(("success", "partial_failure", "failed")),
+            )
+            .order_by(CollectionRun.run_id)
+        )
+    )
+    published: list[str] = []
+    for run_id in run_ids:
+        try:
+            if publish_observation_event(session, run_id):
+                published.append(run_id)
+        except Exception as exc:
+            session.rollback()
+            record_audit(
+                session,
+                "observation_event_recovery_failed",
+                {
+                    "run_id": run_id,
+                    "error_type": type(exc).__name__,
+                },
+                source="scheduler",
+                result="failed",
+                summary="观测 Agent 结果事件恢复失败",
+            )
+            session.commit()
+    return published
+
+
+def _validated_template(request: ObservationRequest) -> dict[str, object]:
+    template = next(
+        (
+            item
+            for item in default_collection_templates()
+            if item["id"] == request.template_id
+        ),
+        None,
+    )
+    if template is None:
+        raise ValueError(f"observation template is not registered: {request.template_id}")
+    declared_checks = {
+        str(command["id"])
+        for command in list(template.get("commands") or [])
+    }
+    unknown = sorted(set(request.requested_checks) - declared_checks)
+    if unknown:
+        raise ValueError(
+            f"observation requested check is not declared by template: {unknown[0]}"
+        )
+    return template
+
+
+def _validate_assets(
+    session: Session,
+    request: ObservationRequest,
+    template: dict[str, object],
+) -> None:
+    assets = {
+        asset.asset_id: asset
+        for asset in session.scalars(
+            select(Asset).where(Asset.asset_id.in_(request.asset_ids))
+        )
+    }
+    missing = [asset_id for asset_id in request.asset_ids if asset_id not in assets]
+    if missing:
+        raise ValueError(f"observation asset does not exist: {missing[0]}")
+    allowed_types = set(template.get("target_asset_types") or [])
+    unsupported = [
+        asset_id
+        for asset_id in request.asset_ids
+        if assets[asset_id].asset_type not in allowed_types
+    ]
+    if unsupported:
+        raise ValueError(
+            f"observation template does not support asset type: {unsupported[0]}"
+        )
+
+
+def _get_or_create_internal_job(
+    session: Session,
+    task_id: str,
+    request: ObservationRequest,
+) -> CollectionJob:
+    job_id = f"job_{task_id}"
+    existing = session.get(CollectionJob, job_id)
+    if existing is not None:
+        if (
+            existing.asset_ids != request.asset_ids
+            or existing.template_id != request.template_id
+        ):
+            raise ValueError("observation task conflicts with its persisted collection job")
+        return existing
+    job = CollectionJob(
+        job_id=job_id,
+        name=f"Agent 观测 {task_id[-8:]}",
+        asset_ids=request.asset_ids,
+        template_id=request.template_id,
+        schedule="manual",
+        timezone="Asia/Shanghai",
+        enabled=False,
+    )
+    session.add(job)
+    session.commit()
+    session.refresh(job)
+    return job
+
+
+def _completeness(status: str) -> Literal["complete", "partial", "failed"]:
+    if status == "success":
+        return "complete"
+    if status == "partial_failure":
+        return "partial"
+    return "failed"
+
+
+def _aware_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+__all__ = [
+    "ObservationAgent",
+    "ObservationAssetResult",
+    "ObservationBundle",
+    "ObservationRequest",
+    "publish_observation_event",
+    "recover_observation_events",
+]

@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import CollectionJob, CollectionRun
+from center.backend.app.agents.observation import recover_observation_events
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import ActiveCollectionRunConflict, CollectionRunRepository
 
@@ -25,6 +26,7 @@ def dispatch_due_collection_jobs(
     running_lease_seconds: int = 300,
 ) -> list[str]:
     now_utc = _as_utc(now)
+    recover_observation_events(session)
     _recover_stale_running_runs(session, now_utc, running_lease_seconds)
     recovery_cutoff = now_utc - timedelta(seconds=max(60, recovery_after_seconds))
     pending_publications = [

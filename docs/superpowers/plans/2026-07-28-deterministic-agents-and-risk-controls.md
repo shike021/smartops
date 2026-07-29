@@ -86,7 +86,7 @@ Registry 启动时拒绝重复 `(name, version)`；调用前后写 AgentToolCall
 
 Run: `pytest -q tests/test_agent_tool_registry.py tests/test_secret_envelope.py`
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add center/backend/app/agents tests/test_agent_tool_registry.py
@@ -106,7 +106,7 @@ git commit -m "feat: add policy-gated agent tool registry"
 - Consumes: `ObservationRequest`。
 - Produces: `ObservationBundle` 和 `observation.completed|failed` 事件。
 
-- [ ] **Step 1: 写只读模板、幂等和部分失败测试**
+- [x] **Step 1: 写只读模板、幂等和部分失败测试**
 
 ```python
 class ObservationRequest(BaseModel):
@@ -125,26 +125,23 @@ class ObservationBundle(BaseModel):
 
 测试证明 diagnosis_followup 只能选择模板已声明的 R0 check，不能传入命令文本；相同 task 幂等键复用同一 CollectionRun。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_observation_agent.py tests/test_collection_pipeline.py -k observation`
 
-- [ ] **Step 3: 实现 ObservationAgent**
+- [x] **Step 3: 实现 ObservationAgent**
 
 ObservationAgent 创建现有 CollectionRun 并等待 Worker 结果，不直接 SSH。Collection Worker 完成后追加 AgentEvent；失败摘要只包含资产 ID、错误类别和失败命令计数。
 
-- [ ] **Step 4: 注册只读 Tool**
+- [x] **Step 4: 注册只读 Tool**
 
-初始 Tool：
+当前 Agent Tool：
 
-- `asset.read.v1`
-- `incident.read.v1`
 - `collection.request.v1`
-- `ssh.connection_test.v1`
-- `service.status.read.v1`
-- `port.status.read.v1`
 
-- [ ] **Step 5: 运行采集回归**
+服务、端口和日志检查保持为代码内签名采集模板的 check，不建立绕开现有 Collection Worker 的平行 Tool。资产和事件读取 Tool 由后续总控、检测及诊断 Agent 按实际输入合同注册。
+
+- [x] **Step 5: 运行采集回归**
 
 Run: `pytest -q tests/test_observation_agent.py tests/test_collection_pipeline.py tests/test_scheduler_service.py`
 

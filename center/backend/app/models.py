@@ -189,6 +189,8 @@ class CollectionRun(Base):
             postgresql_where=text(ACTIVE_COLLECTION_RUN_INDEX_PREDICATE),
             sqlite_where=text(ACTIVE_COLLECTION_RUN_INDEX_PREDICATE),
         ),
+        Index("uq_collection_runs_agent_task_id", "agent_task_id", unique=True),
+        Index("uq_collection_runs_agent_event_id", "agent_event_id", unique=True),
     )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -202,6 +204,15 @@ class CollectionRun(Base):
     last_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_token: Mapped[str | None] = mapped_column(String(64))
+    agent_task_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("agent_tasks.task_id"),
+    )
+    agent_event_id: Mapped[str | None] = mapped_column(String(64))
+    agent_event_published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_checks: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    asset_results: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    evidence_refs: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -210,8 +221,15 @@ class CollectionRun(Base):
 
 class LogEvent(Base):
     __tablename__ = "log_events"
+    __table_args__ = (
+        Index("ix_log_events_collection_run_id", "collection_run_id"),
+    )
 
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    collection_run_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("collection_runs.run_id"),
+    )
     asset_id: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_id"))
     source_type: Mapped[str] = mapped_column(String(64), nullable=False)
     timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False)

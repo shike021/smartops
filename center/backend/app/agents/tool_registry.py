@@ -30,7 +30,16 @@ class ToolPolicyError(RuntimeError):
 
 
 class ToolExecutionError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        category: str,
+        retryable: bool,
+    ) -> None:
+        super().__init__(message)
+        self.category = category
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -136,7 +145,11 @@ class ToolRegistry:
                 duration_ms=_duration_ms(started_at),
                 error_category=error_category,
             )
-            raise ToolExecutionError(f"tool handler failed: {error_category}") from None
+            raise ToolExecutionError(
+                f"tool handler failed: {error_category}",
+                category=error_category,
+                retryable=error_category not in {"ValidationError", "ValueError"},
+            ) from None
 
         if result.status != "success":
             self.business_session.rollback()

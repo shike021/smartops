@@ -111,6 +111,7 @@ def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
     if record is None:
         record = LogEvent(
             event_id=event_id,
+            collection_run_id=event.collection_run_id,
             asset_id=event.asset_id,
             source_type=event.source_type,
             timestamp=event.timestamp,
@@ -121,6 +122,7 @@ def _upsert_log_event(session: Session, event: CollectedLogEvent) -> LogEvent:
         )
         session.add(record)
     else:
+        record.collection_run_id = event.collection_run_id
         record.timestamp = event.timestamp
         record.severity = event.severity
         record.message = event.message

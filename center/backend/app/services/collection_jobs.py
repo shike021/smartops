@@ -59,7 +59,18 @@ class CollectionJobRepository:
         self.session = session
 
     def list(self) -> list[CollectionJob]:
-        return list(self.session.scalars(select(CollectionJob).order_by(CollectionJob.created_at, CollectionJob.job_id)))
+        return list(
+            self.session.scalars(
+                select(CollectionJob)
+                .where(
+                    CollectionJob.job_id.not_like(
+                        r"job\_agtask\_%",
+                        escape="\\",
+                    )
+                )
+                .order_by(CollectionJob.created_at, CollectionJob.job_id)
+            )
+        )
 
     def get(self, job_id: str) -> CollectionJob | None:
         return self.session.get(CollectionJob, job_id)
@@ -89,6 +100,8 @@ class CollectionJobRepository:
         return job
 
     def set_enabled(self, job_id: str, enabled: bool) -> CollectionJob | None:
+        if job_id.startswith("job_agtask_"):
+            return None
         job = self.get(job_id)
         if job is None:
             return None
@@ -120,7 +133,21 @@ class CollectionRunRepository:
     def get(self, run_id: str) -> CollectionRun | None:
         return self.session.get(CollectionRun, run_id)
 
-    def create_queued(self, job_id: str, trigger_source: str) -> CollectionRun:
+    def create_queued(
+        self,
+        job_id: str,
+        trigger_source: str,
+        *,
+        agent_task_id: str | None = None,
+        agent_event_id: str | None = None,
+        requested_checks: list[str] | None = None,
+    ) -> CollectionRun:
+        if agent_task_id is not None:
+            existing = self.session.scalar(
+                select(CollectionRun).where(CollectionRun.agent_task_id == agent_task_id)
+            )
+            if existing is not None:
+                return existing
         run = CollectionRun(
             run_id=self._next_run_id(),
             job_id=job_id,
@@ -130,6 +157,11 @@ class CollectionRunRepository:
             success_assets=0,
             failed_assets=0,
             error_summary=None,
+            agent_task_id=agent_task_id,
+            agent_event_id=agent_event_id,
+            requested_checks=requested_checks or [],
+            asset_results=[],
+            evidence_refs=[],
             started_at=None,
             ended_at=None,
         )
@@ -138,6 +170,12 @@ class CollectionRunRepository:
             self.session.commit()
         except IntegrityError as exc:
             self.session.rollback()
+            if agent_task_id is not None:
+                existing = self.session.scalar(
+                    select(CollectionRun).where(CollectionRun.agent_task_id == agent_task_id)
+                )
+                if existing is not None:
+                    return existing
             if _is_active_collection_run_conflict(exc):
                 raise ActiveCollectionRunConflict(job_id) from exc
             raise
@@ -237,6 +275,8 @@ class CollectionRunRepository:
         failed_assets: int,
         error_summary: str | None = None,
         lease_token: str | None = None,
+        asset_results: list[dict[str, object]] | None = None,
+        evidence_refs: list[str] | None = None,
     ) -> CollectionRun | None:
         if status not in TERMINAL_COLLECTION_RUN_STATUSES:
             return None
@@ -255,6 +295,8 @@ class CollectionRunRepository:
                 success_assets=success_assets,
                 failed_assets=failed_assets,
                 error_summary=error_summary,
+                asset_results=asset_results or [],
+                evidence_refs=evidence_refs or [],
                 ended_at=ended_at,
                 heartbeat_at=ended_at,
                 lease_token=None,

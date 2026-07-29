@@ -54,7 +54,7 @@ def execute_claimed_collection_run(
     if job is None:
         raise CollectionExecutionError(f"collection job not found: {run.job_id}")
 
-    template = _template_by_id(job.template_id)
+    template = _template_by_id(job.template_id, run.requested_checks)
     collector = StaticTemplateCollector(raw_log_store=raw_log_store, executor=executor)
     results: list[CollectionResult] = []
     for asset_id in job.asset_ids or []:
@@ -85,10 +85,25 @@ def execute_claimed_collection_run(
     return results
 
 
-def _template_by_id(template_id: str) -> dict[str, object]:
+def _template_by_id(
+    template_id: str,
+    requested_checks: list[str] | None = None,
+) -> dict[str, object]:
     for template in default_collection_templates():
         if template["id"] == template_id:
-            return template
+            if not requested_checks:
+                return template
+            commands = list(template.get("commands") or [])
+            commands_by_id = {str(command["id"]): command for command in commands}
+            unknown = sorted(set(requested_checks) - set(commands_by_id))
+            if unknown:
+                raise CollectionExecutionError(
+                    f"collection requested check is not declared by template: {unknown[0]}"
+                )
+            return {
+                **template,
+                "commands": [commands_by_id[check_id] for check_id in requested_checks],
+            }
     raise CollectionExecutionError(f"collection template not found: {template_id}")
 
 

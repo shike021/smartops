@@ -161,6 +161,65 @@ def test_agent_tool_idempotency_migration_upgrades_and_downgrades(tmp_path: Path
     assert "idempotency_key" not in downgraded_columns
 
 
+def test_observation_agent_collection_link_migration_upgrades_and_downgrades(
+    tmp_path: Path,
+) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'observation-agent-link.db'}"
+    _upgrade_center_revision(database_url, "6d9e4a1c2b70")
+    engine = create_engine(database_url)
+
+    _upgrade("center", database_url)
+
+    inspector = inspect(engine)
+    columns = {
+        column["name"]
+        for column in inspector.get_columns("collection_runs")
+    }
+    assert {
+        "agent_task_id",
+        "agent_event_id",
+        "agent_event_published_at",
+        "requested_checks",
+        "asset_results",
+        "evidence_refs",
+    }.issubset(columns)
+    indexes = {
+        index["name"]: index
+        for index in inspector.get_indexes("collection_runs")
+    }
+    assert bool(indexes["uq_collection_runs_agent_task_id"]["unique"]) is True
+    assert bool(indexes["uq_collection_runs_agent_event_id"]["unique"]) is True
+    foreign_keys = inspector.get_foreign_keys("collection_runs")
+    assert any(
+        item["referred_table"] == "agent_tasks"
+        and item["constrained_columns"] == ["agent_task_id"]
+        for item in foreign_keys
+    )
+    log_event_columns = {
+        column["name"]
+        for column in inspector.get_columns("log_events")
+    }
+    assert "collection_run_id" in log_event_columns
+    log_event_indexes = {
+        index["name"]
+        for index in inspector.get_indexes("log_events")
+    }
+    assert "ix_log_events_collection_run_id" in log_event_indexes
+
+    _downgrade_center_revision(database_url, "6d9e4a1c2b70")
+
+    downgraded_columns = {
+        column["name"]
+        for column in inspect(engine).get_columns("collection_runs")
+    }
+    assert "agent_task_id" not in downgraded_columns
+    assert "requested_checks" not in downgraded_columns
+    assert "collection_run_id" not in {
+        column["name"]
+        for column in inspect(engine).get_columns("log_events")
+    }
+
+
 def test_center_role_migration_converts_readonly_auditors_to_operations_users(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'center-role-migration.db'}"
     _upgrade_center_revision(database_url, "9b1c7d4e2a60")

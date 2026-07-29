@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from aiops_common.crypto import sha256_hex
 from center.backend.app.collector.runner import CollectionResult, FileRawLogStore, SSHCommandExecutor
 from center.backend.app.models import CollectionJob, CollectionRun
+from center.backend.app.agents.observation import publish_observation_event
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_claimed_collection_run
 from center.backend.app.services.collection_jobs import CollectionRunRepository
@@ -155,13 +156,15 @@ def run_collection_job_worker(
             failed_assets=failed_assets,
             error_summary=_error_summary(results),
             lease_token=lease_token,
+            asset_results=_asset_result_summaries(results),
+            evidence_refs=_evidence_refs(results),
         )
         if finished_run is None:
             raise CollectionExecutionError(f"collection run could not be finished: {run_id}")
     except Exception as exc:
         session.rollback()
         total_assets = _run_asset_count(session, run_id)
-        repository.finish(
+        failed_run = repository.finish(
             run_id=run_id,
             status="failed",
             total_assets=total_assets,
@@ -169,9 +172,14 @@ def run_collection_job_worker(
             failed_assets=total_assets,
             error_summary=f"{type(exc).__name__}: {exc}",
             lease_token=lease_token,
+            asset_results=[],
+            evidence_refs=[],
         )
+        if failed_run is not None:
+            _publish_observation_event_safely(session, failed_run.run_id)
         raise
 
+    _publish_observation_event_safely(session, finished_run.run_id)
     publish_notification_deliveries(
         session,
         delivery_ids_for_run(session, run_id),
@@ -256,6 +264,47 @@ def _collection_result_to_dict(result: CollectionResult) -> dict[str, Any]:
         "failed_command_count": result.failed_command_count,
         "error_summary": result.error_summary,
     }
+
+
+def _asset_result_summaries(results: list[CollectionResult]) -> list[dict[str, object]]:
+    return [
+        {
+            "asset_id": result.asset_id,
+            "status": result.status,
+            "event_count": len(result.events),
+            "command_count": result.command_count,
+            "failed_command_count": result.failed_command_count,
+        }
+        for result in results
+    ]
+
+
+def _evidence_refs(results: list[CollectionResult]) -> list[str]:
+    return sorted(
+        {
+            f"collection_run:{result.collection_run_id}"
+            for result in results
+        }
+    )
+
+
+def _publish_observation_event_safely(session: Session, run_id: str) -> None:
+    try:
+        publish_observation_event(session, run_id)
+    except Exception as exc:
+        session.rollback()
+        record_audit(
+            session,
+            "observation_event_publish_failed",
+            {
+                "run_id": run_id,
+                "error_type": type(exc).__name__,
+            },
+            source="worker",
+            result="failed",
+            summary="观测 Agent 结果事件发布失败",
+        )
+        session.commit()
 
 
 __all__ = [
