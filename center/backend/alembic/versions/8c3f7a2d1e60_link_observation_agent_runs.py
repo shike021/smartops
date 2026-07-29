@@ -113,6 +113,15 @@ def downgrade() -> None:
         batch.drop_column("agent_event_id")
         batch.drop_column("agent_task_id")
     op.execute(
+        "UPDATE agent_steps SET status = 'failed', ended_at = CURRENT_TIMESTAMP "
+        "WHERE status = 'waiting_external'"
+    )
+    op.execute(
+        "UPDATE agent_sessions SET status = 'failed', ended_at = CURRENT_TIMESTAMP "
+        "WHERE session_id IN (SELECT session_id FROM agent_tasks "
+        "WHERE status = 'waiting_external')"
+    )
+    op.execute(
         "UPDATE agent_tasks SET status = 'failed', error_category = "
         "'migration_downgrade_waiting_external' WHERE status = 'waiting_external'"
     )

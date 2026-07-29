@@ -599,6 +599,42 @@ def test_scheduler_recovers_stale_running_collection_run_with_new_lease() -> Non
         assert audit.payload == {"job_id": "job_stale_running", "run_id": "run_stale_running"}
 
 
+def test_scheduler_routes_due_job_through_observation_agent_when_runtime_enabled() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 15, 1, 0, tzinfo=timezone.utc)
+    collection_enqueue = _RecordingCollectionRunEnqueuer()
+    agent_enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        _add_collection_job(
+            session,
+            job_id="job_agent_schedule",
+            schedule="*/5 * * * *",
+            next_run_at=now,
+        )
+
+        dispatched = collection_scheduler.dispatch_due_collection_jobs(
+            session,
+            now,
+            collection_enqueue,
+            agent_enqueue=agent_enqueue,
+            runtime_mode="shadow",
+        )
+
+        run = session.scalar(
+            select(CollectionRun).where(CollectionRun.job_id == "job_agent_schedule")
+        )
+        assert run is not None
+        assert dispatched == [run.run_id]
+        assert collection_enqueue.calls == []
+        assert agent_enqueue.calls == [run.agent_task_id]
+        task = session.get(AgentTask, run.agent_task_id)
+        assert task is not None
+        assert task.agent_type == "observation"
+        assert task.input_refs["purpose"] == "schedule"
+
+
 def test_scheduler_does_not_recover_fresh_running_collection_run() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)

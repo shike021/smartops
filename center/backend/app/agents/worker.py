@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.repository import AgentRuntimeRepository
+from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
 from center.backend.app.agents.runtime import AgentDispatchResult, AgentDispatcher
 from center.backend.app.db.session import SessionLocal
 
@@ -89,7 +90,7 @@ def run_agent_task_worker(
             heartbeat_shutdown_timeout_seconds,
         )
         session.rollback()
-        repository.fail_task(
+        failed_task = repository.fail_task(
             task_id,
             claimed.lease_token,
             retryable=(
@@ -102,6 +103,24 @@ def run_agent_task_worker(
                 or str(getattr(exc, "category", type(exc).__name__))
             ),
         )
+        if failed_task is not None and failed_task.status == "failed":
+            repository.append_event(
+                AgentEventEnvelope(
+                    event_id=new_agent_id("agevt_"),
+                    session_id=claimed.session_id,
+                    event_type=f"{claimed.agent_type}.failed",
+                    producer=claimed.agent_type,  # type: ignore[arg-type]
+                    correlation_id=task_id,
+                    causation_id=task_id,
+                    payload={
+                        "task_id": task_id,
+                        "error_category": (
+                            heartbeat_error
+                            or str(getattr(exc, "category", type(exc).__name__))
+                        ),
+                    },
+                )
+            )
         raise
     heartbeat_error = _stop_periodic_heartbeat(
         heartbeat_monitor,

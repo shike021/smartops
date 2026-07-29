@@ -476,6 +476,15 @@ def test_invalid_observation_request_fails_without_retry() -> None:
         assert failed.status == "failed"
         assert failed.error_category == "ValueError"
         assert failed.next_attempt_at is None
+        assert session.get(AgentSession, task.session_id).status == "failed"
+        failure_event = session.scalar(
+            select(AgentEvent).where(
+                AgentEvent.session_id == task.session_id,
+                AgentEvent.event_type == "observation.failed",
+            )
+        )
+        assert failure_event is not None
+        assert failure_event.payload["error_category"] == "ValueError"
 
 
 def test_observation_schema_policy_failure_fails_without_retry() -> None:
@@ -504,6 +513,34 @@ def test_observation_schema_policy_failure_fails_without_retry() -> None:
         assert failed.status == "failed"
         assert failed.error_category == "invalid_input"
         assert failed.next_attempt_at is None
+        assert session.get(AgentSession, task.session_id).status == "failed"
+
+
+def test_collection_enqueue_failure_leaves_recoverable_waiting_state() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+
+        with pytest.raises(RuntimeError, match="queue unavailable"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                get_agent_dispatcher(
+                    session,
+                    collection_enqueuer=lambda _run_id: (_ for _ in ()).throw(
+                        RuntimeError("queue unavailable")
+                    ),
+                ),
+            )
+
+        assert session.get(AgentTask, task.task_id).status == "waiting_external"
+        run = session.scalar(
+            select(CollectionRun).where(CollectionRun.agent_task_id == task.task_id)
+        )
+        assert run is not None
+        assert run.status == "queued"
+        assert run.last_enqueued_at is None
 
 
 def _raise_runtime_error(message: str) -> CommandOutput:

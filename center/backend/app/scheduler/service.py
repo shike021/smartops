@@ -75,6 +75,8 @@ def _scheduled_collection() -> None:
                     session,
                     datetime.now(timezone.utc),
                     enqueue_collection_run,
+                    agent_enqueue=enqueue_agent_task,
+                    runtime_mode=os.getenv("SMARTOPS_AGENT_RUNTIME_MODE", "off"),
                     recovery_after_seconds=collection_reenqueue_after_seconds(),
                     running_lease_seconds=collection_running_lease_seconds(),
                 )

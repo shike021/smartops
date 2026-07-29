@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aiops_common.approvals import ApprovalTokenError
@@ -209,6 +210,11 @@ def get_collection_run_enqueuer():
 
 def get_agent_task_enqueuer():
     return enqueue_agent_task
+
+
+def get_agent_runtime_mode() -> str:
+    mode = os.getenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
+    return mode if mode in {"off", "shadow", "diagnosis", "active"} else "off"
 
 
 def get_ai_gateway_transport() -> AITransport:
@@ -1066,7 +1072,9 @@ def disable_collection_job(job_id: str, session: Session = Depends(get_session))
 def run_collection_job(
     job_id: str,
     session: Session = Depends(get_session),
-    enqueue=Depends(get_agent_task_enqueuer),
+    enqueue_agent=Depends(get_agent_task_enqueuer),
+    enqueue_collection=Depends(get_collection_run_enqueuer),
+    runtime_mode: str = Depends(get_agent_runtime_mode),
 ) -> dict[str, Any]:
     _require_capability("collection", session)
     jobs = CollectionJobRepository(session)
@@ -1074,34 +1082,57 @@ def run_collection_job(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
 
+    if runtime_mode == "off":
+        runs = CollectionRunRepository(session)
+        try:
+            run = runs.create_queued(job_id=job_id, trigger_source="manual")
+        except ActiveCollectionRunConflict as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该采集任务已有排队或运行中的执行记录",
+            ) from exc
+        try:
+            enqueue_collection(run.run_id)
+            runs.mark_enqueued(run.run_id, datetime.now(timezone.utc))
+        except Exception as exc:
+            session.rollback()
+            _audit_collection_enqueue_failure(session, job_id, run.run_id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="采集任务暂时无法入队，系统将自动重试",
+            ) from exc
+        return {
+            "run_id": run.run_id,
+            "status": run.status,
+            "trigger_source": run.trigger_source,
+        }
+
     try:
-        task, run = create_manual_observation_task(session, job)
-    except ActiveCollectionRunConflict as exc:
+        task, run = create_manual_observation_task(
+            session,
+            job,
+            runtime_mode=runtime_mode,
+        )
+    except (ActiveCollectionRunConflict, IntegrityError) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="该采集任务已有排队或运行中的执行记录",
         ) from exc
     try:
-        enqueue(task.task_id)
+        enqueue_agent(task.task_id)
         AgentRuntimeRepository(session).mark_task_enqueued(
             task.task_id,
             datetime.now(timezone.utc),
         )
     except Exception as exc:
         session.rollback()
-        record_audit(
+        _audit_collection_enqueue_failure(
             session,
-            "collection_enqueue_failed",
-            {
-                "job_id": job_id,
-                "run_id": run.run_id,
-                "task_id": task.task_id,
-                "trigger_source": "manual",
-                "error_type": type(exc).__name__,
-            },
-            result="failed",
+            job_id,
+            run.run_id,
+            exc,
+            task_id=task.task_id,
         )
-        session.commit()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="采集任务暂时无法入队，系统将自动重试",
@@ -1111,6 +1142,26 @@ def run_collection_job(
         "status": run.status,
         "trigger_source": run.trigger_source,
     }
+
+
+def _audit_collection_enqueue_failure(
+    session: Session,
+    job_id: str,
+    run_id: str,
+    exc: Exception,
+    *,
+    task_id: str | None = None,
+) -> None:
+    payload = {
+        "job_id": job_id,
+        "run_id": run_id,
+        "trigger_source": "manual",
+        "error_type": type(exc).__name__,
+    }
+    if task_id is not None:
+        payload["task_id"] = task_id
+    record_audit(session, "collection_enqueue_failed", payload, result="failed")
+    session.commit()
 
 
 def _set_collection_job_enabled(job_id: str, enabled: bool, session: Session) -> dict[str, object]:

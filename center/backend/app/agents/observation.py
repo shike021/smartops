@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
@@ -17,7 +18,7 @@ from center.backend.app.agents.tools import (
     ToolResult,
 )
 from center.backend.app.collector.templates import default_collection_templates
-from center.backend.app.models import AgentTask, Asset, CollectionJob, CollectionRun
+from center.backend.app.models import AgentSession, AgentTask, Asset, CollectionJob, CollectionRun
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 
@@ -259,38 +260,60 @@ def recover_observation_events(session: Session) -> list[str]:
 def create_manual_observation_task(
     session: Session,
     job: CollectionJob,
+    *,
+    runtime_mode: str,
+    trigger_source: Literal["manual", "schedule"] = "manual",
 ) -> tuple[AgentTask, CollectionRun]:
-    runs = CollectionRunRepository(session)
-    run = runs.create_queued(job.job_id, "manual")
-    repository = AgentRuntimeRepository(session)
-    runtime_session = repository.create_session(
-        kind="manual_observation",
-        goal=f"运行巡检任务：{job.name}",
-        trigger_source="console",
+    if runtime_mode not in {"shadow", "diagnosis", "active"}:
+        raise ValueError("observation Agent requires an enabled runtime mode")
+    runtime_session = AgentSession(
+        session_id=new_agent_id("ags_"),
+        kind=f"{trigger_source}_observation",
+        goal="执行受控资产巡检",
+        trigger_source="console" if trigger_source == "manual" else "scheduler",
         asset_ids=list(job.asset_ids or []),
-        runtime_mode="active",
+        runtime_mode=runtime_mode,
+        status="running",
     )
-    repository.update_session_status(
-        runtime_session.session_id,
-        "running",
-        expected_version=runtime_session.version,
-    )
-    task = repository.enqueue_task(
-        runtime_session.session_id,
-        "observation",
-        f"采集任务：{job.name}",
-        {
+    task = AgentTask(
+        task_id=new_agent_id("agtask_"),
+        session_id=runtime_session.session_id,
+        agent_type="observation",
+        objective="执行受控资产巡检",
+        input_refs={
             "asset_ids": list(job.asset_ids or []),
             "template_id": job.template_id,
-            "purpose": "manual",
+            "purpose": trigger_source,
             "requested_checks": [],
             "job_id": job.job_id,
         },
-        f"manual-observation:{run.run_id}",
+        priority=100,
+        idempotency_key=f"{trigger_source}-observation:{uuid4().hex}",
+        status="queued",
+        max_attempts=3,
+        next_attempt_at=datetime.now(timezone.utc),
     )
-    run.agent_task_id = task.task_id
-    run.agent_event_id = new_agent_id("agevt_")
-    session.commit()
+    run = CollectionRun(
+        run_id=f"run_{uuid4().hex}",
+        job_id=job.job_id,
+        status="queued",
+        trigger_source=trigger_source,
+        total_assets=0,
+        success_assets=0,
+        failed_assets=0,
+        agent_task_id=task.task_id,
+        agent_event_id=new_agent_id("agevt_"),
+        requested_checks=[],
+        asset_results=[],
+        evidence_refs=[],
+    )
+    session.add_all([runtime_session, task, run])
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    session.refresh(task)
     session.refresh(run)
     return task, run
 

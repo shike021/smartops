@@ -405,6 +405,21 @@ class AgentRuntimeRepository:
         step.status = "failed"
         step.output_summary = {"error_category": error_category}
         step.ended_at = now
+        self.session.execute(
+            update(AgentSession)
+            .where(
+                AgentSession.session_id == task.session_id,
+                AgentSession.status.not_in(
+                    ("completed", "blocked", "failed", "cancelled")
+                ),
+            )
+            .values(
+                status="waiting_retry" if should_retry else "failed",
+                ended_at=None if should_retry else now,
+                version=AgentSession.version + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )
         self.session.commit()
         self.session.expire_all()
         return self.session.get(AgentTask, updated_task_id)
@@ -540,6 +555,19 @@ class AgentRuntimeRepository:
                 heartbeat_at=None,
                 error_category="session_cancelled",
                 updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.execute(
+            update(AgentStep)
+            .where(
+                AgentStep.session_id == session_id,
+                AgentStep.status.in_(("running", "waiting_external")),
+            )
+            .values(
+                status="cancelled",
+                output_summary={"error_category": "session_cancelled"},
+                ended_at=now,
             )
             .execution_options(synchronize_session=False)
         )

@@ -6,10 +6,15 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from center.backend.app.agents.observation import (
+    create_manual_observation_task,
+    recover_observation_events,
+)
+from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.models import CollectionJob, CollectionRun
-from center.backend.app.agents.observation import recover_observation_events
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import ActiveCollectionRunConflict, CollectionRunRepository
 
@@ -22,6 +27,8 @@ def dispatch_due_collection_jobs(
     now: datetime,
     enqueue: Callable[[str], None],
     *,
+    agent_enqueue: Callable[[str], None] | None = None,
+    runtime_mode: str = "off",
     recovery_after_seconds: int = 120,
     running_lease_seconds: int = 300,
 ) -> list[str]:
@@ -43,6 +50,7 @@ def dispatch_due_collection_jobs(
     session.commit()
 
     processed_job_ids: set[str] = set()
+    pending_agent_publications: list[tuple[str, str]] = []
     while True:
         statement = _due_jobs_statement(
             now_utc,
@@ -58,14 +66,25 @@ def dispatch_due_collection_jobs(
         try:
             next_run_at = _next_run_at(job, now_utc)
             job.next_run_at = next_run_at
-            run = CollectionRunRepository(session).create_queued(job_id, "schedule")
-        except ActiveCollectionRunConflict:
+            if runtime_mode == "off":
+                run = CollectionRunRepository(session).create_queued(job_id, "schedule")
+            else:
+                task, run = create_manual_observation_task(
+                    session,
+                    job,
+                    runtime_mode=runtime_mode,
+                    trigger_source="schedule",
+                )
+        except (ActiveCollectionRunConflict, IntegrityError):
             _record_schedule_skip(session, job_id, next_run_at)
         except Exception as exc:
             session.rollback()
             _record_job_failure(session, job_id, exc)
         else:
-            pending_publications.append((run.run_id, run.job_id, run.trigger_source))
+            if runtime_mode == "off":
+                pending_publications.append((run.run_id, run.job_id, run.trigger_source))
+            else:
+                pending_agent_publications.append((task.task_id, run.run_id))
 
     dispatched_run_ids: list[str] = []
     for run_id, job_id, trigger_source in pending_publications:
@@ -92,6 +111,26 @@ def dispatch_due_collection_jobs(
                 source="scheduler",
                 result="failed",
             )
+            continue
+        dispatched_run_ids.append(run_id)
+
+    if runtime_mode != "off" and agent_enqueue is None:
+        raise RuntimeError("agent enqueue is required when Agent Runtime is enabled")
+    for task_id, run_id in pending_agent_publications:
+        try:
+            assert agent_enqueue is not None
+            agent_enqueue(task_id)
+            AgentRuntimeRepository(session).mark_task_enqueued(task_id, now_utc)
+        except Exception as exc:
+            session.rollback()
+            record_audit(
+                session,
+                "agent_task_enqueue_failed",
+                {"task_id": task_id, "run_id": run_id, "error_type": type(exc).__name__},
+                source="scheduler",
+                result="failed",
+            )
+            session.commit()
             continue
         dispatched_run_ids.append(run_id)
 

@@ -50,6 +50,8 @@
 
 详细计划：`2026-07-28-deterministic-agents-and-risk-controls.md` Task 2。
 
+实现项已完成，独立审查尚未通过；在负路径验收通过前仍按 0/7 计算。
+
 - [x] 定义 `ObservationRequest` 和 `ObservationBundle`。
 - [x] 将 `CollectionJob`、`CollectionRun` 和采集 Worker 作为唯一真实采集链路。
 - [x] 相同 AgentTask 幂等复用同一 CollectionRun。

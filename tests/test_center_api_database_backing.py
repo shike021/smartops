@@ -53,6 +53,7 @@ def test_center_asset_and_collection_job_api_write_to_database(tmp_path) -> None
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_collection_executor] = lambda: _fake_nginx_executor
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     state.assets.clear()
     state.collection_jobs.clear()
     state.license_claims = _active_claims()
@@ -714,6 +715,7 @@ def test_collection_job_run_api_creates_queued_run_and_enqueues_without_inline_e
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_collection_executor] = lambda: _fake_nginx_executor
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     app.dependency_overrides[center_main.get_ssh_runner] = lambda: ssh_runner
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
@@ -780,6 +782,7 @@ def test_collection_job_run_returns_503_and_audits_when_enqueue_fails(tmp_path) 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_raw_log_store] = lambda: FileRawLogStore(root=tmp_path)
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: _FailingCollectionRunEnqueuer("broker unavailable")
+    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -842,6 +845,7 @@ def test_collection_job_run_returns_chinese_409_when_job_already_has_active_run(
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: enqueue
+    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -1017,6 +1021,7 @@ def test_collection_run_worker_uses_asset_credential_backed_ssh_executor(tmp_pat
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
     )
+    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 
@@ -1980,6 +1985,7 @@ def test_p0_operational_closed_loop_surfaces_recent_chain_on_dashboard(tmp_path)
         raw_log_root=tmp_path,
         ssh_runner=ssh_runner,
     )
+    app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: "active"
     state.approval_store = InMemoryApprovalTokenStore()
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)

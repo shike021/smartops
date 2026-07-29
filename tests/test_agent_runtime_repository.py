@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
+
 from center.backend.app.agents.contracts import AgentEventEnvelope
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
-from center.backend.app.models import AgentEvent, AgentTask
+from center.backend.app.models import AgentEvent, AgentSession, AgentStep, AgentTask
 
 
 def _repository(now: datetime):
@@ -113,6 +115,27 @@ def test_max_attempts_turns_retryable_failure_into_terminal_failure() -> None:
         assert failed is not None
         assert failed.status == "failed"
         assert failed.error_category == "upstream_timeout"
+        assert session.get(AgentSession, task.session_id).status == "failed"
+
+
+def test_cancel_session_closes_waiting_external_step() -> None:
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    session_factory, repository_for = _repository(now)
+    with session_factory() as session:
+        repo = repository_for(session)
+        task = repo.enqueue_task(_session(repo), "observation", "observe", {}, "task:waiting")
+        claimed = repo.claim_task(task.task_id)
+        assert claimed is not None
+        assert repo.defer_task(task.task_id, claimed.lease_token, {"run_id": "run_1"})
+
+        cancelled = repo.cancel_session(task.session_id)
+
+        assert cancelled is not None
+        assert session.get(AgentTask, task.task_id).status == "cancelled"
+        step = session.scalar(select(AgentStep).where(AgentStep.task_id == task.task_id))
+        assert step is not None
+        assert step.status == "cancelled"
+        assert step.ended_at is not None
 
 
 def test_claim_task_terminally_fails_exhausted_task() -> None:
