@@ -49,6 +49,8 @@ class ToolDefinition(BaseModel):
             raise ValueError("R1 tools must require operations_user and system_admin roles")
         if self.risk_level == "R2" and self.required_roles != frozenset({"system_admin"}):
             raise ValueError("R2 tools must require the system_admin role")
+        if self.side_effect and not self.idempotent:
+            raise ValueError("side-effect tools must be idempotent")
         return self
 
 
@@ -134,7 +136,10 @@ def _ensure_no_secret_values(value: Any, *, path: str) -> None:
             raise ValueError(f"secret-like value is not allowed in tool result: {path}")
         if any(character in value for character in ("\n", "\r", ";", "&", "|", "`", "$", ">", "<")):
             raise ValueError(f"command-like value is not allowed in tool result: {path}")
-        if value.isascii() and any(character.isspace() for character in value.strip()):
+        stripped = value.strip()
+        if any(character.isspace() for character in stripped) and any(
+            character.isascii() and not character.isspace() for character in stripped
+        ):
             raise ValueError(f"unstructured ASCII text is not allowed in tool result: {path}")
 
 

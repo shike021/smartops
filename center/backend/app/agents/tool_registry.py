@@ -245,21 +245,32 @@ class ToolRegistry:
         identity: _ActorIdentity | None,
     ) -> str | ToolResult:
         with self._audit_session_factory() as audit_session:
-            claimed_identity = self._validate_actor(
-                audit_session,
-                context,
-                lock=definition.side_effect,
-            )
-            self._validate_execution_context(
-                audit_session,
-                context,
-                lock=definition.side_effect,
-            )
-            if claimed_identity != identity:
-                raise ToolPolicyError(
-                    "actor identity changed before tool execution claim",
-                    category="actor_identity_invalid",
+            try:
+                claimed_identity = self._validate_actor(
+                    audit_session,
+                    context,
+                    lock=definition.side_effect,
                 )
+                self._validate_execution_context(
+                    audit_session,
+                    context,
+                    lock=definition.side_effect,
+                )
+                if claimed_identity != identity:
+                    raise ToolPolicyError(
+                        "actor identity changed before tool execution claim",
+                        category="actor_identity_invalid",
+                    )
+            except ToolPolicyError as error:
+                audit_session.rollback()
+                self._record_blocked_call(
+                    definition,
+                    context,
+                    input_hash,
+                    error.category,
+                    identity,
+                )
+                raise
             if definition.side_effect:
                 replay = audit_session.scalar(
                     select(AgentToolCall).where(

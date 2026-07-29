@@ -298,6 +298,42 @@ def test_context_must_match_persisted_running_step(tool_session) -> None:
     assert call.output_summary == {"error_category": "execution_context_invalid"}
 
 
+def test_claim_race_that_invalidates_context_is_blocked_and_audited(tool_session) -> None:
+    registry = _registry(tool_session)
+    definition = _definition(
+        name="approval.create",
+        risk_level="R1",
+        side_effect=True,
+        allowed_agents=frozenset({"approval"}),
+        required_roles=frozenset({"operations_user", "system_admin"}),
+    )
+    _register(registry, definition)
+    original_start_call = registry._start_call
+
+    def invalidate_task_before_claim(definition, context, input_hash, identity):
+        task = tool_session.get(AgentTask, context.task_id)
+        task.status = "failed"
+        tool_session.commit()
+        return original_start_call(definition, context, input_hash, identity)
+
+    registry._start_call = invalidate_task_before_claim
+
+    with pytest.raises(ToolPolicyError, match="execution context"):
+        registry.invoke(
+            "approval.create.v1",
+            _context(agent_type="approval", idempotency_key="approval:claim-race:1"),
+            {"asset_id": "asset_1"},
+        )
+
+    call = tool_session.scalar(select(AgentToolCall))
+    assert call is not None
+    assert call.status == "blocked"
+    assert call.output_summary == {"error_category": "execution_context_invalid"}
+    audit = tool_session.get(SystemAuditLog, call.audit_id)
+    assert audit is not None
+    assert audit.result == "blocked"
+
+
 @pytest.mark.parametrize(("object_type", "terminal_status"), [("task", "failed"), ("session", "cancelled")])
 def test_terminal_task_or_session_cannot_invoke_tool(tool_session, object_type, terminal_status) -> None:
     registry = _registry(tool_session)
@@ -579,6 +615,7 @@ def test_safe_summary_rejects_secret_values_and_records_only_category(tool_sessi
         {"Bearer key-secret": "safe"},
         "rm -rf /",
         "curl https://example.test/secret",
+        "执行命令: rm -rf /",
     ],
 )
 def test_safe_summary_revalidates_constructed_results_and_nested_values(tool_session, unsafe_value) -> None:
@@ -617,6 +654,19 @@ def test_definition_rejects_r0_side_effect_and_unsafe_r2_roles() -> None:
             side_effect=True,
             allowed_agents=frozenset({"approval"}),
             required_roles=frozenset(),
+        )
+    with pytest.raises(ValueError, match="idempotent"):
+        ToolDefinition(
+            name="approval.create",
+            version="v1",
+            description="测试工具",
+            risk_level="R1",
+            side_effect=True,
+            allowed_agents=frozenset({"approval"}),
+            required_roles=frozenset({"operations_user", "system_admin"}),
+            timeout_seconds=30,
+            idempotent=False,
+            audit_category="agent.tool.test",
         )
 
 
