@@ -9,10 +9,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.contracts import AgentEventEnvelope, AgentType, new_agent_id
-from center.backend.app.models import AgentEvent, AgentSession, AgentStep, AgentTask, AgentToolCall
+from center.backend.app.agents.modes import AGENT_RUNTIME_MODES
+from center.backend.app.models import (
+    AgentEvent,
+    AgentSession,
+    AgentStep,
+    AgentTask,
+    AgentToolCall,
+    CollectionRun,
+)
 
 
-RUNTIME_MODES = frozenset({"off", "shadow", "diagnosis", "active"})
+RUNTIME_MODES = AGENT_RUNTIME_MODES
 TERMINAL_SESSION_STATUSES = frozenset({"completed", "blocked", "failed", "cancelled"})
 RETRYABLE_SESSION_STATUSES = frozenset({"failed", "blocked", "cancelled"})
 ACTIVE_TASK_STATUSES = frozenset({"queued", "claimed", "running", "waiting_external", "retryable"})
@@ -197,7 +205,11 @@ class AgentRuntimeRepository:
         self.session.execute(
             update(AgentSession)
             .where(AgentSession.session_id == task.session_id)
-            .values(step_count=AgentSession.step_count + 1)
+            .values(
+                step_count=AgentSession.step_count + 1,
+                status="running",
+                ended_at=None,
+            )
             .execution_options(synchronize_session=False)
         )
         self.session.commit()
@@ -405,6 +417,11 @@ class AgentRuntimeRepository:
         step.status = "failed"
         step.output_summary = {"error_category": error_category}
         step.ended_at = now
+        runtime_session = self.session.get(AgentSession, task.session_id)
+        if runtime_session is None:
+            self.session.rollback()
+            return None
+        sequence = runtime_session.next_event_sequence
         self.session.execute(
             update(AgentSession)
             .where(
@@ -416,10 +433,42 @@ class AgentRuntimeRepository:
             .values(
                 status="waiting_retry" if should_retry else "failed",
                 ended_at=None if should_retry else now,
+                next_event_sequence=sequence + 1,
                 version=AgentSession.version + 1,
             )
             .execution_options(synchronize_session=False)
         )
+        self.session.add(
+            AgentEvent(
+                event_id=new_agent_id("agevt_"),
+                session_id=task.session_id,
+                sequence=sequence,
+                event_type=f"{task.agent_type}.retryable" if should_retry else f"{task.agent_type}.failed",
+                producer=task.agent_type,
+                payload={
+                    "task_id": task.task_id,
+                    "error_category": error_category,
+                },
+                correlation_id=task.task_id,
+                causation_id=task.task_id,
+                created_at=now,
+            )
+        )
+        if not should_retry:
+            self.session.execute(
+                update(CollectionRun)
+                .where(
+                    CollectionRun.agent_task_id == task.task_id,
+                    CollectionRun.status == "queued",
+                )
+                .values(
+                    status="failed",
+                    error_summary=error_category,
+                    ended_at=now,
+                    agent_event_published_at=now,
+                )
+                .execution_options(synchronize_session=False)
+            )
         self.session.commit()
         self.session.expire_all()
         return self.session.get(AgentTask, updated_task_id)
@@ -568,6 +617,26 @@ class AgentRuntimeRepository:
                 status="cancelled",
                 output_summary={"error_category": "session_cancelled"},
                 ended_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.execute(
+            update(CollectionRun)
+            .where(
+                CollectionRun.agent_task_id.in_(
+                    select(AgentTask.task_id).where(
+                        AgentTask.session_id == session_id
+                    )
+                ),
+                CollectionRun.status.in_(("queued", "running")),
+            )
+            .values(
+                status="failed",
+                error_summary="AgentSessionCancelled",
+                lease_token=None,
+                heartbeat_at=None,
+                ended_at=now,
+                agent_event_published_at=now,
             )
             .execution_options(synchronize_session=False)
         )

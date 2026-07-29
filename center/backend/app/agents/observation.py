@@ -283,7 +283,7 @@ def create_manual_observation_task(
         input_refs={
             "asset_ids": list(job.asset_ids or []),
             "template_id": job.template_id,
-            "purpose": trigger_source,
+            "purpose": "scheduled" if trigger_source == "schedule" else "manual",
             "requested_checks": [],
             "job_id": job.job_id,
         },

@@ -7,7 +7,14 @@ from sqlalchemy import select
 from center.backend.app.agents.contracts import AgentEventEnvelope
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
-from center.backend.app.models import AgentEvent, AgentSession, AgentStep, AgentTask
+from center.backend.app.models import (
+    AgentEvent,
+    AgentSession,
+    AgentStep,
+    AgentTask,
+    CollectionJob,
+    CollectionRun,
+)
 
 
 def _repository(now: datetime):
@@ -82,6 +89,7 @@ def test_heartbeat_extends_lease_and_retryable_failure_uses_exponential_backoff(
         claimed_again = later_repo.claim_task(task.task_id, lease_seconds=60)
         assert claimed_again is not None
         assert claimed_again.attempts == 2
+        assert session.get(AgentSession, task.session_id).status == "running"
 
 
 def test_retryable_failure_clears_prior_publication_claim() -> None:
@@ -127,6 +135,26 @@ def test_cancel_session_closes_waiting_external_step() -> None:
         claimed = repo.claim_task(task.task_id)
         assert claimed is not None
         assert repo.defer_task(task.task_id, claimed.lease_token, {"run_id": "run_1"})
+        session.add(
+            CollectionJob(
+                job_id="job_cancel_waiting",
+                name="cancel waiting",
+                asset_ids=[],
+                template_id="linux_basic_collect",
+                schedule="manual",
+            )
+        )
+        session.add(
+            CollectionRun(
+                run_id="run_cancel_waiting",
+                job_id="job_cancel_waiting",
+                status="queued",
+                trigger_source="agent",
+                agent_task_id=task.task_id,
+                agent_event_id="agevt_cancel_waiting",
+            )
+        )
+        session.commit()
 
         cancelled = repo.cancel_session(task.session_id)
 
@@ -136,6 +164,11 @@ def test_cancel_session_closes_waiting_external_step() -> None:
         assert step is not None
         assert step.status == "cancelled"
         assert step.ended_at is not None
+        run = session.get(CollectionRun, "run_cancel_waiting")
+        assert run is not None
+        assert run.status == "failed"
+        assert run.error_summary == "AgentSessionCancelled"
+        assert run.agent_event_published_at is not None
 
 
 def test_claim_task_terminally_fails_exhausted_task() -> None:

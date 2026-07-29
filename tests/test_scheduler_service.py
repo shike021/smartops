@@ -122,7 +122,6 @@ def test_dispatch_advances_next_run_using_cron_timezone() -> None:
             timezone_name="Asia/Shanghai",
             next_run_at=now,
         )
-
         _dispatch(session, now, _RecordingCollectionRunEnqueuer())
 
         job = session.get(CollectionJob, "job_shanghai")
@@ -196,6 +195,7 @@ def test_agent_scheduler_dispatches_due_retryable_task_and_recovers_expired_runn
         assert recovered.lease_token is None
         assert recovered.lease_expires_at is None
         assert recovered.next_attempt_at == now.replace(tzinfo=None)
+        assert session.get(AgentSession, recovered.session_id).status == "waiting_retry"
 
 
 def test_agent_scheduler_dispatches_retry_when_backoff_is_due_despite_recent_delivery() -> None:
@@ -607,19 +607,33 @@ def test_scheduler_routes_due_job_through_observation_agent_when_runtime_enabled
     agent_enqueue = _RecordingCollectionRunEnqueuer()
 
     with session_factory() as session:
+        session.add(
+            Asset(
+                asset_id="asset_agent_schedule",
+                hostname="agent-schedule",
+                ip="10.0.0.44",
+                asset_type="host_linux",
+                os_type="linux",
+            )
+        )
+        session.commit()
         _add_collection_job(
             session,
             job_id="job_agent_schedule",
             schedule="*/5 * * * *",
             next_run_at=now,
         )
+        job = session.get(CollectionJob, "job_agent_schedule")
+        assert job is not None
+        job.asset_ids = ["asset_agent_schedule"]
+        session.commit()
 
         dispatched = collection_scheduler.dispatch_due_collection_jobs(
             session,
             now,
             collection_enqueue,
             agent_enqueue=agent_enqueue,
-            runtime_mode="shadow",
+            runtime_mode="diagnosis",
         )
 
         run = session.scalar(
@@ -632,7 +646,30 @@ def test_scheduler_routes_due_job_through_observation_agent_when_runtime_enabled
         task = session.get(AgentTask, run.agent_task_id)
         assert task is not None
         assert task.agent_type == "observation"
-        assert task.input_refs["purpose"] == "schedule"
+        assert task.input_refs["purpose"] == "scheduled"
+
+        second = collection_scheduler.dispatch_due_collection_jobs(
+            session,
+            now + timedelta(seconds=1),
+            collection_enqueue,
+            agent_enqueue=agent_enqueue,
+            runtime_mode="diagnosis",
+        )
+        assert second == []
+        assert collection_enqueue.calls == []
+
+        from center.backend.app.agents.worker import get_agent_dispatcher, run_agent_task_worker
+
+        result = run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(
+                session,
+                collection_enqueuer=collection_enqueue,
+            ),
+        )
+        assert result["status"] == "waiting_external"
+        assert collection_enqueue.calls == [run.run_id]
 
 
 def test_scheduler_does_not_recover_fresh_running_collection_run() -> None:

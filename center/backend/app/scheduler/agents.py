@@ -149,6 +149,24 @@ def _recover_expired_task_ids(
         )
         .execution_options(synchronize_session=False)
     )
+    if status == "retryable":
+        session.execute(
+            update(AgentSession)
+            .where(
+                AgentSession.session_id.in_(
+                    select(AgentTask.session_id).where(AgentTask.task_id.in_(task_ids))
+                ),
+                AgentSession.status.not_in(
+                    ("completed", "blocked", "failed", "cancelled")
+                ),
+            )
+            .values(
+                status="waiting_retry",
+                ended_at=None,
+                version=AgentSession.version + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )
     if status == "failed":
         session.execute(
             update(AgentSession)

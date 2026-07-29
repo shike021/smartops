@@ -19,6 +19,10 @@ from aiops_common.license import LicenseClaims, LicenseTokenError, verify_licens
 
 from center.backend.app.agents.api import router as agent_runtime_router
 from center.backend.app.agents.observation import create_manual_observation_task
+from center.backend.app.agents.modes import (
+    normalize_agent_runtime_mode,
+    observation_agent_takes_over,
+)
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.agents.worker import enqueue_agent_task
 from center.backend.app.action.playbook_executor import (
@@ -213,8 +217,7 @@ def get_agent_task_enqueuer():
 
 
 def get_agent_runtime_mode() -> str:
-    mode = os.getenv("SMARTOPS_AGENT_RUNTIME_MODE", "off")
-    return mode if mode in {"off", "shadow", "diagnosis", "active"} else "off"
+    return normalize_agent_runtime_mode(os.getenv("SMARTOPS_AGENT_RUNTIME_MODE"))
 
 
 def get_ai_gateway_transport() -> AITransport:
@@ -1082,7 +1085,8 @@ def run_collection_job(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
 
-    if runtime_mode == "off":
+    normalized_mode = normalize_agent_runtime_mode(runtime_mode)
+    if not observation_agent_takes_over(normalized_mode):
         runs = CollectionRunRepository(session)
         try:
             run = runs.create_queued(job_id=job_id, trigger_source="manual")
@@ -1111,7 +1115,7 @@ def run_collection_job(
         task, run = create_manual_observation_task(
             session,
             job,
-            runtime_mode=runtime_mode,
+            runtime_mode=normalized_mode,
         )
     except (ActiveCollectionRunConflict, IntegrityError) as exc:
         raise HTTPException(

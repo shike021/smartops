@@ -14,7 +14,11 @@ from center.backend.app.agents.observation import (
     recover_observation_events,
 )
 from center.backend.app.agents.repository import AgentRuntimeRepository
-from center.backend.app.models import CollectionJob, CollectionRun
+from center.backend.app.agents.modes import (
+    normalize_agent_runtime_mode,
+    observation_agent_takes_over,
+)
+from center.backend.app.models import AgentTask, CollectionJob, CollectionRun
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import ActiveCollectionRunConflict, CollectionRunRepository
 
@@ -33,6 +37,8 @@ def dispatch_due_collection_jobs(
     running_lease_seconds: int = 300,
 ) -> list[str]:
     now_utc = _as_utc(now)
+    normalized_mode = normalize_agent_runtime_mode(runtime_mode)
+    agent_takeover = observation_agent_takes_over(normalized_mode)
     recover_observation_events(session)
     _recover_stale_running_runs(session, now_utc, running_lease_seconds)
     recovery_cutoff = now_utc - timedelta(seconds=max(60, recovery_after_seconds))
@@ -40,9 +46,14 @@ def dispatch_due_collection_jobs(
         (run.run_id, run.job_id, run.trigger_source)
         for run in session.scalars(
             select(CollectionRun)
+            .outerjoin(AgentTask, AgentTask.task_id == CollectionRun.agent_task_id)
             .where(
                 CollectionRun.status == "queued",
                 (CollectionRun.last_enqueued_at.is_(None) | (CollectionRun.last_enqueued_at <= recovery_cutoff)),
+                (
+                    CollectionRun.agent_task_id.is_(None)
+                    | (AgentTask.status == "waiting_external")
+                ),
             )
             .order_by(CollectionRun.run_id)
         )
@@ -66,13 +77,13 @@ def dispatch_due_collection_jobs(
         try:
             next_run_at = _next_run_at(job, now_utc)
             job.next_run_at = next_run_at
-            if runtime_mode == "off":
+            if not agent_takeover:
                 run = CollectionRunRepository(session).create_queued(job_id, "schedule")
             else:
                 task, run = create_manual_observation_task(
                     session,
                     job,
-                    runtime_mode=runtime_mode,
+                    runtime_mode=normalized_mode,
                     trigger_source="schedule",
                 )
         except (ActiveCollectionRunConflict, IntegrityError):
@@ -81,7 +92,7 @@ def dispatch_due_collection_jobs(
             session.rollback()
             _record_job_failure(session, job_id, exc)
         else:
-            if runtime_mode == "off":
+            if not agent_takeover:
                 pending_publications.append((run.run_id, run.job_id, run.trigger_source))
             else:
                 pending_agent_publications.append((task.task_id, run.run_id))
@@ -114,7 +125,7 @@ def dispatch_due_collection_jobs(
             continue
         dispatched_run_ids.append(run_id)
 
-    if runtime_mode != "off" and agent_enqueue is None:
+    if agent_takeover and agent_enqueue is None:
         raise RuntimeError("agent enqueue is required when Agent Runtime is enabled")
     for task_id, run_id in pending_agent_publications:
         try:
