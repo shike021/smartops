@@ -77,7 +77,7 @@ def dispatch_due_collection_jobs(
         try:
             next_run_at = _next_run_at(job, now_utc)
             job.next_run_at = next_run_at
-            if not agent_takeover:
+            if normalized_mode == "off":
                 run = CollectionRunRepository(session).create_queued(job_id, "schedule")
             else:
                 task, run = create_manual_observation_task(

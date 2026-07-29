@@ -18,7 +18,14 @@ from center.backend.app.agents.tools import (
     ToolResult,
 )
 from center.backend.app.collector.templates import default_collection_templates
-from center.backend.app.models import AgentSession, AgentTask, Asset, CollectionJob, CollectionRun
+from center.backend.app.models import (
+    AgentSession,
+    AgentStep,
+    AgentTask,
+    Asset,
+    CollectionJob,
+    CollectionRun,
+)
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.collection_jobs import CollectionRunRepository
 
@@ -108,6 +115,12 @@ class ObservationAgent:
     def run(self, task: ClaimedAgentTask) -> AgentDispatchResult:
         if task.agent_type != "observation":
             raise ValueError("observation agent received a task for another agent")
+        runtime_session = self.session.get(AgentSession, task.session_id)
+        if runtime_session is None or runtime_session.runtime_mode not in {
+            "diagnosis",
+            "active",
+        }:
+            raise ValueError("observation agent takeover is disabled for this runtime mode")
         result = self.tool_registry.invoke(
             "collection.request.v1",
             ToolExecutionContext(
@@ -275,6 +288,8 @@ def create_manual_observation_task(
         runtime_mode=runtime_mode,
         status="running",
     )
+    run_id = f"run_{uuid4().hex}"
+    shadow_mode = runtime_mode == "shadow"
     task = AgentTask(
         task_id=new_agent_id("agtask_"),
         session_id=runtime_session.session_id,
@@ -289,12 +304,12 @@ def create_manual_observation_task(
         },
         priority=100,
         idempotency_key=f"{trigger_source}-observation:{uuid4().hex}",
-        status="queued",
+        status="waiting_external" if shadow_mode else "queued",
         max_attempts=3,
-        next_attempt_at=datetime.now(timezone.utc),
+        next_attempt_at=None if shadow_mode else datetime.now(timezone.utc),
     )
     run = CollectionRun(
-        run_id=f"run_{uuid4().hex}",
+        run_id=run_id,
         job_id=job.job_id,
         status="queued",
         trigger_source=trigger_source,
@@ -307,7 +322,22 @@ def create_manual_observation_task(
         asset_results=[],
         evidence_refs=[],
     )
-    session.add_all([runtime_session, task, run])
+    records: list[object] = [runtime_session, task, run]
+    if shadow_mode:
+        runtime_session.step_count = 1
+        records.append(
+            AgentStep(
+                step_id=new_agent_id("agstep_"),
+                session_id=runtime_session.session_id,
+                task_id=task.task_id,
+                agent_type="observation",
+                status="waiting_external",
+                input_summary=task.input_refs,
+                output_summary={"run_id": run_id, "status": "shadow_tracking"},
+                started_at=datetime.now(timezone.utc),
+            )
+        )
+    session.add_all(records)
     try:
         session.commit()
     except Exception:

@@ -15,9 +15,14 @@ def observation_agent_takes_over(mode: AgentRuntimeMode) -> bool:
     return mode in {"diagnosis", "active"}
 
 
+def observation_agent_tracks_shadow(mode: AgentRuntimeMode) -> bool:
+    return mode == "shadow"
+
+
 __all__ = [
     "AGENT_RUNTIME_MODES",
     "AgentRuntimeMode",
     "normalize_agent_runtime_mode",
+    "observation_agent_tracks_shadow",
     "observation_agent_takes_over",
 ]

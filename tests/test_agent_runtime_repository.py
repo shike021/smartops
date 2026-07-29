@@ -176,10 +176,33 @@ def test_claim_task_terminally_fails_exhausted_task() -> None:
     session_factory, repository_for = _repository(now)
     with session_factory() as session:
         repo = repository_for(session)
-        task = repo.enqueue_task(_session(repo), "diagnosis", "diagnose", {}, "task:exhausted", max_attempts=1)
+        task = repo.enqueue_task(_session(repo), "observation", "observe", {}, "task:exhausted", max_attempts=1)
+        claimed = repo.claim_task(task.task_id)
+        assert claimed is not None
         task.status = "retryable"
         task.attempts = 1
         task.next_attempt_at = now
+        task.lease_token = None
+        task.lease_expires_at = None
+        session.add(
+            CollectionJob(
+                job_id="job_exhausted",
+                name="exhausted",
+                asset_ids=[],
+                template_id="linux_basic_collect",
+                schedule="manual",
+            )
+        )
+        session.add(
+            CollectionRun(
+                run_id="run_exhausted",
+                job_id="job_exhausted",
+                status="queued",
+                trigger_source="agent",
+                agent_task_id=task.task_id,
+                agent_event_id="agevt_run_exhausted",
+            )
+        )
         session.commit()
 
         assert repo.claim_task(task.task_id) is None
@@ -187,6 +210,18 @@ def test_claim_task_terminally_fails_exhausted_task() -> None:
         assert exhausted is not None
         assert exhausted.status == "failed"
         assert exhausted.next_attempt_at is None
+        assert session.get(AgentSession, task.session_id).status == "failed"
+        step = session.scalar(select(AgentStep).where(AgentStep.task_id == task.task_id))
+        assert step is not None
+        assert step.status == "failed"
+        assert session.get(CollectionRun, "run_exhausted").status == "failed"
+        event = session.scalar(
+            select(AgentEvent).where(
+                AgentEvent.causation_id == task.task_id,
+                AgentEvent.event_type == "observation.failed",
+            )
+        )
+        assert event is not None
 
 
 def test_session_version_compare_and_set_rejects_stale_writer() -> None:

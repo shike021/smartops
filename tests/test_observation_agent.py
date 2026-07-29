@@ -9,6 +9,7 @@ from sqlalchemy import select
 from center.backend.app.agents.observation import (
     ObservationAgent,
     ObservationRequest,
+    create_manual_observation_task,
     recover_observation_events,
 )
 from center.backend.app.agents import observation as observation_module
@@ -53,7 +54,7 @@ def _seed_observation_task(session) -> AgentTask:
         goal="采集 Nginx 服务状态",
         trigger_source="console",
         asset_ids=["asset_observation"],
-        runtime_mode="shadow",
+        runtime_mode="diagnosis",
     )
     repository.update_session_status(
         runtime_session.session_id,
@@ -101,6 +102,76 @@ def test_observation_request_rejects_unknown_fields_duplicate_assets_and_command
                 "command": "uptime",
             }
         )
+
+
+def test_observation_worker_rejects_direct_shadow_takeover() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        runtime_session = session.get(AgentSession, task.session_id)
+        runtime_session.runtime_mode = "shadow"
+        session.commit()
+
+        with pytest.raises(ValueError, match="takeover is disabled"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                get_agent_dispatcher(
+                    session,
+                    collection_enqueuer=lambda _run_id: None,
+                ),
+            )
+
+        assert list(session.scalars(select(CollectionRun))) == []
+
+
+def test_shadow_mode_tracks_legacy_collection_without_agent_dispatch(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session.add(
+            Asset(
+                asset_id="asset_shadow",
+                hostname="shadow",
+                ip="10.0.0.45",
+                asset_type="host_linux",
+                os_type="linux",
+            )
+        )
+        job = CollectionJob(
+            job_id="job_shadow",
+            name="shadow legacy collection",
+            asset_ids=["asset_shadow"],
+            template_id="linux_basic_collect",
+            schedule="manual",
+        )
+        session.add(job)
+        session.commit()
+
+        task, run = create_manual_observation_task(
+            session,
+            job,
+            runtime_mode="shadow",
+        )
+
+        assert task.status == "waiting_external"
+        assert session.scalar(
+            select(AgentStep.status).where(AgentStep.task_id == task.task_id)
+        ) == "waiting_external"
+        result = run_collection_job_worker(
+            session=session,
+            run_id=run.run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, _command, _timeout: CommandOutput(
+                stdout="ok\n",
+                stderr="",
+                exit_code=0,
+            ),
+        )
+        assert result["status"] == "success"
+        assert session.get(AgentTask, task.task_id).status == "succeeded"
+        assert session.get(AgentSession, task.session_id).status == "completed"
 
 
 def test_production_dispatcher_runs_observation_once_and_persists_step() -> None:
@@ -541,6 +612,46 @@ def test_collection_enqueue_failure_leaves_recoverable_waiting_state() -> None:
         assert run is not None
         assert run.status == "queued"
         assert run.last_enqueued_at is None
+
+
+def test_retry_failed_observation_resets_collection_run_before_requeue() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        task = _seed_observation_task(session)
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        run = session.scalar(
+            select(CollectionRun).where(CollectionRun.agent_task_id == task.task_id)
+        )
+        assert run is not None
+        run.status = "failed"
+        run.error_summary = "CollectionFailed"
+        run.agent_event_published_at = datetime.now(timezone.utc)
+        task.status = "failed"
+        runtime_session = session.get(AgentSession, task.session_id)
+        runtime_session.status = "failed"
+        step = session.scalar(select(AgentStep).where(AgentStep.task_id == task.task_id))
+        step.status = "failed"
+        session.commit()
+
+        AgentRuntimeRepository(session).retry_session(task.session_id)
+        retried_run = session.get(CollectionRun, run.run_id)
+        assert retried_run.status == "queued"
+        assert retried_run.agent_event_published_at is None
+
+        result = run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+
+        assert result["status"] == "waiting_external"
+        assert enqueued == [run.run_id, run.run_id]
 
 
 def _raise_runtime_error(message: str) -> CommandOutput:

@@ -137,30 +137,107 @@ class AgentRuntimeRepository:
         self.session.commit()
         return True
 
+    def terminally_fail_unleased_task(
+        self,
+        task_id: str,
+        *,
+        error_category: str,
+    ) -> bool:
+        task = self.session.get(AgentTask, task_id)
+        if task is None:
+            return False
+        now = self._now()
+        task.status = "failed"
+        task.next_attempt_at = None
+        task.last_enqueued_at = None
+        task.lease_token = None
+        task.lease_expires_at = None
+        task.heartbeat_at = None
+        task.error_category = error_category
+        step = self.session.scalar(
+            select(AgentStep)
+            .where(
+                AgentStep.task_id == task_id,
+                AgentStep.status.in_(("running", "waiting_external")),
+            )
+            .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+            .limit(1)
+        )
+        if step is not None:
+            step.status = "failed"
+            step.output_summary = {"error_category": error_category}
+            step.ended_at = now
+        runtime_session = self.session.get(AgentSession, task.session_id)
+        if runtime_session is None:
+            self.session.rollback()
+            return False
+        existing_event = self.session.scalar(
+            select(AgentEvent.event_id).where(
+                AgentEvent.session_id == task.session_id,
+                AgentEvent.event_type == f"{task.agent_type}.failed",
+                AgentEvent.causation_id == task.task_id,
+            )
+        )
+        if existing_event is None:
+            sequence = runtime_session.next_event_sequence
+            runtime_session.next_event_sequence = sequence + 1
+            self.session.add(
+                AgentEvent(
+                    event_id=new_agent_id("agevt_"),
+                    session_id=task.session_id,
+                    sequence=sequence,
+                    event_type=f"{task.agent_type}.failed",
+                    producer=task.agent_type,
+                    payload={
+                        "task_id": task.task_id,
+                        "error_category": error_category,
+                    },
+                    correlation_id=task.task_id,
+                    causation_id=task.task_id,
+                    created_at=now,
+                )
+            )
+        runtime_session.status = "failed"
+        runtime_session.ended_at = now
+        runtime_session.version += 1
+        self.session.execute(
+            update(CollectionRun)
+            .where(
+                CollectionRun.agent_task_id == task.task_id,
+                CollectionRun.status.in_(("queued", "running")),
+            )
+            .values(
+                status="failed",
+                error_summary=error_category,
+                lease_token=None,
+                heartbeat_at=None,
+                ended_at=now,
+                agent_event_published_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.commit()
+        self.session.expire_all()
+        return True
+
     def claim_task(self, task_id: str, lease_seconds: int = 300) -> ClaimedAgentTask | None:
         now = self._now()
-        exhausted_task_id = self.session.execute(
-            update(AgentTask)
+        exhausted_statement = (
+            select(AgentTask.task_id)
             .where(
                 AgentTask.task_id == task_id,
                 AgentTask.status.in_(("queued", "retryable")),
                 AgentTask.attempts >= AgentTask.max_attempts,
             )
-            .values(
-                status="failed",
-                next_attempt_at=None,
-                last_enqueued_at=None,
-                lease_token=None,
-                lease_expires_at=None,
-                heartbeat_at=None,
+        )
+        if self.session.get_bind().dialect.name == "postgresql":
+            exhausted_statement = exhausted_statement.with_for_update()
+        exhausted_task_id = self.session.scalar(exhausted_statement)
+        if exhausted_task_id is not None:
+            self.terminally_fail_unleased_task(
+                exhausted_task_id,
                 error_category="attempts_exhausted",
             )
-            .execution_options(synchronize_session=False)
-            .returning(AgentTask.task_id)
-        ).scalar_one_or_none()
-        if exhausted_task_id is not None:
-            self.session.commit()
-            self.session.expire_all()
             return None
 
         lease_token = new_agent_id("agtc_")
@@ -687,6 +764,29 @@ class AgentRuntimeRepository:
         if updated_session_id is None:
             self.session.rollback()
             raise AgentSessionTransitionError("Agent 会话状态已变化，请刷新后重试")
+        failed_runs = list(
+            self.session.scalars(
+                select(CollectionRun).where(
+                    CollectionRun.agent_task_id.in_(retryable_task_ids),
+                    CollectionRun.status == "failed",
+                )
+            )
+        )
+        for run in failed_runs:
+            run.status = "queued"
+            run.total_assets = 0
+            run.success_assets = 0
+            run.failed_assets = 0
+            run.error_summary = None
+            run.started_at = None
+            run.ended_at = None
+            run.last_enqueued_at = None
+            run.lease_token = None
+            run.heartbeat_at = None
+            run.asset_results = []
+            run.evidence_refs = []
+            run.agent_event_id = new_agent_id("agevt_")
+            run.agent_event_published_at = None
         reset_result = self.session.execute(
             update(AgentTask)
             .where(

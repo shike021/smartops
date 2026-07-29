@@ -21,7 +21,7 @@ from center.backend.app.agents.api import router as agent_runtime_router
 from center.backend.app.agents.observation import create_manual_observation_task
 from center.backend.app.agents.modes import (
     normalize_agent_runtime_mode,
-    observation_agent_takes_over,
+    observation_agent_tracks_shadow,
 )
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.agents.worker import enqueue_agent_task
@@ -1086,7 +1086,7 @@ def run_collection_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"collection job not found: {job_id}")
 
     normalized_mode = normalize_agent_runtime_mode(runtime_mode)
-    if not observation_agent_takes_over(normalized_mode):
+    if normalized_mode == "off":
         runs = CollectionRunRepository(session)
         try:
             run = runs.create_queued(job_id=job_id, trigger_source="manual")
@@ -1123,11 +1123,18 @@ def run_collection_job(
             detail="该采集任务已有排队或运行中的执行记录",
         ) from exc
     try:
-        enqueue_agent(task.task_id)
-        AgentRuntimeRepository(session).mark_task_enqueued(
-            task.task_id,
-            datetime.now(timezone.utc),
-        )
+        if observation_agent_tracks_shadow(normalized_mode):
+            enqueue_collection(run.run_id)
+            CollectionRunRepository(session).mark_enqueued(
+                run.run_id,
+                datetime.now(timezone.utc),
+            )
+        else:
+            enqueue_agent(task.task_id)
+            AgentRuntimeRepository(session).mark_task_enqueued(
+                task.task_id,
+                datetime.now(timezone.utc),
+            )
     except Exception as exc:
         session.rollback()
         _audit_collection_enqueue_failure(

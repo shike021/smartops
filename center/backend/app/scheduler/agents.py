@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import AgentSession, AgentStep, AgentTask
+from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.services.audit import record_audit
 
 
@@ -102,7 +103,11 @@ def _recover_expired_leases(session: Session, now: datetime) -> None:
     retryable_task_ids = [row.task_id for row in expired_rows if row.attempts < row.max_attempts]
     exhausted_task_ids = [row.task_id for row in expired_rows if row.attempts >= row.max_attempts]
     _recover_expired_task_ids(session, retryable_task_ids, now, status="retryable", next_attempt_at=now)
-    _recover_expired_task_ids(session, exhausted_task_ids, now, status="failed", next_attempt_at=None)
+    for task_id in exhausted_task_ids:
+        AgentRuntimeRepository(session, now=lambda: now).terminally_fail_unleased_task(
+            task_id,
+            error_category="lease_expired",
+        )
     session.commit()
     session.expire_all()
 
