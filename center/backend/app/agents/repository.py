@@ -1018,3 +1018,33 @@ def _aware_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def aggregate_agent_session_status(
+    session: Session,
+    runtime_session: AgentSession,
+    *,
+    now: datetime,
+) -> str:
+    statuses = list(
+        session.scalars(
+            select(AgentTask.status).where(
+                AgentTask.session_id == runtime_session.session_id
+            )
+        )
+    )
+    active_statuses = {"queued", "claimed", "running", "waiting_external", "retryable"}
+    if any(status in active_statuses for status in statuses):
+        target_status = "waiting_retry" if "retryable" in statuses else "running"
+        runtime_session.ended_at = None
+    elif "failed" in statuses:
+        target_status = "failed"
+        runtime_session.ended_at = now
+    elif statuses and all(status == "cancelled" for status in statuses):
+        target_status = "cancelled"
+        runtime_session.ended_at = now
+    else:
+        target_status = "completed"
+        runtime_session.ended_at = now
+    runtime_session.status = target_status
+    return target_status

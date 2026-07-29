@@ -175,6 +175,114 @@ def test_shadow_mode_tracks_legacy_collection_without_agent_dispatch(tmp_path) -
         assert session.get(AgentSession, task.session_id).status == "completed"
 
 
+def test_observation_result_does_not_complete_session_with_another_active_task(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    with session_factory() as session:
+        first_task = _seed_observation_task(session)
+        repository = AgentRuntimeRepository(session)
+        second_task = repository.enqueue_task(
+            first_task.session_id,
+            "observation",
+            "second observation",
+            {
+                "asset_ids": ["asset_observation"],
+                "template_id": "nginx_basic_collect",
+                "purpose": "manual",
+                "requested_checks": [],
+            },
+            "observation:second-active-task",
+        )
+        second_claim = repository.claim_task(second_task.task_id)
+        assert second_claim is not None
+        assert repository.defer_task(
+            second_task.task_id,
+            second_claim.lease_token,
+            {"run_id": "run_second_pending"},
+        )
+        run_agent_task_worker(
+            session,
+            first_task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        run_collection_job_worker(
+            session=session,
+            run_id=enqueued[0],
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, _command, _timeout: CommandOutput(
+                stdout="ok\n",
+                stderr="",
+                exit_code=0,
+            ),
+        )
+
+        assert session.get(AgentTask, first_task.task_id).status == "succeeded"
+        assert session.get(AgentTask, second_task.task_id).status == "waiting_external"
+        assert session.get(AgentSession, first_task.session_id).status == "running"
+
+
+def test_collection_worker_rejects_stale_message_until_agent_is_waiting(tmp_path) -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+    executed: list[str] = []
+    with session_factory() as session:
+        session.add(
+            Asset(
+                asset_id="asset_stale_message",
+                hostname="stale-message",
+                ip="10.0.0.48",
+                asset_type="host_linux",
+                os_type="linux",
+            )
+        )
+        job = CollectionJob(
+            job_id="job_stale_message",
+            name="stale message",
+            asset_ids=["asset_stale_message"],
+            template_id="linux_basic_collect",
+            schedule="manual",
+        )
+        session.add(job)
+        session.commit()
+        task, run = create_manual_observation_task(
+            session,
+            job,
+            runtime_mode="diagnosis",
+        )
+
+        ignored = run_collection_job_worker(
+            session=session,
+            run_id=run.run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, command, _timeout: (
+                executed.append(command)
+                or CommandOutput(stdout="ok\n", stderr="", exit_code=0)
+            ),
+        )
+        assert ignored == {"run_id": run.run_id, "status": "ignored"}
+        assert executed == []
+        assert session.get(CollectionRun, run.run_id).status == "queued"
+
+        run_agent_task_worker(
+            session,
+            task.task_id,
+            get_agent_dispatcher(session, collection_enqueuer=enqueued.append),
+        )
+        completed = run_collection_job_worker(
+            session=session,
+            run_id=run.run_id,
+            raw_log_store=FileRawLogStore(tmp_path),
+            executor=lambda _asset_id, command, _timeout: (
+                executed.append(command)
+                or CommandOutput(stdout="ok\n", stderr="", exit_code=0)
+            ),
+        )
+        assert completed["status"] == "success"
+        assert executed
+
+
 def test_production_dispatcher_runs_observation_once_and_persists_step() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)

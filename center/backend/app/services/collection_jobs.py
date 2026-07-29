@@ -10,7 +10,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import ACTIVE_COLLECTION_RUN_INDEX_NAME, Asset, CollectionJob, CollectionRun
+from center.backend.app.models import (
+    ACTIVE_COLLECTION_RUN_INDEX_NAME,
+    AgentTask,
+    Asset,
+    CollectionJob,
+    CollectionRun,
+)
 
 if TYPE_CHECKING:
     from center.backend.app.schemas import CollectionJobCreate
@@ -185,9 +191,21 @@ class CollectionRunRepository:
     def claim(self, run_id: str) -> CollectionRun | None:
         started_at = datetime.now(timezone.utc)
         lease_token = uuid4().hex
+        agent_task_ready = (
+            select(AgentTask.task_id)
+            .where(
+                AgentTask.task_id == CollectionRun.agent_task_id,
+                AgentTask.status == "waiting_external",
+            )
+            .exists()
+        )
         result = self.session.execute(
             update(CollectionRun)
-            .where(CollectionRun.run_id == run_id, CollectionRun.status == "queued")
+            .where(
+                CollectionRun.run_id == run_id,
+                CollectionRun.status == "queued",
+                CollectionRun.agent_task_id.is_(None) | agent_task_ready,
+            )
             .values(
                 status="running",
                 started_at=started_at,

@@ -9,7 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from center.backend.app.agents.contracts import new_agent_id
-from center.backend.app.agents.repository import ClaimedAgentTask
+from center.backend.app.agents.repository import (
+    ClaimedAgentTask,
+    aggregate_agent_session_status,
+)
 from center.backend.app.agents.runtime import AgentDispatchResult
 from center.backend.app.agents.tool_registry import ToolRegistry
 from center.backend.app.agents.tools import (
@@ -288,8 +291,12 @@ def publish_observation_event(
         "completeness": bundle.completeness,
     }
     step.ended_at = ended_at
-    runtime_session.status = "completed" if succeeded else "failed"
-    runtime_session.ended_at = ended_at
+    session.flush()
+    aggregate_agent_session_status(
+        session,
+        runtime_session,
+        now=ended_at,
+    )
     run.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
     session.commit()
     return True
