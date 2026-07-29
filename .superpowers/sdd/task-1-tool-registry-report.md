@@ -48,4 +48,7 @@
 - ToolResult 除秘密字段名外还拒绝 Bearer、密码/Token/API Key 赋值、私钥块和 URL 账号密码等秘密值模式。
 - R1 必须声明运维人员和系统管理员角色，R2 只能声明系统管理员，R3 永远阻断。
 - handler 必须接收代码声明的 `timeout_seconds`；失败或阻断 ToolResult 必须包含受限 `error_category`。
+- Task 与 Session 终态会阻断 Tool；缺失 Step 也必须写 SystemAuditLog。
+- 所有 BaseModel 摘要先转回普通数据再重新验证，tuple 和构造型 ToolResult 不能绕过秘密/命令值扫描。
+- handler 返回 failed/blocked 时回滚业务 Session；幂等重放完整恢复 `object_refs`。
 - 新增文件型 SQLite 事务隔离、并发一次执行、迁移升降级和旧 Runtime 迁移链回归测试；修复后全量测试重新达到 100%。

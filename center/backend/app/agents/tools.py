@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -15,6 +16,7 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)(?:password|secret|token|api[_-]?key)\s*[:=]\s*[^\s,;]+"),
     re.compile(r"-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----", re.DOTALL),
     re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@"),
+    re.compile(r"(?i)^\s*(?:sudo\s+)?(?:rm|shutdown|reboot|systemctl|service|docker|kubectl|bash|sh)\b"),
 )
 
 
@@ -115,11 +117,11 @@ class ToolResult(BaseModel):
 
 
 def _ensure_no_secret_values(value: Any, *, path: str) -> None:
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         for key, nested in value.items():
             _ensure_no_secret_values(nested, path=f"{path}.{key}")
         return
-    if isinstance(value, list):
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         for index, nested in enumerate(value):
             _ensure_no_secret_values(nested, path=f"{path}[{index}]")
         return

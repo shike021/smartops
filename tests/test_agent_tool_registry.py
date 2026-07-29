@@ -298,6 +298,34 @@ def test_context_must_match_persisted_running_step(tool_session) -> None:
     assert call.output_summary == {"error_category": "execution_context_invalid"}
 
 
+@pytest.mark.parametrize(("object_type", "terminal_status"), [("task", "failed"), ("session", "cancelled")])
+def test_terminal_task_or_session_cannot_invoke_tool(tool_session, object_type, terminal_status) -> None:
+    registry = _registry(tool_session)
+    _register(registry, _definition())
+    if object_type == "task":
+        tool_session.get(AgentTask, "agtask_observation").status = terminal_status
+    else:
+        tool_session.get(AgentSession, "ags_tool").status = terminal_status
+    tool_session.commit()
+
+    with pytest.raises(ToolPolicyError, match="execution context"):
+        registry.invoke("asset.read.v1", _context(), {"asset_id": "asset_1"})
+
+
+def test_missing_step_is_still_audited(tool_session) -> None:
+    registry = _registry(tool_session)
+    _register(registry, _definition())
+    missing = _context().model_copy(update={"task_id": "agtask_missing", "step_id": "agstep_missing"})
+
+    with pytest.raises(ToolPolicyError, match="execution context"):
+        registry.invoke("asset.read.v1", missing, {"asset_id": "asset_1"})
+
+    audit = tool_session.scalar(select(SystemAuditLog).order_by(SystemAuditLog.audit_id.desc()))
+    assert audit is not None
+    assert audit.result == "blocked"
+    assert audit.object_id == "agstep_missing"
+
+
 def test_side_effect_idempotency_key_replays_once_and_rejects_conflicts(tool_session) -> None:
     registry = _registry(tool_session)
     calls = 0
@@ -318,6 +346,11 @@ def test_side_effect_idempotency_key_replays_once_and_rejects_conflicts(tool_ses
             required_roles=frozenset({"operations_user", "system_admin"}),
         ),
         handler=handler,
+        safe_summary=lambda output: ToolResult(
+            status="success",
+            output_summary={"status": output["status"]},
+            object_refs={"asset_id": output["asset_id"]},
+        ),
     )
     context = _context(agent_type="approval", idempotency_key="approval:create:1")
 
@@ -443,7 +476,11 @@ def test_success_persists_only_input_hash_and_tool_safe_summary(tool_session) ->
     assert call is not None
     assert call.status == "succeeded"
     assert len(call.input_hash) == 64
-    assert call.output_summary == {"asset_id": "asset_1", "status": "healthy"}
+    assert call.output_summary == {
+        "asset_id": "asset_1",
+        "status": "healthy",
+        "_object_refs": {"asset_id": "asset_1"},
+    }
     assert call.audit_id is not None
     audits = list(tool_session.scalars(select(SystemAuditLog)))
     assert audits[-1].actor_id == "1"
@@ -483,6 +520,34 @@ def test_handler_failure_is_audited_without_secret_error_text(tool_session) -> N
     assert tool_session.get(User, 98) is None
 
 
+@pytest.mark.parametrize("status", ["failed", "blocked"])
+def test_non_success_result_rolls_back_handler_business_changes(tool_session, status) -> None:
+    registry = _registry(tool_session)
+
+    def handler(_context, _payload, _timeout_seconds):
+        tool_session.add(
+            User(id=97, username="partial-user", password_hash="unused", role="operations_user", is_active=True)
+        )
+        return {"status": status}
+
+    _register(
+        registry,
+        _definition(),
+        handler=handler,
+        safe_summary=lambda output: ToolResult(
+            status=output["status"],
+            output_summary={"status": output["status"]},
+            error_category="ToolRejected",
+        ),
+    )
+
+    result = registry.invoke("asset.read.v1", _context(), {"asset_id": "asset_1"})
+
+    assert result.status == status
+    tool_session.commit()
+    assert tool_session.get(User, 97) is None
+
+
 def test_safe_summary_rejects_secret_values_and_records_only_category(tool_session) -> None:
     registry = _registry(tool_session)
     secret = "should-not-persist"
@@ -503,6 +568,33 @@ def test_safe_summary_rejects_secret_values_and_records_only_category(tool_sessi
     assert call.status == "failed"
     assert call.output_summary == {"error_category": "ValidationError"}
     assert secret not in str(call.output_summary)
+
+
+@pytest.mark.parametrize(
+    "unsafe_value",
+    [
+        ("safe", "Bearer tuple-secret"),
+        "rm -rf /",
+    ],
+)
+def test_safe_summary_revalidates_constructed_results_and_nested_values(tool_session, unsafe_value) -> None:
+    registry = _registry(tool_session)
+    _register(
+        registry,
+        _definition(),
+        safe_summary=lambda _output: ToolResult.model_construct(
+            status="success",
+            output_summary={"details": unsafe_value},
+            object_refs={},
+            error_category=None,
+        ),
+    )
+
+    with pytest.raises(ToolExecutionError, match="tool handler failed"):
+        registry.invoke("asset.read.v1", _context(), {"asset_id": "asset_1"})
+
+    call = tool_session.scalar(select(AgentToolCall))
+    assert call.output_summary == {"error_category": "ValidationError"}
 
 
 def test_definition_rejects_r0_side_effect_and_unsafe_r2_roles() -> None:

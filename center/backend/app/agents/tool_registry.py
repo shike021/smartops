@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aiops_common.crypto import canonical_json, sha256_hex
 from center.backend.app.agents.contracts import new_agent_id
 from center.backend.app.agents.tools import ToolDefinition, ToolExecutionContext, ToolResult
-from center.backend.app.models import AgentStep, AgentTask, AgentToolCall, User
+from center.backend.app.models import AgentSession, AgentStep, AgentTask, AgentToolCall, User
 from center.backend.app.services.audit import record_audit
 
 
@@ -119,7 +119,10 @@ class ToolRegistry:
                 validated_input,
                 registered.definition.timeout_seconds,
             )
-            result = ToolResult.model_validate(registered.safe_summary(raw_output))
+            summary_candidate = registered.safe_summary(raw_output)
+            if isinstance(summary_candidate, BaseModel):
+                summary_candidate = summary_candidate.model_dump(mode="python")
+            result = ToolResult.model_validate(summary_candidate)
         except Exception as exc:
             self.business_session.rollback()
             error_category = _error_category(exc)
@@ -134,13 +137,18 @@ class ToolRegistry:
             )
             raise ToolExecutionError(f"tool handler failed: {error_category}") from None
 
+        if result.status != "success":
+            self.business_session.rollback()
         persisted_status = "succeeded" if result.status == "success" else result.status
+        persisted_summary = dict(result.output_summary)
+        if result.object_refs:
+            persisted_summary["_object_refs"] = result.object_refs
         self._finish_call(
             tool_call_id,
             registered.definition,
             identity,
             status=persisted_status,
-            output_summary=result.output_summary,
+            output_summary=persisted_summary,
             duration_ms=_duration_ms(started_at),
             error_category=result.error_category,
         )
@@ -173,10 +181,14 @@ class ToolRegistry:
     ) -> _ActorIdentity | None:
         step = audit_session.get(AgentStep, context.step_id)
         task = audit_session.get(AgentTask, context.task_id)
+        runtime_session = audit_session.get(AgentSession, context.session_id)
         if (
             step is None
             or task is None
+            or runtime_session is None
             or step.status != "running"
+            or task.status != "running"
+            or runtime_session.status in {"completed", "blocked", "failed", "cancelled"}
             or step.session_id != context.session_id
             or step.task_id != context.task_id
             or step.agent_type != context.agent_type
@@ -292,9 +304,12 @@ class ToolRegistry:
         if call.status == "running":
             raise ToolPolicyError("tool idempotency key is already in progress", category="idempotency_in_progress")
         result_status = "success" if call.status == "succeeded" else call.status
+        output_summary = dict(call.output_summary)
+        object_refs = output_summary.pop("_object_refs", {})
         return ToolResult(
             status=result_status,
-            output_summary=call.output_summary,
+            output_summary=output_summary,
+            object_refs=object_refs,
             error_category=(
                 None if result_status == "success" else str(call.output_summary.get("error_category") or "ToolError")
             ),
@@ -335,6 +350,20 @@ class ToolRegistry:
     ) -> None:
         with self._audit_session_factory() as audit_session:
             if audit_session.get(AgentStep, context.step_id) is None:
+                audit = record_audit(
+                    audit_session,
+                    "agent_tool_blocked",
+                    {"status": "blocked", "error_type": error_category},
+                    source="agent_runtime",
+                    action=definition.audit_category,
+                    object_type="agent_step",
+                    object_id=context.step_id,
+                    result="blocked",
+                    risk_level=definition.risk_level,
+                    summary="Agent Tool 调用上下文无效",
+                )
+                _apply_actor_identity(audit, identity)
+                audit_session.commit()
                 return
             call = AgentToolCall(
                 tool_call_id=new_agent_id("agtc_"),
