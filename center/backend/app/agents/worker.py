@@ -139,12 +139,14 @@ def get_agent_dispatcher(
     *,
     collection_enqueuer: Callable[[str], None] | None = None,
 ) -> AgentDispatcher:
+    from center.backend.app.agents.approval import ApprovalAgent
     from center.backend.app.agents.detection import DetectionAgent
     from center.backend.app.agents.observation import ObservationAgent
     from center.backend.app.worker.collection import enqueue_collection_run
 
     return AgentDispatcher(
         {
+            "approval": ApprovalAgent(session),
             "detection": DetectionAgent(session),
             "observation": ObservationAgent(
                 session,

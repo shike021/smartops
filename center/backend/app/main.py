@@ -1271,6 +1271,7 @@ def approve_in_console(
     approval = repository.set_status(approval_request_id, "approved")
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    _finalize_approval_agent_task(session, approval_request_id, "approved")
     action_run = repository.create_action_run(approval_request_id)
     executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
     summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
@@ -1283,6 +1284,7 @@ def reject_in_console(approval_request_id: str, session: Session = Depends(get_s
     approval = ApprovalRepository(session).set_status(approval_request_id, "rejected")
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    _finalize_approval_agent_task(session, approval_request_id, "rejected")
     return {"approval_request_id": approval_request_id, "status": "rejected"}
 
 
@@ -1319,6 +1321,7 @@ def public_approval(
     if decided is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
     approval, action_run = decided
+    _finalize_approval_agent_task(session, decision.approval_request_id, approval.status)
     if payload.action == "approve":
         executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
         summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
@@ -1568,6 +1571,12 @@ def _ai_config_status(session: Session) -> dict[str, Any]:
 def _public_approval_url(token: str) -> str:
     base_url = os.getenv("SMARTOPS_PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
     return f"{base_url}/api/public/approvals/{token}"
+
+
+def _finalize_approval_agent_task(session: Session, approval_request_id: str, status: str) -> None:
+    from center.backend.app.agents.approval import finalize_approval_agent_task
+
+    finalize_approval_agent_task(session, approval_request_id, status)
 
 
 def _asset_backed_playbook_executor(session: Session, params: dict[str, Any], ssh_runner: SSHRemoteRunner) -> PlaybookCommandExecutor:
