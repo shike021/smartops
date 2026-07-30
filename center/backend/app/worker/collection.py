@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from aiops_common.crypto import sha256_hex
 from center.backend.app.collector.runner import CollectionResult, FileRawLogStore, SSHCommandExecutor
 from center.backend.app.models import CollectionJob, CollectionRun
+from center.backend.app.agents.detection import enqueue_detection_for_collection_run
 from center.backend.app.agents.observation import publish_observation_event
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.services.collection_execution import CollectionExecutionError, execute_claimed_collection_run
@@ -180,6 +181,7 @@ def run_collection_job_worker(
         raise
 
     _publish_observation_event_safely(session, finished_run.run_id)
+    _enqueue_detection_safely(session, finished_run.run_id)
     publish_notification_deliveries(
         session,
         delivery_ids_for_run(session, run_id),
@@ -303,6 +305,28 @@ def _publish_observation_event_safely(session: Session, run_id: str) -> None:
             source="worker",
             result="failed",
             summary="观测 Agent 结果事件发布失败",
+        )
+        session.commit()
+
+
+def _enqueue_detection_safely(session: Session, run_id: str) -> None:
+    try:
+        task_id = enqueue_detection_for_collection_run(session, run_id)
+        if task_id is not None:
+            from center.backend.app.agents.worker import enqueue_agent_task
+            enqueue_agent_task(task_id)
+    except Exception as exc:
+        session.rollback()
+        record_audit(
+            session,
+            "detection_enqueue_failed",
+            {
+                "run_id": run_id,
+                "error_type": type(exc).__name__,
+            },
+            source="worker",
+            result="failed",
+            summary="检测 Agent 任务入队失败",
         )
         session.commit()
 

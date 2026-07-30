@@ -162,6 +162,7 @@ class ApprovalRepository:
         payload: ApprovalRequestCreate,
         *,
         requested_by_user_id: int | None = None,
+        agent_task_id: str | None = None,
     ) -> ApprovalRequest:
         approval = ApprovalRequest(
             approval_request_id=approval_request_id,
@@ -172,6 +173,7 @@ class ApprovalRepository:
             channel_id=payload.channel_id,
             approval_group=payload.approval_group,
             requested_by_user_id=requested_by_user_id,
+            agent_task_id=agent_task_id,
             params=payload.params,
         )
         self.session.add(approval)

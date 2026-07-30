@@ -10,6 +10,7 @@ pytest
 
 # Single test file
 pytest tests/test_center_auth.py
+pytest tests/test_observation_agent.py
 
 # Rust guard sidecar
 cd guard && cargo test
@@ -25,10 +26,13 @@ cd cloud/frontend && pnpm install && pnpm run build
 # Center backend (main API)
 uvicorn center.backend.app.main:app --reload --port 8000
 
-# Center worker (Dramatiq task queue)
-dramatiq center.backend.app.worker.collection
+# Center worker — collection queue (Dramatiq task queue)
+dramatiq center.backend.app.worker.collection --queues default
 
-# Center scheduler (heartbeat + scheduled jobs)
+# Center worker — agent runtime queue (Dramatiq)
+dramatiq center.backend.app.agents.worker --queues agent-runtime
+
+# Center scheduler (heartbeat + scheduled jobs + agent dispatch)
 python -m center.backend.app.scheduler.service
 
 # Center IM gateway (QQ/WeChat real-time messaging)
@@ -55,15 +59,18 @@ cd deploy/docker-compose && docker compose up -d
 
 SmartOps is a two-service AIOps platform: a customer-local **Center** service that manages assets and executes remediation playbooks, and a **Cloud** service that authorizes licenses and routes managed AI analysis.
 
+The Center is being refactored from a monolithic FastAPI app into a **7-agent system** (currently in Stage 1 of 5 — agent runtime foundation is built, Observation Agent is implemented, remaining 6 agents are planned). The agent runtime coexists with the existing monolithic code; legacy endpoints still function while agents progressively take over responsibilities.
+
 ### Directory Layout
 
 | Directory | Purpose |
 |---|---|
 | `aiops_common/` | Shared domain primitives — license tokens, playbook engine, rule engine, crypto, secret envelope, approvals |
 | `center/backend/` | Center FastAPI app — monolithic `main.py` with all routes; services, models, schemas in `app/` subpackages |
+| `center/backend/app/agents/` | Agent runtime — contracts, dispatcher, tool registry, worker, and per-agent implementations |
 | `center/backend/app/im/` | IM gateway for QQ/WeChat direct messaging (gateway.py, wechat_ilink.py) |
-| `center/backend/app/scheduler/` | License heartbeat and scheduled collection job service |
-| `center/backend/app/worker/` | Dramatiq task queue worker for collection runs |
+| `center/backend/app/scheduler/` | License heartbeat, scheduled collection jobs, and agent dispatch cycle |
+| `center/backend/app/worker/` | Dramatiq task queue worker for collection runs and notifications |
 | `center/frontend/` | React/Vite/Ant Design admin console for the Center |
 | `cloud/backend/` | Cloud FastAPI app — similarly monolithic; license issuance, installation heartbeat, AI model catalog + routing |
 | `cloud/frontend/` | React/Vite/Ant Design admin console for the Cloud |
@@ -73,7 +80,7 @@ SmartOps is a two-service AIOps platform: a customer-local **Center** service th
 | `scripts/` | Install/uninstall/migration/dev helper scripts (migrate_database.py) |
 | `playbooks/` | Default signed Playbooks for Nginx and Caddy (R1 risk level) |
 | `rules/` | Default collection rules for Linux, Nginx, Caddy |
-| `docs/` | Deployment guide, upgrade guide, design docs |
+| `docs/` | Deployment guide, upgrade guide, design docs, and agent architecture specs |
 
 ### Center Service Architecture
 
@@ -82,14 +89,15 @@ The Center runs as multiple processes:
 | Process | Command | Purpose |
 |---|---|---|
 | **center-backend** | `uvicorn center.backend.app.main:app` | Main API server handling HTTP requests |
-| **center-worker** | `dramatiq center.backend.app.worker.collection` | Asynchronous task executor for collection runs |
-| **center-scheduler** | `python -m center.backend.app.scheduler.service` | License heartbeat (every 15 min) and job scheduling |
+| **center-worker (collection)** | `dramatiq ...worker.collection --queues default` | Async task executor for collection runs |
+| **center-worker (agent)** | `dramatiq ...agents.worker --queues agent-runtime` | Async task executor for agent runtime tasks |
+| **center-scheduler** | `python -m center.backend.app.scheduler.service` | License heartbeat (every 15 min), job scheduling, and agent task dispatch (every 30 sec) |
 | **center-im-gateway** | `python -m center.backend.app.im.gateway` | Real-time QQ/WeChat message handling |
 | **guard** | `smartops-guard` | Rust sidecar for Playbook/rule signature verification |
 
 ### Key Architectural Patterns
 
-**Monolithic FastAPI apps.** Both `center/backend/app/main.py` and `cloud/backend/app/main.py` define all API routes directly in the app module with inline handlers. Service logic lives in `app/services/` as repository classes that take a SQLAlchemy `Session`.
+**Monolithic FastAPI apps (legacy — being refactored).** Both `center/backend/app/main.py` and `cloud/backend/app/main.py` define all API routes directly in the app module with inline handlers. Service logic lives in `app/services/` as repository classes that take a SQLAlchemy `Session`. The Center is being decomposed into agents that progressively take over responsibilities; legacy endpoints still function during the transition.
 
 **Dependency injection via FastAPI Depends.** Database sessions, SSH runners, AI providers, and license activators are all injected with `Depends(get_session)`, `Depends(get_ssh_runner)`, etc.
 
@@ -115,6 +123,47 @@ The Center runs as multiple processes:
 
 **SMTP notifications.** Email delivery via `SMTPNotificationRepository` with outbox pattern for retry handling.
 
+### Multi-Agent System (in progress — Stage 1 of 5)
+
+The Center is being refactored into 7 specialized agents coordinated by the agent runtime:
+
+| Agent | Type Key | Status | Responsibility |
+|---|---|---|---|
+| Ops 总控 Agent | `supervisor` | Planned (Stage 3) | Task sequencing, state progression, multi-agent orchestration |
+| 观测 Agent | `observation` | Implemented | Asset data collection via SSH, collection run management |
+| 检测 Agent | `detection` | Planned (Stage 2) | Event pattern matching, incident creation from log events |
+| 诊断 Agent | `diagnosis` | Planned (Stage 3) | AI-powered root cause analysis, routed through Cloud |
+| 审批 Agent | `approval` | Planned (Stage 2) | Approval token workflow, IM webhook delivery, policy enforcement |
+| 执行验证 Agent | `execution_verification` | Planned (Stage 2) | Playbook execution with precheck/execute/postcheck verification |
+| 交互 Agent | `interaction` | Planned (Stage 4) | IM channel and direct messaging integration (QQ/WeChat/Feishu) |
+
+**Agent runtime core** (`center/backend/app/agents/`):
+
+| Module | Purpose |
+|---|---|
+| `contracts.py` | Agent type definitions, status types, `AgentEventEnvelope`, ID generation |
+| `modes.py` | Runtime mode: `off` / `shadow` / `diagnosis` / `active` (env var `SMARTOPS_AGENT_RUNTIME_MODE`) |
+| `repository.py` | `AgentRuntimeRepository` — durable state transitions for sessions, tasks, steps, events, leases |
+| `runtime.py` | `AgentDispatcher` — routes tasks to registered agent handlers by type |
+| `api.py` | FastAPI router at `/api/agent` — runtime status, session list/detail, timeline, cancel/retry |
+| `worker.py` | Dramatiq actor on `agent-runtime` queue — claims tasks, invokes dispatcher, maintains heartbeat |
+| `tools.py` | `ToolDefinition`, `ToolExecutionContext`, `ToolResult` with risk levels |
+| `tool_registry.py` | `ToolRegistry` — policy enforcement, idempotency keys, audit trail per tool call |
+| `observation.py` | `ObservationAgent` — the only concrete agent implementation so far (528 lines) |
+
+**Database tables** (in `models.py`): `agent_sessions`, `agent_tasks`, `agent_steps`, `agent_events`, `agent_tool_calls`
+
+**Runtime modes** (env var `SMARTOPS_AGENT_RUNTIME_MODE`):
+
+| Mode | Behavior |
+|---|---|
+| `off` | Legacy collection only — no agent involvement |
+| `shadow` | Agent creates sessions/tasks but legacy code executes; agent tracks results |
+| `diagnosis` | Observation agent takes over collection management; other agents not yet active |
+| `active` | Full agent takeover (not yet implemented — requires all 7 agents) |
+
+The current default is `shadow`. Production rollout is gated by `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`.
+
 ### Domain Concepts
 
 - **Asset**: A Linux server reachable via SSH, with optional platform type, node (organizational tree), and credential bindings
@@ -129,6 +178,12 @@ The Center runs as multiple processes:
 - **Direct IM Connection**: Real-time QQ/WeChat single-chat integration with user binding mechanism
 - **SMTP Notification**: Email alerts for incidents and system events
 - **Operations (Audit)**: All significant actions are recorded in `system_audit_logs` with actor, action, object, result, risk level
+- **Agent Session**: A top-level agent interaction — created per trigger source (manual, scheduled, IM), tracks overall goal and status across multiple agent tasks
+- **Agent Task**: A unit of work for a specific agent type, persisted in `agent_tasks` with lease-based claiming, retry tracking, and idempotency keys
+- **Agent Step**: Tracks progress within a task — each step records agent_type, status, and input/output summaries
+- **Agent Event**: Immutable event log with sequence numbers, correlation IDs, and causation IDs for debugging agent chains
+- **Agent Tool Call**: Audit record of every tool invocation with risk level, input hash, and idempotency check
+- **Runtime Mode**: Controls agent takeover level — `off` (legacy), `shadow` (track only), `diagnosis` (observation agent active), `active` (full agent system)
 
 ### Common Patterns
 
@@ -154,4 +209,6 @@ The Center runs as multiple processes:
 | `SMARTOPS_CLOUD_AI_MODEL` | Cloud | Default AI model name |
 | `DATABASE_URL` | Both | PostgreSQL connection URL |
 | `REDIS_URL` | Center | Redis connection URL for task queue |
-| `SMARTOPS_AUTH_DISABLED` | Both | Disable authentication (for testing)
+| `SMARTOPS_AUTH_DISABLED` | Both | Disable authentication (for testing) |
+| `SMARTOPS_AGENT_RUNTIME_MODE` | Center | Agent runtime mode: `off`, `shadow`, `diagnosis`, or `active` (default: `shadow`) |
+| `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE` | Center | Gate for progressive agent rollout |
