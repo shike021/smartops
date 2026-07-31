@@ -1272,6 +1272,11 @@ def approve_in_console(
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
     _finalize_approval_agent_task(session, approval_request_id, "approved")
+
+    # Agent 接管执行时，enqueue execution task 到 agent-runtime 队列
+    if _execution_agent_active():
+        return _enqueue_execution_task(session, approval)
+
     action_run = repository.create_action_run(approval_request_id)
     executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
     summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
@@ -1323,6 +1328,9 @@ def public_approval(
     approval, action_run = decided
     _finalize_approval_agent_task(session, decision.approval_request_id, approval.status)
     if payload.action == "approve":
+        # Agent 接管执行时，更新 action_run_id 并 enqueue execution task
+        if _execution_agent_active():
+            return _enqueue_execution_task(session, approval)
         executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
         summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
         ApprovalRepository(session).complete_action_run(action_run.action_run_id, summary)
@@ -1577,6 +1585,44 @@ def _finalize_approval_agent_task(session: Session, approval_request_id: str, st
     from center.backend.app.agents.approval import finalize_approval_agent_task
 
     finalize_approval_agent_task(session, approval_request_id, status)
+
+
+def _execution_agent_active() -> bool:
+    """检查执行验证 Agent 是否应接管 Playbook 执行。
+
+    仅在 diagnosis 或 active 模式下 Agent 接管执行链路；
+    off/shadow 模式下走传统同步执行路径。
+    """
+    mode = normalize_agent_runtime_mode(os.getenv("SMARTOPS_AGENT_RUNTIME_MODE", "shadow"))
+    return mode in {"diagnosis", "active"}
+
+
+def _enqueue_execution_task(
+    session: Session,
+    approval: Any,
+) -> dict[str, str]:
+    """审批通过后创建执行 Agent 任务并投递到 agent-runtime 队列。
+
+    执行 Agent 负责重验快照 → Guard 检查 → 创建 ActionRun →
+    投递到 agent-actions 队列 → actions worker 执行。
+    """
+    from center.backend.app.agents.repository import AgentRuntimeRepository
+    from center.backend.app.agents.worker import enqueue_agent_task
+
+    repository = AgentRuntimeRepository(session)
+    action_run_id = f"act_{approval.approval_request_id}"
+    task = repository.enqueue_task(
+        approval.agent_task_id or "",
+        "execution_verification",
+        "执行 Playbook",
+        {
+            "approval_request_id": approval.approval_request_id,
+            "action_run_id": action_run_id,
+        },
+        f"execution:{approval.approval_request_id}",
+    )
+    enqueue_agent_task(task.task_id)
+    return {"approval_request_id": approval.approval_request_id, "action_run_id": action_run_id, "status": "queued"}
 
 
 def _asset_backed_playbook_executor(session: Session, params: dict[str, Any], ssh_runner: SSHRemoteRunner) -> PlaybookCommandExecutor:

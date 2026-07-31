@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -45,6 +48,30 @@ class ApprovalAgentResult(BaseModel):
     outcome: Literal["auto_approved", "pending_approval", "blocked"]
     approval_request_id: str | None = None
     risk_level: str
+
+
+class ApprovalSnapshot(BaseModel):
+    """审批时冻结的执行快照，供执行验证 Agent 重验。
+
+    快照在审批创建时一次性计算并持久化到 ApprovalRequest.action_snapshot。
+    执行时重新计算 playbook SHA256 和 params SHA256 与快照对比，
+    不一致则拒绝执行，防止审批后内容被篡改。
+    validated_params 已过滤 secret 字段，不可包含 password/private_key/token 等。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    incident_id: str
+    evidence_revision: int
+    playbook_id: str
+    # 审批时 Playbook 文件的 SHA256，执行时对比检测文件变更
+    playbook_sha256: str
+    # 已通过 Playbook 参数 Schema 校验的规范化参数
+    validated_params: dict[str, Any]
+    # validated_params 的 canonical JSON SHA256
+    params_sha256: str
+    asset_ids: list[str]
+    risk_level: Literal["R1", "R2"]
 
 
 class ApprovalAgent:
@@ -188,12 +215,15 @@ def _create_approval_record(
 
     repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()
+    # 审批时冻结执行快照，包含 Playbook 文件哈希和参数哈希
+    snapshot = _build_approval_snapshot(request)
     payload = ApprovalRequestCreate(
         playbook_id=request.playbook_id,
         risk_level="R1",
         channel_id=request.channel_id,
         approval_group=request.approval_group,
         params=request.params,
+        action_snapshot=snapshot.model_dump(),
     )
     return repository.create(
         approval_id,
@@ -201,6 +231,70 @@ def _create_approval_record(
         payload,
         requested_by_user_id=request.actor_user_id,
     )
+
+
+def _build_approval_snapshot(request: ApprovalAgentRequest) -> ApprovalSnapshot:
+    """读取 Playbook 文件并构建审批快照。
+
+    计算 playbook 文件的 SHA256 和规范化参数（去秘密后）的 SHA256，
+    供执行 Agent 在审批后重验内容未被篡改。
+    若 Playbook 文件尚不存在（如未来的 R2 Playbook），快照的 playbook_sha256 为空，
+    执行 Agent 将跳过文件哈希对比。
+    """
+    try:
+        playbook_path = _resolve_playbook_path(request.playbook_id)
+        playbook_sha256 = _sha256_hex(playbook_path.read_bytes())
+    except FileNotFoundError:
+        playbook_sha256 = ""
+    # 过滤掉 secret 类字段，防止秘密进入快照
+    validated_params = _strip_secret_fields(request.params)
+    params_sha256 = _sha256_hex(
+        json.dumps(validated_params, sort_keys=True, ensure_ascii=False).encode()
+    )
+    # 从参数中提取涉及的资产 ID 列表
+    asset_ids = _extract_asset_ids(request.params)
+    return ApprovalSnapshot(
+        incident_id=request.incident_id,
+        evidence_revision=request.evidence_revision,
+        playbook_id=request.playbook_id,
+        playbook_sha256=playbook_sha256,
+        validated_params=validated_params,
+        params_sha256=params_sha256,
+        asset_ids=asset_ids,
+        risk_level="R2" if request.risk_level == "R2" else "R1",
+    )
+
+
+def _resolve_playbook_path(playbook_id: str) -> Path:
+    """查找 Playbook 文件路径，供快照哈希计算使用。"""
+    root = Path(__file__).resolve().parents[4] / "playbooks"
+    for path in root.glob("**/*.yaml"):
+        raw_text = path.read_text()
+        if f"id: {playbook_id}" in raw_text or f'id: "{playbook_id}"' in raw_text or f"id: '{playbook_id}'" in raw_text:
+            return path
+    raise FileNotFoundError(f"playbook not found: {playbook_id}")
+
+
+def _sha256_hex(data: bytes) -> str:
+    """计算字节数据的 SHA256 十六进制摘要。"""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _strip_secret_fields(params: dict[str, Any]) -> dict[str, Any]:
+    """移除参数中可能包含凭据的字段，防止秘密进入快照持久化。"""
+    secret_keys = {"password", "passwd", "private_key", "token", "secret", "api_key", "credential"}
+    return {k: v for k, v in params.items() if k.lower() not in secret_keys}
+
+
+def _extract_asset_ids(params: dict[str, Any]) -> list[str]:
+    """从参数中提取资产 ID 列表，用于执行时按序领取写租约。"""
+    asset_id = params.get("asset_id") or params.get("target_asset_id")
+    if asset_id:
+        return [str(asset_id)]
+    asset_ids = params.get("asset_ids")
+    if isinstance(asset_ids, list):
+        return [str(aid) for aid in asset_ids]
+    return []
 
 
 def _deliver_approval_notifications(

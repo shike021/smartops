@@ -462,6 +462,7 @@ class ApprovalRequestCreate(BaseModel):
     channel_id: str
     approval_group: str
     params: dict[str, Any] = Field(default_factory=dict)
+    action_snapshot: dict[str, Any] | None = None
 
 
 class PublicApprovalDecision(BaseModel):

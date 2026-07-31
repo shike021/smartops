@@ -278,6 +278,8 @@ class ApprovalRequest(Base):
     requested_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
     agent_task_id: Mapped[str | None] = mapped_column(String(64))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 审批时冻结的执行快照，包含 playbook/params 哈希，供执行 Agent 重验
+    action_snapshot: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -288,6 +290,7 @@ class ActionRun(Base):
 
     action_run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     approval_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # status: queued → running → success/failed/uncertain/cancelled
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     stdout: Mapped[str | None] = mapped_column(Text)
     stderr: Mapped[str | None] = mapped_column(Text)
@@ -296,6 +299,28 @@ class ActionRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AssetActionLease(Base):
+    """资产写租约 —— 保证同一资产在同一时间只有一个写操作在执行。
+
+    以 asset_id 为主键，利用行级锁保证并发安全。
+    fence_token 单调递增，执行前 CAS 校验防止重入。
+    state=uncertain 时资产进入隔离态，禁止自动重试，需管理员手动恢复。
+    """
+
+    __tablename__ = "asset_action_leases"
+
+    asset_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    action_run_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    lease_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    fence_token: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # state: active / uncertain / released
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
@@ -656,6 +681,38 @@ class AgentEvent(Base):
     correlation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     causation_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_agent_utcnow)
+
+
+class AssetMemory(Base):
+    __tablename__ = "asset_memories"
+    __table_args__ = (
+        Index("ix_asset_memories_asset_category", "asset_id", "category"),
+        Index("ix_asset_memories_asset_created", "asset_id", "created_at"),
+        CheckConstraint(
+            "category IN ('diagnosis_summary', 'verified_fact', 'verified_action', 'observation_note')",
+            name="ck_asset_memories_category",
+        ),
+        CheckConstraint(
+            "confidence >= 0 AND confidence <= 1",
+            name="ck_asset_memories_confidence",
+        ),
+    )
+
+    memory_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(nullable=False, default=0.5)
+    source_session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_object_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_object_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    superseded_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
 
 
 class AgentToolCall(Base):

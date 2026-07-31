@@ -175,6 +175,7 @@ class ApprovalRepository:
             requested_by_user_id=requested_by_user_id,
             agent_task_id=agent_task_id,
             params=payload.params,
+            action_snapshot=payload.action_snapshot,
         )
         self.session.add(approval)
         record_audit(self.session, "approval_requested", {"approval_request_id": approval_request_id, "incident_id": incident_id})

@@ -141,6 +141,7 @@ def get_agent_dispatcher(
 ) -> AgentDispatcher:
     from center.backend.app.agents.approval import ApprovalAgent
     from center.backend.app.agents.detection import DetectionAgent
+    from center.backend.app.agents.execution import ExecutionAgent
     from center.backend.app.agents.observation import ObservationAgent
     from center.backend.app.worker.collection import enqueue_collection_run
 
@@ -148,6 +149,7 @@ def get_agent_dispatcher(
         {
             "approval": ApprovalAgent(session),
             "detection": DetectionAgent(session),
+            "execution_verification": ExecutionAgent(session),
             "observation": ObservationAgent(
                 session,
                 enqueue_collection=collection_enqueuer or enqueue_collection_run,
