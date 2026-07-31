@@ -139,6 +139,7 @@ class ModelCatalog:
             display_name=payload.display_name.strip(),
             capabilities=list(payload.capabilities),
             enabled=payload.enabled,
+            structured_output_mode=payload.structured_output_mode,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
@@ -159,6 +160,7 @@ class ModelCatalog:
         route = AIModelRoute(
             route_id=f"route_{uuid.uuid4().hex}",
             name=payload.name.strip(),
+            workload=payload.workload,
             enabled=payload.enabled,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
@@ -191,6 +193,8 @@ class ModelCatalog:
             route.name = payload.name.strip()
         if "enabled" in fields and payload.enabled is not None:
             route.enabled = payload.enabled
+        if "workload" in fields and payload.workload is not None:
+            route.workload = payload.workload
         route.updated_at = datetime.utcnow()
         self._audit("ai_model_route_updated", {"route_id": route_id})
         try:
@@ -250,24 +254,46 @@ class ModelCatalog:
         if len(route_ids) != len(payload.route_ids) or payload.default_route_id not in route_ids:
             raise ModelCatalogError("允许路由和默认路由配置无效")
         routes = {route.route_id: route for route in self.session.scalars(select(AIModelRoute).where(AIModelRoute.route_id.in_(route_ids)))}
-        if len(routes) != len(route_ids):
+        # 也拉取 workload_routes 中引用的路由
+        workload_route_ids = list(payload.workload_routes.values())
+        if workload_route_ids:
+            extra_routes = {route.route_id: route for route in self.session.scalars(select(AIModelRoute).where(AIModelRoute.route_id.in_(workload_route_ids)))}
+            routes.update(extra_routes)
+        if len(routes) != len(set(route_ids) | set(workload_route_ids)):
             raise ModelCatalogError("允许路由包含不存在的路由")
         for route_id in route_ids:
             route = routes[route_id]
             if not route.enabled or not self.list_route_targets(route_id):
                 raise ModelCatalogError("路由必须启用且至少包含一个健康模型目标", status_code=409)
         self.session.query(LicenseAIModelRoute).filter(LicenseAIModelRoute.license_id == license_id).delete(synchronize_session=False)
-        records = [
-            LicenseAIModelRoute(
+        records: list[LicenseAIModelRoute] = []
+        for route_id in route_ids:
+            route = routes[route_id]
+            records.append(LicenseAIModelRoute(
                 license_id=license_id,
                 route_id=route_id,
+                workload=route.workload,
                 is_default=route_id == payload.default_route_id,
                 created_at=datetime.utcnow(),
-            )
-            for route_id in route_ids
-        ]
+            ))
+        # 添加 workload 专用路由映射
+        for workload, route_id in payload.workload_routes.items():
+            if route_id not in route_ids:
+                route = routes[route_id]
+                records.append(LicenseAIModelRoute(
+                    license_id=license_id,
+                    route_id=route_id,
+                    workload=workload,
+                    is_default=False,
+                    created_at=datetime.utcnow(),
+                ))
         self.session.add_all(records)
-        self._audit("license_ai_model_routes_updated", {"license_id": license_id, "route_ids": route_ids, "default_route_id": payload.default_route_id})
+        self._audit("license_ai_model_routes_updated", {
+            "license_id": license_id,
+            "route_ids": route_ids,
+            "default_route_id": payload.default_route_id,
+            "workload_routes": payload.workload_routes,
+        })
         self.session.commit()
         return records
 
@@ -317,6 +343,8 @@ class ModelCatalog:
             model.upstream_model_id = payload.upstream_model_id.strip()
         if "capabilities" in fields and payload.capabilities is not None:
             model.capabilities = list(payload.capabilities)
+        if "structured_output_mode" in fields and payload.structured_output_mode is not None:
+            model.structured_output_mode = payload.structured_output_mode
         if "enabled" in fields and payload.enabled is not None:
             model.enabled = payload.enabled
         model.updated_at = datetime.utcnow()
@@ -343,7 +371,7 @@ class ModelCatalog:
             raise ModelCatalogError("模型已停用，不能测试", status_code=409)
         started = perf_counter()
         try:
-            self._model_client(model, transport).analyze({"provider_test": True})
+            self._model_client(model, transport).analyze_with_usage({"provider_test": True}, skip_validation=True)
         except CloudAIProviderError:
             self._record_test_result(model, "failed", started, "provider_request_failed")
             raise ModelCatalogError("模型连通性测试失败", status_code=502)
@@ -455,12 +483,50 @@ class ModelCatalog:
         installation_id: str,
         context: dict[str, Any],
         transport: CloudAITransport,
+        *,
+        workload: str = "incident_diagnosis",
+        request_id: str | None = None,
     ) -> RoutedAnalysis:
+        # 幂等检查：同一 installation + request_id 返回缓存结果
+        if request_id is not None:
+            existing = self.session.scalar(
+                select(AIUsageRecord).where(
+                    AIUsageRecord.installation_id == installation_id,
+                    AIUsageRecord.request_id == request_id,
+                )
+            )
+            if existing is not None and existing.cached_response is not None:
+                return RoutedAnalysis(
+                    response=existing.cached_response,
+                    route_id=existing.route_id,
+                    provider_id=existing.provider_id,
+                    model_id=existing.model_id or "",
+                    attempt_count=existing.attempt_count,
+                    latency_ms=existing.latency_ms or 0,
+                    usage={
+                        "prompt_tokens": existing.prompt_tokens,
+                        "completion_tokens": existing.completion_tokens,
+                        "total_tokens": existing.total_tokens,
+                    },
+                )
+
+        # 按 workload 查找许可证路由
         route_association = self.session.scalar(
             select(LicenseAIModelRoute)
-            .where(LicenseAIModelRoute.license_id == license_id, LicenseAIModelRoute.is_default.is_(True))
+            .where(
+                LicenseAIModelRoute.license_id == license_id,
+                LicenseAIModelRoute.workload == workload,
+            )
             .limit(1)
         )
+        # 回退：查找许可证默认路由
+        if route_association is None:
+            route_association = self.session.scalar(
+                select(LicenseAIModelRoute)
+                .where(LicenseAIModelRoute.license_id == license_id, LicenseAIModelRoute.is_default.is_(True))
+                .limit(1)
+            )
+        # 再回退：旧版 LicenseAIModel 直接绑定
         if route_association is None:
             association = self.session.scalar(
                 select(LicenseAIModel)
@@ -474,7 +540,8 @@ class ModelCatalog:
                 raise ModelCatalogError("托管模型当前不可用", status_code=503, model_id=model.model_id, status_category="routing_unavailable")
             started = perf_counter()
             try:
-                response, usage = self._model_client(model, transport).analyze_with_usage(context)
+                client = self._model_client(model, transport)
+                response, usage = client.analyze_with_usage(context, workload=workload)
             except CloudAIProviderError as exc:
                 raise ModelCatalogError(
                     "托管模型调用失败",
@@ -495,12 +562,12 @@ class ModelCatalog:
         route = self.get_route(route_association.route_id)
         if not route.enabled:
             raise ModelCatalogError(
-                "许可证默认模型路由不可用", status_code=503, route_id=route.route_id, status_category="routing_unavailable"
+                "许可证模型路由不可用", status_code=503, route_id=route.route_id, status_category="routing_unavailable"
             )
         targets = self.list_route_targets(route.route_id)
         if not targets:
             raise ModelCatalogError(
-                "许可证默认模型路由未配置目标", status_code=503, route_id=route.route_id, status_category="routing_unassigned"
+                "许可证模型路由未配置目标", status_code=503, route_id=route.route_id, status_category="routing_unassigned"
             )
 
         attempts = 0
@@ -514,7 +581,7 @@ class ModelCatalog:
             started = perf_counter()
             try:
                 upstream = self._model_client(model, transport)
-                response, usage = upstream.analyze_with_usage(context)
+                response, usage = upstream.analyze_with_usage(context, workload=workload)
             except CloudAIProviderError as exc:
                 last_error = exc
                 if exc.retryable:
@@ -555,6 +622,7 @@ class ModelCatalog:
         request_id: str,
         license_id: str,
         installation_id: str,
+        workload: str = "incident_diagnosis",
         result: str,
         status_category: str,
         route_id: str | None,
@@ -563,6 +631,7 @@ class ModelCatalog:
         attempt_count: int,
         latency_ms: int | None,
         usage: dict[str, int | None] | None = None,
+        cached_response: dict[str, Any] | None = None,
     ) -> None:
         values = usage or {}
         self.session.add(
@@ -570,6 +639,7 @@ class ModelCatalog:
                 request_id=request_id,
                 license_id=license_id,
                 installation_id=installation_id,
+                workload=workload,
                 route_id=route_id,
                 provider_id=provider_id,
                 model_id=model_id,
@@ -580,6 +650,7 @@ class ModelCatalog:
                 prompt_tokens=values.get("prompt_tokens"),
                 completion_tokens=values.get("completion_tokens"),
                 total_tokens=values.get("total_tokens"),
+                cached_response=cached_response,
                 created_at=datetime.utcnow(),
             )
         )
@@ -598,7 +669,12 @@ class ModelCatalog:
         except ModelCatalogError as exc:
             raise CloudAIProviderError(exc.detail, retryable=False) from exc
         return OpenAICompatibleCloudAIProvider(
-            OpenAICompatibleCloudAIConfig(endpoint=model.endpoint, api_key=api_key, model=model.upstream_model_id),
+            OpenAICompatibleCloudAIConfig(
+                endpoint=model.endpoint,
+                api_key=api_key,
+                model=model.upstream_model_id,
+                structured_output_mode=model.structured_output_mode,
+            ),
             transport=transport,
         )
 
@@ -681,6 +757,7 @@ def model_to_dict(model: AIModel) -> dict[str, object]:
         "last_test_latency_ms": model.last_test_latency_ms,
         "last_test_error_category": model.last_test_error_category,
         "circuit_open": bool(model.circuit_open_until and model.circuit_open_until > datetime.utcnow()),
+        "structured_output_mode": model.structured_output_mode,
     }
 
 
@@ -732,6 +809,7 @@ def usage_to_dict(record: AIUsageRecord) -> dict[str, object]:
         "request_id": record.request_id,
         "license_id": record.license_id,
         "installation_id": record.installation_id,
+        "workload": record.workload,
         "route_id": record.route_id,
         "provider_id": record.provider_id,
         "model_id": record.model_id,

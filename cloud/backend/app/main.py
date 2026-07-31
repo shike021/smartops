@@ -351,10 +351,12 @@ def analyze_with_managed_ai(
         "customer_id": claims.customer_id,
         "partner_id": claims.partner_id,
         "incident_id": incident_id,
+        "workload": payload.workload,
         "data_policy": context.get("data_policy"),
         "sent_raw_event_count": sent_raw_event_count,
     }
-    request_id = f"ai_{uuid.uuid4().hex}"
+    request_id = payload.request_id or f"ai_{uuid.uuid4().hex}"
+    workload = payload.workload
     catalog = ModelCatalog(session)
     try:
         routed = catalog.analyze_for_license(
@@ -362,12 +364,15 @@ def analyze_with_managed_ai(
             claims.installation_id,
             context,
             transport,
+            workload=workload,
+            request_id=request_id,
         )
     except ModelCatalogError as exc:
         catalog.record_usage(
             request_id=request_id,
             license_id=claims.license_id,
             installation_id=claims.installation_id,
+            workload=workload,
             result="failed",
             status_category=exc.status_category or "routing_failed",
             route_id=exc.route_id,
@@ -390,6 +395,7 @@ def analyze_with_managed_ai(
         request_id=request_id,
         license_id=claims.license_id,
         installation_id=claims.installation_id,
+        workload=workload,
         result="success",
         status_category="success",
         route_id=routed.route_id,
@@ -398,6 +404,7 @@ def analyze_with_managed_ai(
         attempt_count=routed.attempt_count,
         latency_ms=routed.latency_ms,
         usage=routed.usage,
+        cached_response=routed.response,
     )
     _record_managed_ai_analysis_audit(
         session,

@@ -48,13 +48,12 @@ def test_cloud_ai_prompt_keeps_operator_chat_read_only_and_chinese() -> None:
         OpenAICompatibleCloudAIConfig(endpoint="https://provider.example/v1", api_key="secret", model="ops-model"),
         transport=transport,
     )
-    provider.analyze({"task": "operator_chat", "user_message": "介绍 SmartOps"})
+    provider.analyze({"task": "operator_chat", "user_message": "介绍 SmartOps"}, workload="operator_interaction", skip_validation=True)
 
     payload = captured["payload"]
     assert isinstance(payload, dict)
     messages = payload["messages"]
     assert isinstance(messages, list)
-    assert "task=operator_chat" in messages[0]["content"]
     assert "read-only" in messages[0]["content"]
-    assert "Never claim an action was performed" in messages[0]["content"]
+    assert "never claim an action was performed" in messages[0]["content"].lower()
     assert "Simplified Chinese" in messages[0]["content"]

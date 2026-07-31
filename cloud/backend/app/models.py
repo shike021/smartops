@@ -92,6 +92,7 @@ class AIModel(Base):
     last_test_error_category: Mapped[str | None] = mapped_column(String(64))
     consecutive_retryable_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     circuit_open_until: Mapped[datetime | None] = mapped_column(DateTime)
+    structured_output_mode: Mapped[str] = mapped_column(String(32), default="json_object", nullable=False)
 
 
 class LicenseAIModel(Base):
@@ -138,27 +139,26 @@ class AIModelRouteTarget(Base):
 class LicenseAIModelRoute(Base):
     __tablename__ = "license_ai_model_routes"
     __table_args__ = (
-        Index(
-            "uq_license_ai_model_routes_one_default",
-            "license_id",
-            unique=True,
-            sqlite_where=text("is_default = 1"),
-            postgresql_where=text("is_default"),
-        ),
+        UniqueConstraint("license_id", "workload", name="uq_license_ai_model_routes_workload"),
     )
 
     license_id: Mapped[str] = mapped_column(ForeignKey("licenses.license_id", ondelete="RESTRICT"), primary_key=True)
     route_id: Mapped[str] = mapped_column(ForeignKey("ai_model_routes.route_id", ondelete="RESTRICT"), primary_key=True)
+    workload: Mapped[str] = mapped_column(String(64), default="incident_diagnosis", nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class AIUsageRecord(Base):
     __tablename__ = "ai_usage_records"
+    __table_args__ = (
+        UniqueConstraint("installation_id", "request_id", name="uq_ai_usage_installation_request"),
+    )
 
     request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     license_id: Mapped[str] = mapped_column(String(64), nullable=False)
     installation_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    workload: Mapped[str] = mapped_column(String(64), default="incident_diagnosis", nullable=False)
     route_id: Mapped[str | None] = mapped_column(String(64))
     provider_id: Mapped[str | None] = mapped_column(String(64))
     model_id: Mapped[str | None] = mapped_column(String(64))
@@ -169,6 +169,7 @@ class AIUsageRecord(Base):
     prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
     total_tokens: Mapped[int | None] = mapped_column(Integer)
+    cached_response: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 

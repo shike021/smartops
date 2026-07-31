@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from aiops_common.agent_contracts import AgentWorkload
 
 
 class LicenseCreate(BaseModel):
@@ -28,7 +30,10 @@ class InstallationHeartbeat(BaseModel):
 
 
 class CloudAIAnalyzeRequest(BaseModel):
-    context: dict
+    workload: AgentWorkload = "incident_diagnosis"
+    request_id: str | None = Field(default=None, max_length=64)
+    schema_version: Literal["v1"] = "v1"
+    context: dict[str, Any]
 
 
 class AIModelCreate(BaseModel):
@@ -40,6 +45,7 @@ class AIModelCreate(BaseModel):
     display_name: str = Field(min_length=1, max_length=255)
     capabilities: list[str] = Field(default_factory=list)
     enabled: bool = True
+    structured_output_mode: Literal["json_schema", "json_object"] = "json_object"
 
 
 class AIModelUpdate(BaseModel):
@@ -52,6 +58,7 @@ class AIModelUpdate(BaseModel):
     capabilities: list[str] | None = None
     enabled: bool | None = None
     is_global_default: bool | None = None
+    structured_output_mode: Literal["json_schema", "json_object"] | None = None
 
 
 class LicenseAIModelsUpdate(BaseModel):
@@ -61,11 +68,13 @@ class LicenseAIModelsUpdate(BaseModel):
 
 class AIModelRouteCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workload: AgentWorkload = "incident_diagnosis"
     enabled: bool = True
 
 
 class AIModelRouteUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
+    workload: AgentWorkload | None = None
     enabled: bool | None = None
 
 
@@ -81,3 +90,4 @@ class AIModelRouteTargetsUpdate(BaseModel):
 class LicenseAIModelRoutesUpdate(BaseModel):
     route_ids: list[str] = Field(min_length=1, max_length=20)
     default_route_id: str = Field(min_length=1, max_length=64)
+    workload_routes: dict[str, str] = Field(default_factory=dict)

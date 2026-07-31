@@ -202,10 +202,15 @@ def test_model_gateway_migration_creates_routing_and_usage_tables(tmp_path: Path
         "license_ai_model_routes",
         "ai_usage_records",
     }.issubset(set(inspector.get_table_names()))
-    assert any(
-        index["name"] == "uq_license_ai_model_routes_one_default" and index["unique"]
+    workload_index = any(
+        index["name"] == "uq_license_ai_model_routes_workload" and index["unique"]
         for index in inspector.get_indexes("license_ai_model_routes")
     )
+    workload_constraint = any(
+        constraint["name"] == "uq_license_ai_model_routes_workload"
+        for constraint in inspector.get_unique_constraints("license_ai_model_routes")
+    )
+    assert workload_index or workload_constraint, "workload unique constraint not found"
 
 
 def test_openai_model_owns_connection_configuration_and_can_be_tested(monkeypatch) -> None:
