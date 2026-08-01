@@ -256,12 +256,23 @@ class Incident(Base):
 
 class AIAnalysisRecord(Base):
     __tablename__ = "ai_analysis_records"
+    __table_args__ = (
+        Index("ix_ai_analysis_records_incident_final", "incident_id", "evidence_revision", "is_final"),
+        Index("uq_ai_analysis_records_request_id", "request_id", unique=True),
+        Index("uq_ai_analysis_records_agent_task_id", "agent_task_id", unique=True),
+    )
 
     analysis_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     incident_id: Mapped[str] = mapped_column(String(64), ForeignKey("incidents.incident_id"))
     data_policy: Mapped[str] = mapped_column(String(64), nullable=False)
     request_audit: Mapped[dict] = mapped_column(JSON, default=dict)
     response_payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    agent_task_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("agent_tasks.task_id"))
+    evidence_revision: Mapped[int | None] = mapped_column(Integer)
+    diagnosis_round: Mapped[int | None] = mapped_column(Integer)
+    request_id: Mapped[str | None] = mapped_column(String(128))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    prompt_version: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -589,6 +600,43 @@ class AgentSession(Base):
         DateTime(timezone=True), nullable=False, default=_agent_utcnow, onupdate=_agent_utcnow
     )
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentSupervisorState(Base):
+    __tablename__ = "agent_supervisor_states"
+    __table_args__ = (
+        CheckConstraint("diagnosis_round >= 0", name="ck_agent_supervisor_diagnosis_round_nonnegative"),
+        CheckConstraint(
+            "max_diagnosis_rounds >= 0",
+            name="ck_agent_supervisor_max_diagnosis_rounds_nonnegative",
+        ),
+        CheckConstraint(
+            "diagnosis_round <= max_diagnosis_rounds",
+            name="ck_agent_supervisor_diagnosis_round_bounded",
+        ),
+        CheckConstraint(
+            "last_consumed_event_sequence >= 0",
+            name="ck_agent_supervisor_event_sequence_nonnegative",
+        ),
+        CheckConstraint("version > 0", name="ck_agent_supervisor_version_positive"),
+    )
+
+    session_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("agent_sessions.session_id"), primary_key=True
+    )
+    workflow_kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    stage: Mapped[str] = mapped_column(String(64), nullable=False)
+    diagnosis_round: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_diagnosis_rounds: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    pending_task_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("agent_tasks.task_id"))
+    last_consumed_event_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow, onupdate=_agent_utcnow
+    )
 
 
 class AgentTask(Base):

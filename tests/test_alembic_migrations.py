@@ -54,6 +54,46 @@ def test_each_component_has_exactly_one_alembic_head(component: str) -> None:
     assert len(heads) == 1, f"{component} Alembic migration graph has multiple heads: {heads}"
 
 
+def test_diagnosis_supervisor_migration_upgrades_and_downgrades(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'diagnosis-supervisor.db'}"
+    _upgrade_center_revision(database_url, "a6c2e7f9d401")
+    _upgrade("center", database_url)
+
+    inspector = inspect(create_engine(database_url))
+    assert "agent_supervisor_states" in inspector.get_table_names()
+    assert {
+        "session_id",
+        "workflow_kind",
+        "stage",
+        "diagnosis_round",
+        "max_diagnosis_rounds",
+        "pending_task_id",
+        "last_consumed_event_sequence",
+        "version",
+        "created_at",
+        "updated_at",
+    } == {item["name"] for item in inspector.get_columns("agent_supervisor_states")}
+    assert {
+        "agent_task_id",
+        "evidence_revision",
+        "diagnosis_round",
+        "request_id",
+        "is_final",
+        "prompt_version",
+    }.issubset({item["name"] for item in inspector.get_columns("ai_analysis_records")})
+    assert any(
+        item["name"] == "uq_ai_analysis_records_request_id" and item["unique"]
+        for item in inspector.get_indexes("ai_analysis_records")
+    )
+
+    _downgrade_center_revision(database_url, "a6c2e7f9d401")
+    downgraded = inspect(create_engine(database_url))
+    assert "agent_supervisor_states" not in downgraded.get_table_names()
+    assert "request_id" not in {
+        item["name"] for item in downgraded.get_columns("ai_analysis_records")
+    }
+
+
 def _replace_table(connection, table_name: str, create_sql: str) -> None:
     connection.execute(text(f"DROP TABLE {table_name}"))
     connection.execute(text(create_sql))
