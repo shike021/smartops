@@ -162,7 +162,7 @@ class ApprovalAgent:
 
     def _run_approval(
         self,
-        _context: ToolExecutionContext,
+        context: ToolExecutionContext,
         request: ApprovalAgentRequest,
         _timeout_seconds: int,
     ) -> dict[str, Any]:
@@ -178,14 +178,25 @@ class ApprovalAgent:
                 "approval_request_id": None,
                 "risk_level": "R3",
             }
-        existing = _find_existing_approval(self.session, request)
+        snapshot = _build_approval_snapshot(request)
+        existing = _find_existing_approval(
+            self.session,
+            request,
+            snapshot=snapshot,
+            agent_task_id=context.task_id,
+        )
         if existing is not None:
             return {
                 "outcome": "pending_approval",
                 "approval_request_id": existing.approval_request_id,
                 "risk_level": existing.risk_level,
             }
-        approval = _create_approval_record(self.session, request)
+        approval = _create_approval_record(
+            self.session,
+            request,
+            snapshot=snapshot,
+            agent_task_id=context.task_id,
+        )
         return {
             "outcome": "pending_approval",
             "approval_request_id": approval.approval_request_id,
@@ -196,30 +207,45 @@ class ApprovalAgent:
 def _find_existing_approval(
     session: Any,
     request: ApprovalAgentRequest,
+    *,
+    snapshot: ApprovalSnapshot,
+    agent_task_id: str,
 ) -> ApprovalRequestModel | None:
-    return session.scalar(
+    candidates = session.scalars(
         select(ApprovalRequestModel).where(
             ApprovalRequestModel.incident_id == request.incident_id,
             ApprovalRequestModel.playbook_id == request.playbook_id,
             ApprovalRequestModel.status == "pending",
+            ApprovalRequestModel.agent_task_id == agent_task_id,
         )
+    ).all()
+    expected_snapshot = snapshot.model_dump(mode="json")
+    return next(
+        (
+            candidate
+            for candidate in candidates
+            if candidate.risk_level == request.risk_level
+            and candidate.action_snapshot == expected_snapshot
+        ),
+        None,
     )
 
 
 def _create_approval_record(
     session: Any,
     request: ApprovalAgentRequest,
+    *,
+    snapshot: ApprovalSnapshot,
+    agent_task_id: str,
 ) -> ApprovalRequestModel:
     from center.backend.app.services.incidents import ApprovalRepository
     from center.backend.app.schemas import ApprovalRequestCreate
 
     repository = ApprovalRepository(session)
     approval_id = repository.next_approval_id()
-    # 审批时冻结执行快照，包含 Playbook 文件哈希和参数哈希
-    snapshot = _build_approval_snapshot(request)
     payload = ApprovalRequestCreate(
         playbook_id=request.playbook_id,
-        risk_level="R1",
+        risk_level=request.risk_level,
         channel_id=request.channel_id,
         approval_group=request.approval_group,
         params=request.params,
@@ -230,6 +256,7 @@ def _create_approval_record(
         request.incident_id,
         payload,
         requested_by_user_id=request.actor_user_id,
+        agent_task_id=agent_task_id,
     )
 
 

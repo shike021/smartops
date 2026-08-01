@@ -458,7 +458,7 @@ class CollectionJobCreate(BaseModel):
 
 class ApprovalRequestCreate(BaseModel):
     playbook_id: str
-    risk_level: Literal["R1"]
+    risk_level: Literal["R1", "R2"]
     channel_id: str
     approval_group: str
     params: dict[str, Any] = Field(default_factory=dict)

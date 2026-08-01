@@ -255,6 +255,8 @@ class TestApprovalAgent:
             assert approval.incident_id == "inc_r1"
             assert approval.playbook_id == "nginx_config_test"
             assert approval.status == "pending"
+            assert approval.agent_task_id == task.task_id
+            assert approval.risk_level == "R1"
 
     def test_r2_creates_approval_and_waits(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
@@ -290,8 +292,10 @@ class TestApprovalAgent:
             )
             assert approval is not None
             assert approval.status == "pending"
+            assert approval.agent_task_id == task.task_id
+            assert approval.risk_level == "R2"
 
-    def test_idempotent_returns_same_approval_id(self) -> None:
+    def test_distinct_agent_tasks_create_distinct_approvals(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
@@ -320,7 +324,7 @@ class TestApprovalAgent:
             assert result1.output_summary["outcome"] == "pending_approval"
             first_approval_id = result1.output_summary["approval_request_id"]
 
-            # Second task with same idempotency key — tool level
+            # A distinct Agent task needs its own lifecycle link.
             session.flush()
             task2 = repository.enqueue_task(
                 runtime_session.session_id,
@@ -331,18 +335,16 @@ class TestApprovalAgent:
             )
             task2 = repository.claim_task(task2.task_id)
             result2 = ApprovalAgent(session).run(task2)
-            # Should find the existing pending approval and return it
             assert result2.output_summary["outcome"] == "pending_approval"
-            assert result2.output_summary["approval_request_id"] == first_approval_id
+            assert result2.output_summary["approval_request_id"] != first_approval_id
 
-            # Verify only one ApprovalRequest was created
             approvals = session.scalars(
                 select(ApprovalRequestModel).where(
                     ApprovalRequestModel.incident_id == "inc_idem",
                     ApprovalRequestModel.playbook_id == "nginx_config_test",
                 )
             ).all()
-            assert len(approvals) == 1
+            assert len(approvals) == 2
 
     def test_rejects_wrong_agent_type(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
@@ -524,11 +526,9 @@ class TestApprovalFinalization:
             # Worker would call defer_task to transition running -> waiting_external
             assert repository.defer_task(task.task_id, task.lease_token, result.output_summary)
 
-            # Link agent task to approval
             approval = session.get(ApprovalRequestModel, approval_id)
             assert approval is not None
-            approval.agent_task_id = task.task_id
-            session.commit()
+            assert approval.agent_task_id == task.task_id
 
             # Simulate human approval via the finalize function
             finalize_approval_agent_task(session, approval_id, "approved")
@@ -568,13 +568,50 @@ class TestApprovalFinalization:
             assert repository.defer_task(task.task_id, task.lease_token, result.output_summary)
 
             approval = session.get(ApprovalRequestModel, approval_id)
-            approval.agent_task_id = task.task_id
-            session.commit()
+            assert approval.agent_task_id == task.task_id
 
             finalize_approval_agent_task(session, approval_id, "rejected")
             finalized_task = session.get(AgentTask, task.task_id)
             assert finalized_task is not None
             assert finalized_task.status == "failed"
+
+    def test_different_evidence_revision_does_not_reuse_pending_approval(self) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            _seed_approval_user(session)
+            runtime_session = _seed_approval_session(session)
+            _seed_incident(session, incident_id="inc_revision")
+            repository = AgentRuntimeRepository(session)
+            base_refs = {
+                "incident_id": "inc_revision",
+                "playbook_id": "nginx_config_test",
+                "risk_level": "R1",
+                "params": {"asset_id": "asset_apr_1"},
+                "channel_id": "ch_webhook_1",
+                "approval_group": "运维审批组",
+            }
+            first = repository.enqueue_task(
+                runtime_session.session_id,
+                "approval",
+                "第一版审批",
+                {**base_refs, "evidence_revision": 1},
+                "approval:inc_revision:1",
+            )
+            first = repository.claim_task(first.task_id)
+            first_result = ApprovalAgent(session).run(first)
+
+            second = repository.enqueue_task(
+                runtime_session.session_id,
+                "approval",
+                "第二版审批",
+                {**base_refs, "evidence_revision": 2},
+                "approval:inc_revision:2",
+            )
+            second = repository.claim_task(second.task_id)
+            second_result = ApprovalAgent(session).run(second)
+
+            assert first_result.output_summary["approval_request_id"] != second_result.output_summary["approval_request_id"]
 
     def test_finalize_no_agent_task_is_noop(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
