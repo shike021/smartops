@@ -119,7 +119,7 @@ class ApprovalAgent:
         runtime_session = self.session.get(AgentSession, task.session_id)
         if runtime_session is None:
             raise ValueError("approval agent session does not exist")
-        if runtime_session.runtime_mode not in {"diagnosis", "active"}:
+        if runtime_session.runtime_mode != "active":
             raise ValueError(
                 "approval agent takeover is disabled for this runtime mode"
             )
@@ -466,5 +466,5 @@ def finalize_approval_agent_task(session: Any, approval_request_id: str, status:
             "approval_request_id": approval_request_id,
             "status": status,
         },
-        finalize_session=True,
+        finalize_session=not succeeded,
     )

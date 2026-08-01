@@ -21,6 +21,10 @@ def observation_agent_tracks_shadow(mode: AgentRuntimeMode) -> bool:
     return mode == "shadow"
 
 
+def action_agents_take_over(mode: AgentRuntimeMode) -> bool:
+    return mode == "active"
+
+
 def resolve_approved_agent_runtime_mode(
     requested: str | None,
     approved_stage: str | None,
@@ -42,6 +46,7 @@ def configured_agent_runtime_mode() -> AgentRuntimeMode:
 __all__ = [
     "AGENT_RUNTIME_MODES",
     "AgentRuntimeMode",
+    "action_agents_take_over",
     "configured_agent_runtime_mode",
     "normalize_agent_runtime_mode",
     "observation_agent_tracks_shadow",

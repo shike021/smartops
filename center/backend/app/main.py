@@ -20,6 +20,7 @@ from aiops_common.license import LicenseClaims, LicenseTokenError, verify_licens
 from center.backend.app.agents.api import router as agent_runtime_router
 from center.backend.app.agents.observation import create_manual_observation_task
 from center.backend.app.agents.modes import (
+    action_agents_take_over,
     configured_agent_runtime_mode,
     normalize_agent_runtime_mode,
     observation_agent_tracks_shadow,
@@ -1274,7 +1275,7 @@ def approve_in_console(
     _finalize_approval_agent_task(session, approval_request_id, "approved")
 
     # Agent 接管执行时，enqueue execution task 到 agent-runtime 队列
-    if _execution_agent_active():
+    if _execution_agent_active() and approval.agent_task_id:
         return _enqueue_execution_task(session, approval)
 
     action_run = repository.create_action_run(approval_request_id)
@@ -1329,8 +1330,12 @@ def public_approval(
     _finalize_approval_agent_task(session, decision.approval_request_id, approval.status)
     if payload.action == "approve":
         # Agent 接管执行时，更新 action_run_id 并 enqueue execution task
-        if _execution_agent_active():
-            return _enqueue_execution_task(session, approval)
+        if _execution_agent_active() and approval.agent_task_id:
+            return _enqueue_execution_task(
+                session,
+                approval,
+                action_run_id=action_run.action_run_id,
+            )
         executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
         summary = execute_playbook(approval.playbook_id, params=_playbook_params(approval.params or {}), executor=executor)
         ApprovalRepository(session).complete_action_run(action_run.action_run_id, summary)
@@ -1590,16 +1595,16 @@ def _finalize_approval_agent_task(session: Session, approval_request_id: str, st
 def _execution_agent_active() -> bool:
     """检查执行验证 Agent 是否应接管 Playbook 执行。
 
-    仅在 diagnosis 或 active 模式下 Agent 接管执行链路；
-    off/shadow 模式下走传统同步执行路径。
+    仅在有效配置和审批阶段都达到 active 时接管执行链路。
     """
-    mode = normalize_agent_runtime_mode(os.getenv("SMARTOPS_AGENT_RUNTIME_MODE", "shadow"))
-    return mode in {"diagnosis", "active"}
+    return action_agents_take_over(configured_agent_runtime_mode())
 
 
 def _enqueue_execution_task(
     session: Session,
     approval: Any,
+    *,
+    action_run_id: str | None = None,
 ) -> dict[str, str]:
     """审批通过后创建执行 Agent 任务并投递到 agent-runtime 队列。
 
@@ -1608,21 +1613,29 @@ def _enqueue_execution_task(
     """
     from center.backend.app.agents.repository import AgentRuntimeRepository
     from center.backend.app.agents.worker import enqueue_agent_task
+    from center.backend.app.models import AgentTask
 
     repository = AgentRuntimeRepository(session)
-    action_run_id = f"act_{approval.approval_request_id}"
+    approval_task = session.get(AgentTask, approval.agent_task_id)
+    if approval_task is None:
+        raise ValueError("approval agent task does not exist")
+    resolved_action_run_id = action_run_id or f"act_{approval.approval_request_id}"
     task = repository.enqueue_task(
-        approval.agent_task_id or "",
+        approval_task.session_id,
         "execution_verification",
         "执行 Playbook",
         {
             "approval_request_id": approval.approval_request_id,
-            "action_run_id": action_run_id,
+            "action_run_id": resolved_action_run_id,
         },
         f"execution:{approval.approval_request_id}",
     )
     enqueue_agent_task(task.task_id)
-    return {"approval_request_id": approval.approval_request_id, "action_run_id": action_run_id, "status": "queued"}
+    return {
+        "approval_request_id": approval.approval_request_id,
+        "action_run_id": resolved_action_run_id,
+        "status": "queued",
+    }
 
 
 def _asset_backed_playbook_executor(session: Session, params: dict[str, Any], ssh_runner: SSHRemoteRunner) -> PlaybookCommandExecutor:

@@ -129,7 +129,7 @@ class ExecutionAgent:
         runtime_session = self.session.get(AgentSession, task.session_id)
         if runtime_session is None:
             raise ValueError("execution verification agent session does not exist")
-        if runtime_session.runtime_mode not in {"diagnosis", "active"}:
+        if runtime_session.runtime_mode != "active":
             raise ValueError(
                 "execution verification agent takeover is disabled for this runtime mode"
             )

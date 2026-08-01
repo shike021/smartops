@@ -52,7 +52,7 @@ def _seed_approval_user(session, *, user_id: int = 1) -> User:
     return user
 
 
-def _seed_approval_session(session, *, runtime_mode: str = "diagnosis") -> AgentSession:
+def _seed_approval_session(session, *, runtime_mode: str = "active") -> AgentSession:
     _seed_approval_assets(session)
     repository = AgentRuntimeRepository(
         session,
@@ -417,6 +417,16 @@ class TestApprovalAgent:
             agent = ApprovalAgent(session)
             with pytest.raises(ValueError, match="disabled"):
                 agent.run(task)
+
+    def test_diagnosis_mode_raises(self) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            task = _seed_approval_task(session, session_id=_seed_approval_session(session, runtime_mode="diagnosis").session_id)
+            task = AgentRuntimeRepository(session).claim_task(task.task_id)
+
+            with pytest.raises(ValueError, match="disabled"):
+                ApprovalAgent(session).run(task)
 
     def test_missing_session_raises(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()

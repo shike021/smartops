@@ -63,7 +63,7 @@ def _seed_execution_session(
     session,
     *,
     session_id: str = "ags_exec_1",
-    runtime_mode: str = "diagnosis",
+    runtime_mode: str = "active",
 ) -> AgentSession:
     """创建 AgentSession 并关联必要的资产数据。"""
     session.add(
@@ -715,6 +715,56 @@ class TestExecutionDispatcher:
             dispatcher = get_agent_dispatcher(session)
             with pytest.raises(LookupError, match="agent handler is not registered"):
                 dispatcher.dispatch(task)
+
+    def test_diagnosis_mode_rejects_execution_takeover(self) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            _seed_execution_user(session)
+            runtime_session = _seed_execution_session(session, runtime_mode="diagnosis")
+            _seed_incident(session)
+            _seed_approval(session, action_snapshot=_build_test_snapshot())
+            repository = AgentRuntimeRepository(session)
+            task = repository.enqueue_task(
+                runtime_session.session_id,
+                "execution_verification",
+                "诊断模式禁止执行",
+                {"approval_request_id": "apr_exec_1", "action_run_id": "act_diag"},
+                "execution:diagnosis-mode",
+            )
+            task = repository.claim_task(task.task_id)
+
+            with pytest.raises(ValueError, match="disabled"):
+                ExecutionAgent(session).run(task)
+
+    def test_execution_task_continues_approval_session(self, monkeypatch) -> None:
+        from center.backend.app.main import _enqueue_execution_task
+        import center.backend.app.agents.worker as agent_worker
+
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        enqueued: list[str] = []
+        monkeypatch.setattr(agent_worker, "enqueue_agent_task", enqueued.append)
+        with session_factory() as session:
+            _seed_execution_user(session)
+            runtime_session = _seed_execution_session(session, runtime_mode="active")
+            _seed_incident(session)
+            repository = AgentRuntimeRepository(session)
+            approval_task = repository.enqueue_task(
+                runtime_session.session_id,
+                "approval",
+                "等待审批",
+                {},
+                "approval:execution-continuation",
+            )
+            approval = _seed_approval(session, agent_task_id=approval_task.task_id)
+
+            result = _enqueue_execution_task(session, approval)
+
+            execution_task = session.get(AgentTask, enqueued[0])
+            assert result["status"] == "queued"
+            assert execution_task is not None
+            assert execution_task.session_id == runtime_session.session_id
 
 
 # ---------------------------------------------------------------------------
