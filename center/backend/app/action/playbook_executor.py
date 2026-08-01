@@ -36,15 +36,23 @@ def execute_playbook(
     params: dict[str, str],
     executor: PlaybookCommandExecutor,
     playbook_root: Path | None = None,
+    phase_callback: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
     playbook = _load_default_playbook(playbook_id, playbook_root=playbook_root)
     results: list[CommandResult] = []
-    for step in [*playbook.precheck, *playbook.execute, *playbook.postcheck]:
-        command = playbook.render_commands(params)[len(results)]
-        result = executor(command, step.timeout)
-        results.append(result)
-        if result.exit_code != 0:
-            break
+    rendered_commands = iter(playbook.render_commands(params))
+    for phase, steps in (
+        ("precheck", playbook.precheck),
+        ("execute", playbook.execute),
+        ("postcheck", playbook.postcheck),
+    ):
+        for step in steps:
+            if phase_callback is not None:
+                phase_callback(phase)
+            result = executor(next(rendered_commands), step.timeout)
+            results.append(result)
+            if result.exit_code != 0:
+                return summarize_action_results(results)
     return summarize_action_results(results)
 
 

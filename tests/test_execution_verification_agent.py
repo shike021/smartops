@@ -614,12 +614,13 @@ class TestAssetLeases:
         with session_factory() as session:
             from center.backend.app.worker.actions import _acquire_asset_leases
 
-            leases = _acquire_asset_leases(
+            acquired = _acquire_asset_leases(
                 session,
                 "act_lease_1",
                 ["asset_z", "asset_a", "asset_m"],
                 ttl_seconds=300,
             )
+            leases = acquired.leases
             # 验证按 asset_id 排序
             assert leases[0].asset_id == "asset_a"
             assert leases[1].asset_id == "asset_m"
@@ -638,14 +639,16 @@ class TestAssetLeases:
             from center.backend.app.worker.actions import _acquire_asset_leases, _release_leases
 
             # 第一次领取
-            leases1 = _acquire_asset_leases(session, "act_1", ["asset_a"])
+            acquired1 = _acquire_asset_leases(session, "act_1", ["asset_a"])
+            leases1 = acquired1.leases
             assert leases1[0].fence_token == 1
-            _release_leases(session, leases1, leases1[0].lease_token)
+            _release_leases(session, leases1, acquired1.lease_token)
 
             # 第二次领取 —— fence_token 应递增
-            leases2 = _acquire_asset_leases(session, "act_2", ["asset_a"])
+            acquired2 = _acquire_asset_leases(session, "act_2", ["asset_a"])
+            leases2 = acquired2.leases
             assert leases2[0].fence_token == 2
-            _release_leases(session, leases2, leases2[0].lease_token)
+            _release_leases(session, leases2, acquired2.lease_token)
 
     def test_existing_active_lease_blocks_new(self) -> None:
         """已有有效租约时新任务被阻止。"""
@@ -663,7 +666,8 @@ class TestAssetLeases:
             session.add(action_run)
             session.commit()
 
-            leases = _acquire_asset_leases(session, "act_block_1", ["asset_a"])
+            acquired = _acquire_asset_leases(session, "act_block_1", ["asset_a"])
+            leases = acquired.leases
             assert len(leases) == 1
 
             # 另一个 ActionRun 尝试领取同一资产
@@ -678,7 +682,7 @@ class TestAssetLeases:
             with pytest.raises(ValueError, match="is locked"):
                 _acquire_asset_leases(session, "act_block_2", ["asset_a"])
 
-            _release_leases(session, leases, leases[0].lease_token)
+            _release_leases(session, leases, acquired.lease_token)
 
 
 # ---------------------------------------------------------------------------

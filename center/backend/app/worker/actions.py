@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -61,6 +62,12 @@ except ModuleNotFoundError:  # pragma: no cover
 DEFAULT_LEASE_TTL_SECONDS = 300
 # 执行超时默认值（秒）—— 单个命令级别
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
+
+
+@dataclass(frozen=True)
+class AcquiredAssetLeases:
+    leases: list[AssetActionLease]
+    lease_token: str
 
 
 def run_action_task_worker(
@@ -118,13 +125,14 @@ def _execute_action_run(
     _reverify_snapshot_before_execution(session, approval)
 
     # 3. Guard 许可证检查
-    if not guard.check_feature("active", "playbook_execution"):
+    if not guard.check_persisted_feature(session, "playbook_execution"):
         raise ValueError("license does not permit playbook execution")
 
     # 4. 领取资产写租约
     asset_ids = _extract_asset_ids_from_approval(approval)
-    leases = _acquire_asset_leases(session, action_run_id, asset_ids)
-    lease_token = uuid4().hex
+    acquired = _acquire_asset_leases(session, action_run_id, asset_ids)
+    leases = acquired.leases
+    lease_token = acquired.lease_token
 
     try:
         # 5. 构建 Playbook 执行器
@@ -132,13 +140,59 @@ def _execute_action_run(
 
         # 6. 执行 Playbook: precheck → execute → postcheck
         params = _playbook_params(approval.params or {})
-        summary = execute_playbook(approval.playbook_id, params=params, executor=executor)
+        current_phase = "precheck"
+
+        def track_phase(phase: str) -> None:
+            nonlocal current_phase
+            current_phase = phase
+
+        try:
+            summary = execute_playbook(
+                approval.playbook_id,
+                params=params,
+                executor=executor,
+                phase_callback=track_phase,
+            )
+        except Exception as exc:
+            if current_phase in {"execute", "postcheck"}:
+                uncertain_summary = {
+                    "status": "uncertain",
+                    "steps": [
+                        {
+                            "command": "",
+                            "stdout": "",
+                            "stderr": str(exc),
+                            "exit_code": 1,
+                        }
+                    ],
+                }
+                _mark_action_uncertain(
+                    session,
+                    action_run,
+                    leases,
+                    uncertain_summary,
+                    lease_token,
+                )
+                finalize_execution_task(
+                    session,
+                    action_run_id,
+                    "uncertain",
+                    verification_result=action_run.verification_result,
+                )
+                return {"action_run_id": action_run_id, "status": "uncertain"}
+            raise
         status = str(summary.get("status", "failed"))
 
         # 7. 区分 uncertain：execute 步骤后无法确认远端结果
         # 判断依据：summary 中是否有 uncertain 标记
         if _is_uncertain(summary):
             _mark_action_uncertain(session, action_run, leases, summary, lease_token)
+            finalize_execution_task(
+                session,
+                action_run_id,
+                "uncertain",
+                verification_result=action_run.verification_result,
+            )
             return {"action_run_id": action_run_id, "status": "uncertain"}
 
         # 8. 持久化结果
@@ -216,7 +270,7 @@ def _acquire_asset_leases(
     action_run_id: str,
     asset_ids: list[str],
     ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
-) -> list[AssetActionLease]:
+) -> AcquiredAssetLeases:
     """按 asset_id 排序领取资产写租约。
 
     使用 SELECT FOR UPDATE 保证并发安全。
@@ -231,7 +285,10 @@ def _acquire_asset_leases(
         # 检查是否已有有效租约
         existing = session.get(AssetActionLease, asset_id)
         if existing is not None:
-            if existing.state in ("active", "uncertain") and existing.expires_at > now:
+            if (
+                existing.state in ("active", "uncertain")
+                and _as_utc(existing.expires_at) > now
+            ):
                 # 租约仍有效，检查是否可抢占
                 action_run = session.get(ActionRun, existing.action_run_id)
                 if action_run is not None and action_run.status in ("running", "uncertain"):
@@ -260,7 +317,7 @@ def _acquire_asset_leases(
         acquired.append(lease)
 
     session.commit()
-    return acquired
+    return AcquiredAssetLeases(acquired, lease_token)
 
 
 def _release_acquired_leases(
@@ -431,6 +488,12 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _is_uncertain(summary: dict[str, Any]) -> bool:
     """判断执行结果是否属于 uncertain（远端状态不确定）。
 
@@ -551,6 +614,7 @@ else:
 
 
 __all__ = [
+    "AcquiredAssetLeases",
     "configure_action_broker",
     "enqueue_action_task",
     "execute_action_task_message",
