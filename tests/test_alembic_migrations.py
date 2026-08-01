@@ -45,6 +45,15 @@ def _head_revision(component: str) -> str:
     return ScriptDirectory.from_config(config).get_current_head()
 
 
+@pytest.mark.parametrize("component", ["center", "cloud"])
+def test_each_component_has_exactly_one_alembic_head(component: str) -> None:
+    config = Config(str(ROOT / component / "backend" / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / component / "backend" / "alembic"))
+    heads = ScriptDirectory.from_config(config).get_heads()
+
+    assert len(heads) == 1, f"{component} Alembic migration graph has multiple heads: {heads}"
+
+
 def _replace_table(connection, table_name: str, create_sql: str) -> None:
     connection.execute(text(f"DROP TABLE {table_name}"))
     connection.execute(text(create_sql))

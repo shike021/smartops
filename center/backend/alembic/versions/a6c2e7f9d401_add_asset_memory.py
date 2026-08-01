@@ -1,7 +1,7 @@
 """add asset memory table
 
 Revision ID: a6c2e7f9d401
-Revises: f2b7c3a9d104
+Revises: c3e7a5d8f9b1
 Create Date: 2026-07-31 10:00:00.000000
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 
 revision: str = "a6c2e7f9d401"
-down_revision: Union[str, Sequence[str], None] = "f2b7c3a9d104"
+down_revision: Union[str, Sequence[str], None] = "c3e7a5d8f9b1"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -29,7 +29,7 @@ def upgrade() -> None:
         sa.Column("source_session_id", sa.String(length=64), nullable=False),
         sa.Column("source_object_type", sa.String(length=64), nullable=False),
         sa.Column("source_object_id", sa.String(length=64), nullable=False),
-        sa.Column("verified", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("verified", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("valid_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("superseded_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("superseded_by", sa.String(length=64), nullable=True),
@@ -37,7 +37,7 @@ def upgrade() -> None:
             "created_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("(datetime('now'))"),
+            server_default=sa.func.now(),
         ),
     )
     op.create_index(

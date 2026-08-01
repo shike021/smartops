@@ -45,7 +45,7 @@ def upgrade() -> None:
         with op.batch_alter_table("license_ai_model_routes") as batch_op:
             batch_op.drop_index("uq_license_ai_model_routes_one_default")
     else:
-        op.drop_constraint("uq_license_ai_model_routes_one_default", "license_ai_model_routes", type_="unique")
+        op.drop_index("uq_license_ai_model_routes_one_default", table_name="license_ai_model_routes")
 
     # Backfill workload from associated AIModelRoute
     op.execute(
@@ -81,6 +81,7 @@ def downgrade() -> None:
                 "uq_license_ai_model_routes_one_default",
                 ["license_id"],
                 unique=True,
+                sqlite_where=sa.text("is_default = 1"),
             )
     else:
         op.create_index(
