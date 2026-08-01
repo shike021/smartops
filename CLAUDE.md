@@ -32,6 +32,9 @@ dramatiq center.backend.app.worker.collection --queues default
 # Center worker — agent runtime queue (Dramatiq)
 dramatiq center.backend.app.agents.worker --queues agent-runtime
 
+# Center worker — approved write actions (Dramatiq, no automatic retry)
+dramatiq center.backend.app.worker.actions --queues agent-actions
+
 # Center scheduler (heartbeat + scheduled jobs + agent dispatch)
 python -m center.backend.app.scheduler.service
 
@@ -91,6 +94,7 @@ The Center runs as multiple processes:
 | **center-backend** | `uvicorn center.backend.app.main:app` | Main API server handling HTTP requests |
 | **center-worker (collection)** | `dramatiq ...worker.collection --queues default` | Async task executor for collection runs |
 | **center-worker (agent)** | `dramatiq ...agents.worker --queues agent-runtime` | Async task executor for agent runtime tasks |
+| **center-worker (actions)** | `dramatiq ...worker.actions --queues agent-actions` | Isolated executor for approved write actions; no automatic retry |
 | **center-scheduler** | `python -m center.backend.app.scheduler.service` | License heartbeat (every 15 min), job scheduling, and agent task dispatch (every 30 sec) |
 | **center-im-gateway** | `python -m center.backend.app.im.gateway` | Real-time QQ/WeChat message handling |
 | **guard** | `smartops-guard` | Rust sidecar for Playbook/rule signature verification |

@@ -68,7 +68,7 @@ SMARTOPS_CENTER_OPERATOR_PASSWORD=随机强密码
 CENTER_FRONTEND_PORT=3000
 ```
 
-启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。`center-agent-runtime` 使用独立 `agent-runtime` 队列，默认 `off`；只有完成 Runtime 验收后才切换为其他模式。迁移脚本会先停止 Runtime、Worker 和 Scheduler，再写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份或迁移失败时三者保持停止。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
+启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。`center-agent-runtime` 使用独立 `agent-runtime` 队列，`center-agent-actions` 使用独立 `agent-actions` 队列执行已审批写操作。迁移脚本会先停止 Runtime、Worker、Action Worker 和 Scheduler，再写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份或迁移失败时四者保持停止。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
 
 ## 验收
 
@@ -77,4 +77,4 @@ CENTER_FRONTEND_PORT=3000
 3. 本地中心许可证状态为`有效`，AI 服务状态为`已就绪`。
 4. 公司侧容器不包含中心服务，客户侧容器不包含云服务。
 5. 客户浏览器和 API 响应不显示 AI API Key。
-6. 客户侧 `center-agent-runtime` 健康，且未挂载 `center-raw-logs`。
+6. 客户侧 `center-agent-runtime` 和 `center-agent-actions` 健康，且未挂载 `center-raw-logs`。

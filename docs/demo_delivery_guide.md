@@ -50,6 +50,7 @@ docker images | grep smartops-
 
 - `smartops-center-backend`
 - `smartops-center-worker`
+- `smartops-center-backend` 镜像还会启动 `center-agent-actions` 写操作消费者
 - `smartops-center-scheduler`
 - `smartops-center-frontend`
 - `smartops-cloud-backend`
@@ -153,11 +154,11 @@ docker compose -f deploy/docker-compose/docker-compose.yaml ps
 5. 打开`失败详情`，确认可见统一中文状态说明、资产总数、成功数和失败数，且不出现英文异常、技术错误摘要、SSH 密码、私钥或原始日志全文。
 6. 在部署机确认命名卷 `center-raw-logs` 存在，并确认只有 `center-worker` 挂载该卷。默认保留策略由 `SMARTOPS_RAW_LOG_RETENTION_DAYS=30` 配置。
 
-自动巡检依赖 Backend、Scheduler 和 Worker 使用同一 `REDIS_URL`。独立 `center-agent-runtime` 使用 `agent-runtime` 专用队列，默认运行模式为 `off`，不挂载原始日志卷。Compose 使用 `service_healthy` 等待 PostgreSQL、Redis 与 Cloud Backend，Worker、Scheduler 和 Agent Runtime 的健康检查会实际连接数据库和 Redis，且不开放额外端口。查看运行状态：
+自动巡检依赖 Backend、Scheduler 和 Worker 使用同一 `REDIS_URL`。独立 `center-agent-runtime` 使用 `agent-runtime` 专用队列，`center-agent-actions` 使用 `agent-actions` 专用队列执行已审批写操作。Compose 使用 `service_healthy` 等待 PostgreSQL、Redis 与 Cloud Backend，各 Worker 的健康检查会实际连接数据库和 Redis，且不开放额外端口。查看运行状态：
 
 ```bash
 docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml ps
-docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker center-agent-runtime
+docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker center-agent-runtime center-agent-actions
 ```
 
 升级镜像或数据库结构时保留现有 `.env` 与数据卷，再执行新版 `scripts/install.sh`。脚本会先暂停 Worker、Scheduler 和 Agent Runtime，启动依赖并调用 `scripts/migrate.sh --no-restart`；备份和迁移成功后才启动全服务，避免迁移期间产生新的巡检或 Agent 任务。备份或迁移失败时流程 fail-closed，三项消费者保持停止，修复原因后重新执行安装脚本，不要绕过失败手工启动消费者。

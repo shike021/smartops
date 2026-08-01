@@ -36,6 +36,8 @@ def _agent_runtime_release_fixture(tmp_path: Path) -> Path:
         "requires_online_access": True,
         "agent_runtime_service": "center-agent-runtime",
         "agent_runtime_queue": "agent-runtime",
+        "agent_actions_service": "center-agent-actions",
+        "agent_actions_queue": "agent-actions",
         "include": [
             "deploy/docker-compose/docker-compose.yaml",
             "deploy/docker-compose/docker-compose.center.yaml",
@@ -189,6 +191,7 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
         "center-backend",
         "center-worker",
         "center-agent-runtime",
+        "center-agent-actions",
         "center-scheduler",
         "center-im-gateway",
         "center-frontend",
@@ -272,16 +275,55 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
     assert "docker-compose.center.yaml" in build_script
 
 
+def test_agent_actions_has_a_dedicated_packaged_consumer() -> None:
+    all_in_one = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.yaml").read_text())
+    split_center = yaml.safe_load((ROOT / "deploy/docker-compose/docker-compose.center.yaml").read_text())
+    manifest = yaml.safe_load((ROOT / "deploy/release/manifest.yaml").read_text())
+    build_script = (ROOT / "deploy/release/build_online_release.sh").read_text()
+
+    for compose in (all_in_one, split_center):
+        services = compose["services"]
+        worker = services["center-agent-actions"]
+        assert worker["image"] == services["center-backend"]["image"]
+        assert worker["command"] == [
+            "dramatiq",
+            "center.backend.app.worker.actions",
+            "--queues",
+            "agent-actions",
+        ]
+        assert worker["restart"] == "unless-stopped"
+        assert worker["environment"]["DATABASE_URL"] == services["center-worker"]["environment"]["DATABASE_URL"]
+        assert worker["environment"]["REDIS_URL"] == "${REDIS_URL:-redis://redis:6379/0}"
+        assert worker["environment"]["SMARTOPS_CENTER_ENCRYPTION_KEY"] == "${SMARTOPS_CENTER_ENCRYPTION_KEY}"
+        assert set(worker["environment"]) == {
+            "DATABASE_URL",
+            "REDIS_URL",
+            "SMARTOPS_CENTER_ENCRYPTION_KEY",
+        }
+        for dependency in ("postgres", "redis"):
+            assert worker["depends_on"][dependency]["condition"] == "service_healthy"
+        healthcheck = " ".join(worker["healthcheck"]["test"])
+        assert "SELECT 1" in healthcheck
+        assert "REDIS_URL" in healthcheck
+        assert ".ping()" in healthcheck
+
+    assert manifest["agent_actions_service"] == "center-agent-actions"
+    assert manifest["agent_actions_queue"] == "agent-actions"
+    assert "agent_actions_service" in build_script
+    assert "agent_actions_queue" in build_script
+    assert "center.backend.app.worker.actions" in build_script
+
+
 def test_agent_runtime_stays_stopped_until_migration_succeeds() -> None:
     install_script = (ROOT / "scripts/install.sh").read_text()
     migrate_script = (ROOT / "scripts/migrate.sh").read_text()
 
-    stop_services = "stop center-worker center-scheduler center-agent-runtime"
-    start_services = "up -d center-worker center-scheduler center-agent-runtime"
+    stop_services = "stop center-worker center-scheduler center-agent-runtime center-agent-actions"
+    start_services = "up -d center-worker center-scheduler center-agent-runtime center-agent-actions"
     assert stop_services in install_script
     assert stop_services in migrate_script
     assert start_services in migrate_script
-    assert "Runtime、Worker 和 Scheduler 保持停止" in install_script
+    assert "Runtime、Worker、Action Worker 和 Scheduler 保持停止" in install_script
 
     stop_runtime = install_script.index(stop_services)
     run_migrations = install_script.index('"$ROOT_DIR/scripts/migrate.sh" --no-restart')
@@ -557,7 +599,13 @@ def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs
     env_example = (ROOT / "deploy/docker-compose/.env.example").read_text()
     services = compose["services"]
 
-    queue_services = ("center-backend", "center-worker", "center-agent-runtime", "center-scheduler")
+    queue_services = (
+        "center-backend",
+        "center-worker",
+        "center-agent-runtime",
+        "center-agent-actions",
+        "center-scheduler",
+    )
     redis_urls = {services[name]["environment"]["REDIS_URL"] for name in queue_services}
     assert redis_urls == {"${REDIS_URL:-redis://redis:6379/0}"}
 
@@ -575,6 +623,7 @@ def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs
         "center-backend",
         "center-worker",
         "center-agent-runtime",
+        "center-agent-actions",
         "center-scheduler",
     ):
         assert services[service_name]["restart"] == "unless-stopped"
@@ -584,6 +633,7 @@ def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs
         "center-backend": ("postgres", "redis", "cloud-backend"),
         "center-worker": ("postgres", "redis"),
         "center-agent-runtime": ("postgres", "redis", "cloud-backend"),
+        "center-agent-actions": ("postgres", "redis"),
         "center-scheduler": ("postgres", "redis", "cloud-backend"),
         "cloud-backend": ("postgres",),
         "center-frontend": ("center-backend",),
@@ -595,7 +645,12 @@ def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs
 
     cloud_healthcheck = " ".join(services["cloud-backend"]["healthcheck"]["test"])
     assert "localhost:8001/health" in cloud_healthcheck
-    for service_name in ("center-worker", "center-agent-runtime", "center-scheduler"):
+    for service_name in (
+        "center-worker",
+        "center-agent-runtime",
+        "center-agent-actions",
+        "center-scheduler",
+    ):
         healthcheck = " ".join(services[service_name]["healthcheck"]["test"])
         assert "SELECT 1" in healthcheck
         assert "REDIS_URL" in healthcheck
@@ -616,14 +671,17 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
 
     for guide in (deployment_guide, demo_guide, (ROOT / "docs/split_deployment_guide.md").read_text()):
         assert "center-agent-runtime" in guide
-    assert "stop center-worker center-scheduler center-agent-runtime" in migrate_script
-    assert "up -d center-worker center-scheduler center-agent-runtime" in migrate_script
+        assert "center-agent-actions" in guide
+    assert "stop center-worker center-scheduler center-agent-runtime center-agent-actions" in migrate_script
+    assert "up -d center-worker center-scheduler center-agent-runtime center-agent-actions" in migrate_script
     assert '"$ROOT_DIR/scripts/migrate.sh" --no-restart' in install_script
     assert "scripts/install.sh" not in migrate_script
     assert "trap fail_closed EXIT" in install_script
     assert 'exit 1' in install_script
 
-    stop_workers = install_script.index("stop center-worker center-scheduler center-agent-runtime")
+    stop_workers = install_script.index(
+        "stop center-worker center-scheduler center-agent-runtime center-agent-actions"
+    )
     start_dependencies = install_script.index("up -d postgres redis\n")
     run_migrations = install_script.index('"$ROOT_DIR/scripts/migrate.sh" --no-restart')
     start_all_services = install_script.index("up -d --no-build")

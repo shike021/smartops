@@ -5,6 +5,8 @@ requires_online_access: true
 description: Online Docker Compose release package for SmartOps commercial v1.
 agent_runtime_service: center-agent-runtime
 agent_runtime_queue: agent-runtime
+agent_actions_service: center-agent-actions
+agent_actions_queue: agent-actions
 include:
   - deploy/docker-compose/docker-compose.yaml
   - deploy/docker-compose/docker-compose.cloud.yaml

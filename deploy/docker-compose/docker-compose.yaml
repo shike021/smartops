@@ -120,6 +120,26 @@ services:
       retries: 3
       start_period: 20s
 
+  center-agent-actions:
+    image: smartops-center-backend
+    restart: unless-stopped
+    command: ["dramatiq", "center.backend.app.worker.actions", "--queues", "agent-actions"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://smartops:smartops@postgres:5432/smartops
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping(); assert os.environ['SMARTOPS_CENTER_ENCRYPTION_KEY']"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
   center-scheduler:
     image: smartops-center-scheduler
     restart: unless-stopped

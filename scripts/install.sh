@@ -90,15 +90,15 @@ fail_closed() {
   status=$?
   trap - EXIT
   if [ "$status" -ne 0 ]; then
-    docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime >/dev/null 2>&1 || true
-    echo "SmartOps 安装或升级失败；Runtime、Worker 和 Scheduler 保持停止。" >&2
+    docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime center-agent-actions >/dev/null 2>&1 || true
+    echo "SmartOps 安装或升级失败；Runtime、Worker、Action Worker 和 Scheduler 保持停止。" >&2
   fi
   exit "$status"
 }
 
 trap fail_closed EXIT
 
-docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime
+docker compose --env-file "$ENV_FILE" stop center-worker center-scheduler center-agent-runtime center-agent-actions
 if [ "${SMARTOPS_INSTALL_MODE:-images}" = "source" ]; then
   docker compose --env-file "$ENV_FILE" build center-backend cloud-backend
 fi
