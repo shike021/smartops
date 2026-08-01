@@ -47,5 +47,13 @@ class AgentDispatcher:
             raise LookupError(f"agent handler is not registered: {task.agent_type}")
         return handler.run(task)
 
+    def has_handler(self, agent_type: AgentType) -> bool:
+        return agent_type in self._handlers
+
+    def register(self, agent_type: AgentType, handler: AgentHandler) -> None:
+        if agent_type in self._handlers:
+            raise ValueError(f"agent handler is already registered: {agent_type}")
+        self._handlers[agent_type] = handler
+
 
 __all__ = ["AgentDispatchResult", "AgentDispatcher", "AgentHandler"]

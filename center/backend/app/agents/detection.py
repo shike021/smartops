@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,8 +54,14 @@ _SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
 class DetectionAgent:
-    def __init__(self, session: Any) -> None:
+    def __init__(
+        self,
+        session: Any,
+        *,
+        diagnosis_enabled: Callable[[], bool] | None = None,
+    ) -> None:
         self.session = session
+        self.diagnosis_enabled = diagnosis_enabled or (lambda: False)
         self.tool_registry = ToolRegistry(session)
         self.tool_registry.register(
             ToolDefinition(
@@ -163,6 +170,7 @@ class DetectionAgent:
                 rule_incident,
                 request.collection_run_id,
                 agent_session_id=request.agent_session_id,
+                diagnosis_enabled=self.diagnosis_enabled,
             )
             results.append(result)
         if not results:
@@ -216,6 +224,7 @@ def _upsert_incident_with_revision(
     collection_run_id: str,
     *,
     agent_session_id: str | None = None,
+    diagnosis_enabled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     event_ids_from_rules = [
         getattr(event, "event_id", "")
@@ -256,6 +265,7 @@ def _upsert_incident_with_revision(
             session,
             record,
             agent_session_id=agent_session_id,
+            diagnosis_enabled=diagnosis_enabled,
         )
         return {
             "outcome": "created",
@@ -294,6 +304,7 @@ def _upsert_incident_with_revision(
         session,
         existing,
         agent_session_id=agent_session_id,
+        diagnosis_enabled=diagnosis_enabled,
     )
     return {
         "outcome": "updated",
@@ -309,7 +320,10 @@ def _create_diagnosis_task(
     incident: Any,
     *,
     agent_session_id: str | None = None,
+    diagnosis_enabled: Callable[[], bool] | None = None,
 ) -> str | None:
+    if diagnosis_enabled is None or not diagnosis_enabled():
+        return None
     idempotency_key = (
         f"incident:{incident.incident_id}:revision:{incident.evidence_revision}:diagnosis"
     )
@@ -326,20 +340,17 @@ def _create_diagnosis_task(
             "active",
         }:
             return None
-    try:
-        task = repository.enqueue_task(
-            session_id=agent_session_id or _ensure_detection_session(session, incident),
-            agent_type="diagnosis",
-            objective=f"诊断事件 {incident.incident_id}",
-            idempotency_key=idempotency_key,
-            input_refs={
-                "incident_id": incident.incident_id,
-                "evidence_revision": incident.evidence_revision,
-            },
-        )
-        return task.task_id
-    except Exception:
-        return None
+    task = repository.enqueue_task(
+        session_id=agent_session_id or _ensure_detection_session(session, incident),
+        agent_type="diagnosis",
+        objective=f"诊断事件 {incident.incident_id}",
+        idempotency_key=idempotency_key,
+        input_refs={
+            "incident_id": incident.incident_id,
+            "evidence_revision": incident.evidence_revision,
+        },
+    )
+    return task.task_id
 
 
 def _ensure_detection_session(

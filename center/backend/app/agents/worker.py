@@ -145,10 +145,9 @@ def get_agent_dispatcher(
     from center.backend.app.agents.observation import ObservationAgent
     from center.backend.app.worker.collection import enqueue_collection_run
 
-    return AgentDispatcher(
+    dispatcher = AgentDispatcher(
         {
             "approval": ApprovalAgent(session),
-            "detection": DetectionAgent(session),
             "execution_verification": ExecutionAgent(session),
             "observation": ObservationAgent(
                 session,
@@ -156,6 +155,14 @@ def get_agent_dispatcher(
             ),
         }
     )
+    dispatcher.register(
+        "detection",
+        DetectionAgent(
+            session,
+            diagnosis_enabled=lambda: dispatcher.has_handler("diagnosis"),
+        ),
+    )
+    return dispatcher
 
 
 def execute_agent_task_message(
