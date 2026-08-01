@@ -159,6 +159,7 @@ class AIUsageRecord(Base):
     license_id: Mapped[str] = mapped_column(String(64), nullable=False)
     installation_id: Mapped[str] = mapped_column(String(64), nullable=False)
     workload: Mapped[str] = mapped_column(String(64), default="incident_diagnosis", nullable=False)
+    context_hash: Mapped[str | None] = mapped_column(String(64))
     route_id: Mapped[str | None] = mapped_column(String(64))
     provider_id: Mapped[str | None] = mapped_column(String(64))
     model_id: Mapped[str | None] = mapped_column(String(64))

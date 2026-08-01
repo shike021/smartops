@@ -73,7 +73,14 @@ class OpenAICompatibleCloudAIProvider:
     def analyze(self, context: dict[str, Any], *, workload: AgentWorkload = "incident_diagnosis", skip_validation: bool = False) -> dict[str, Any]:
         return self.analyze_with_usage(context, workload=workload, skip_validation=skip_validation)[0]
 
-    def analyze_with_usage(self, context: dict[str, Any], *, workload: AgentWorkload = "incident_diagnosis", skip_validation: bool = False) -> tuple[dict[str, Any], dict[str, int | None]]:
+    def analyze_with_usage(
+        self,
+        context: dict[str, Any],
+        *,
+        workload: AgentWorkload = "incident_diagnosis",
+        skip_validation: bool = False,
+        strict_validation: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, int | None]]:
         response_payload = self.transport(
             _chat_completion_url(self.config.endpoint),
             {
@@ -85,7 +92,11 @@ class OpenAICompatibleCloudAIProvider:
         )
         if skip_validation:
             return normalize_cloud_ai_analysis(response_payload), _usage(response_payload)
-        parsed = _parse_and_validate(response_payload, workload)
+        parsed = _parse_and_validate(
+            response_payload,
+            workload,
+            strict_validation=strict_validation,
+        )
         return parsed, _usage(response_payload)
 
     def audit_metadata(self) -> dict[str, str]:
@@ -162,7 +173,12 @@ def _system_prompt(workload: AgentWorkload) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _parse_and_validate(payload: dict[str, Any], workload: AgentWorkload) -> dict[str, Any]:
+def _parse_and_validate(
+    payload: dict[str, Any],
+    workload: AgentWorkload,
+    *,
+    strict_validation: bool = False,
+) -> dict[str, Any]:
     """从上游响应中提取 JSON 并用对应 Pydantic 模型校验。
 
     校验失败时回退到旧的 normalize_cloud_ai_analysis 以保证向后兼容，
@@ -174,9 +190,12 @@ def _parse_and_validate(payload: dict[str, Any], workload: AgentWorkload) -> dic
         try:
             validated = response_type.model_validate(content_obj)
             return validated.model_dump()
-        except Exception:
-            # 向后兼容：旧模型响应可能不满足新合同，回退到标准化
-            pass
+        except Exception as exc:
+            if strict_validation:
+                raise CloudAIProviderError(
+                    "managed AI structured response validation failed",
+                    retryable=False,
+                ) from exc
     return normalize_cloud_ai_analysis(payload)
 
 

@@ -28,6 +28,7 @@ def upgrade() -> None:
 
     # ai_usage_records: add columns
     op.add_column("ai_usage_records", sa.Column("workload", sa.String(64), nullable=False, server_default="incident_diagnosis"))
+    op.add_column("ai_usage_records", sa.Column("context_hash", sa.String(64), nullable=True))
     op.add_column("ai_usage_records", sa.Column("cached_response", sa.JSON, nullable=True))
 
     # ai_usage_records: unique constraint (need batch on SQLite)
@@ -95,5 +96,6 @@ def downgrade() -> None:
     # Drop added columns
     op.drop_column("license_ai_model_routes", "workload")
     op.drop_column("ai_usage_records", "cached_response")
+    op.drop_column("ai_usage_records", "context_hash")
     op.drop_column("ai_usage_records", "workload")
     op.drop_column("ai_models", "structured_output_mode")

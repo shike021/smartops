@@ -17,7 +17,7 @@ from typing import Any, Callable, Protocol
 
 from pydantic import BaseModel
 
-from aiops_common.agent_contracts import AgentWorkload
+from aiops_common.agent_contracts import AgentModelResponse, AgentWorkload
 
 # 每会话最大模型调用次数
 MAX_CALLS_PER_SESSION = 4
@@ -95,10 +95,8 @@ class ManagedAgentModelClient:
         if workload not in _WORKLOAD_RESPONSE_MAP:
             raise ValueError(f"Unknown workload: {workload}")
 
-        # 1. 预算检查
-        session = self._session_factory()
-        current_count = getattr(session, "model_call_count", 0)
-        if current_count >= MAX_CALLS_PER_SESSION:
+        # 1. 调用前原子预占预算，防止并发绕过上限。
+        if not self._reserve_call_budget():
             raise AgentModelError(
                 f"模型调用次数已达上限（{MAX_CALLS_PER_SESSION}次），请等待管理员手动恢复",
                 category="budget_exhausted",
@@ -162,25 +160,36 @@ class ManagedAgentModelClient:
 
         # 3. 解析 Cloud 响应
         try:
-            expected_type = _WORKLOAD_RESPONSE_MAP[workload]
-            decision_raw = response_payload.get("decision")
-            if not isinstance(decision_raw, dict):
+            if not isinstance(response_payload.get("decision"), dict):
                 raise AgentModelError(
                     "模型响应格式错误：缺少 decision 字段",
                     category="invalid_response",
                     retryable=False,
                 )
-            # 检查 Cloud 返回的 workload 类型
-            response_workload = response_payload.get("workload", "")
-            if response_workload != workload:
+            envelope = AgentModelResponse.model_validate(response_payload)
+            if envelope.workload != workload:
                 raise AgentModelError(
-                    f"模型响应 workload 不匹配：期望 {workload}，实际 {response_workload}",
+                    f"模型响应 workload 不匹配：期望 {workload}，实际 {envelope.workload}",
                     category="invalid_response",
                     retryable=False,
                 )
+            if envelope.request_id != request_id:
+                raise AgentModelError(
+                    "模型响应 request_id 不匹配",
+                    category="invalid_response",
+                    retryable=False,
+                )
+            decision_raw = envelope.decision.model_dump(mode="python")
         except AgentModelError:
             self._record_step(workload, request_id, context_hash, "failed", "invalid_response", latency_ms)
             raise
+        except Exception as exc:
+            self._record_step(workload, request_id, context_hash, "failed", "validation_error", latency_ms)
+            raise AgentModelError(
+                f"模型响应校验失败：{exc}",
+                category="validation_error",
+                retryable=False,
+            ) from exc
 
         # 4. 本地二次 Pydantic 校验
         try:
@@ -193,22 +202,31 @@ class ManagedAgentModelClient:
                 retryable=False,
             ) from exc
 
-        # 5. 成功后递增计数并记录审计
-        self._increment_call_count()
+        # 5. 记录安全调用元数据
         self._record_step(workload, request_id, context_hash, "success", "success", latency_ms)
         return validated
 
-    def _increment_call_count(self) -> None:
+    def _reserve_call_budget(self) -> bool:
         repo = self._repository
         if repo is not None:
-            repo.increment_model_call_count(self._session_id)
-        else:
-            session = self._session_factory()
-            current = getattr(session, "model_call_count", 0)
-            try:
-                session.model_call_count = current + 1
-            except AttributeError:
-                pass
+            return bool(
+                repo.reserve_model_call(
+                    self._session_id,
+                    max_calls=MAX_CALLS_PER_SESSION,
+                )
+            )
+        from center.backend.app.agents.repository import AgentRuntimeRepository
+
+        session = self._session_factory()
+        try:
+            return AgentRuntimeRepository(session).reserve_model_call(
+                self._session_id,
+                max_calls=MAX_CALLS_PER_SESSION,
+            )
+        finally:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
 
     def _record_step(
         self,

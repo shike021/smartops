@@ -211,6 +211,10 @@ def test_model_gateway_migration_creates_routing_and_usage_tables(tmp_path: Path
         for constraint in inspector.get_unique_constraints("license_ai_model_routes")
     )
     assert workload_index or workload_constraint, "workload unique constraint not found"
+    usage_columns = {
+        column["name"] for column in inspector.get_columns("ai_usage_records")
+    }
+    assert "context_hash" in usage_columns
 
 
 def test_openai_model_owns_connection_configuration_and_can_be_tested(monkeypatch) -> None:

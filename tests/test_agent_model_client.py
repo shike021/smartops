@@ -67,6 +67,18 @@ def _supervisor_response() -> dict[str, Any]:
     }
 
 
+def _diagnosis_response_for_payload(payload: bytes) -> dict[str, Any]:
+    response = _diagnosis_response()
+    response["request_id"] = json.loads(payload.decode("utf-8"))["request_id"]
+    return response
+
+
+def _supervisor_response_for_payload(payload: bytes) -> dict[str, Any]:
+    response = _supervisor_response()
+    response["request_id"] = json.loads(payload.decode("utf-8"))["request_id"]
+    return response
+
+
 def _make_mock_session(model_call_count: int = 0) -> MagicMock:
     session = MagicMock()
     session.model_call_count = model_call_count
@@ -75,6 +87,7 @@ def _make_mock_session(model_call_count: int = 0) -> MagicMock:
 
 def _make_mock_repository(session: MagicMock | None = None) -> MagicMock:
     repo = MagicMock()
+    repo.reserve_model_call = MagicMock(return_value=True)
     repo.increment_model_call_count = MagicMock()
     repo.record_model_call_step = MagicMock()
     return repo
@@ -86,6 +99,32 @@ def _make_mock_repository(session: MagicMock | None = None) -> MagicMock:
 
 
 class TestBudgetControl:
+    def test_repository_atomically_reserves_only_four_model_calls(self) -> None:
+        from center.backend.app.agents.repository import AgentRuntimeRepository
+        from center.backend.app.db.session import (
+            create_sqlite_memory_session_factory,
+            initialize_database,
+        )
+
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            repository = AgentRuntimeRepository(session)
+            runtime_session = repository.create_session(
+                kind="budget_test",
+                goal="模型预算测试",
+                trigger_source="manual",
+                runtime_mode="diagnosis",
+            )
+            results = [
+                repository.reserve_model_call(runtime_session.session_id, max_calls=4)
+                for _ in range(5)
+            ]
+            session.refresh(runtime_session)
+
+            assert results == [True, True, True, True, False]
+            assert runtime_session.model_call_count == 4
+
     def test_first_call_succeeds(self) -> None:
         client = ManagedAgentModelClient(
             cloud_url="https://cloud.example",
@@ -96,7 +135,7 @@ class TestBudgetControl:
         client._repository = _make_mock_repository()
 
         def mock_transport(url, headers, payload, timeout):
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client._transport = mock_transport
         result = client.call(
@@ -118,7 +157,7 @@ class TestBudgetControl:
         client._repository = _make_mock_repository()
 
         def mock_transport(url, headers, payload, timeout):
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client._transport = mock_transport
         result = client.call(
@@ -137,6 +176,7 @@ class TestBudgetControl:
             session_factory=lambda: _make_mock_session(4),
         )
         client._repository = _make_mock_repository()
+        client._repository.reserve_model_call.return_value = False
 
         with pytest.raises(AgentModelError, match="模型调用次数已达上限"):
             client.call(
@@ -151,7 +191,7 @@ class TestBudgetControl:
 
         def mock_transport(url, headers, payload, timeout):
             transport_called.append(True)
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client = ManagedAgentModelClient(
             cloud_url="https://cloud.example",
@@ -160,6 +200,7 @@ class TestBudgetControl:
             session_factory=lambda: _make_mock_session(4),
         )
         client._repository = _make_mock_repository()
+        client._repository.reserve_model_call.return_value = False
         client._transport = mock_transport
 
         with pytest.raises(AgentModelError):
@@ -184,7 +225,7 @@ class TestBudgetControl:
         client._repository = repo
 
         def mock_transport(url, headers, payload, timeout):
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client._transport = mock_transport
         client.call(
@@ -193,7 +234,7 @@ class TestBudgetControl:
             context={},
             response_type=DiagnosisResult,
         )
-        repo.increment_model_call_count.assert_called_once()
+        repo.reserve_model_call.assert_called_once_with("ags_test", max_calls=4)
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +375,7 @@ class TestPydanticValidation:
         client._repository = _make_mock_repository()
 
         def mock_transport(url, headers, payload, timeout):
-            return _supervisor_response()
+            return _supervisor_response_for_payload(payload)
 
         client._transport = mock_transport
         result = client.call(
@@ -375,7 +416,7 @@ class TestPydanticValidation:
         client._repository = _make_mock_repository()
 
         def mock_transport(url, headers, payload, timeout):
-            return _diagnosis_response()  # returns DiagnosisResult fields
+            return _diagnosis_response_for_payload(payload)  # returns DiagnosisResult fields
 
         client._transport = mock_transport
 
@@ -432,7 +473,7 @@ class TestRequestFormat:
 
         def mock_transport(url, headers, payload, timeout):
             captured["payload"] = json.loads(payload.decode("utf-8"))
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client = ManagedAgentModelClient(
             cloud_url="https://cloud.example",
@@ -460,7 +501,7 @@ class TestRequestFormat:
 
         def mock_transport(url, headers, payload, timeout):
             captured_headers.update(headers)
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client = ManagedAgentModelClient(
             cloud_url="https://cloud.example",
@@ -497,7 +538,7 @@ class TestAuditSafety:
         client._repository = repo
 
         def mock_transport(url, headers, payload, timeout):
-            return _diagnosis_response()
+            return _diagnosis_response_for_payload(payload)
 
         client._transport = mock_transport
         client.call(

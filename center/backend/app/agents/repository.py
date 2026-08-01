@@ -120,6 +120,63 @@ class AgentRuntimeRepository:
         self.session.refresh(record)
         return record
 
+    def reserve_model_call(self, session_id: str, *, max_calls: int) -> bool:
+        result = self.session.execute(
+            update(AgentSession)
+            .where(
+                AgentSession.session_id == session_id,
+                AgentSession.model_call_count < max_calls,
+            )
+            .values(model_call_count=AgentSession.model_call_count + 1)
+            .execution_options(synchronize_session=False)
+            .returning(AgentSession.session_id)
+        )
+        if result.scalar_one_or_none() is None:
+            self.session.rollback()
+            return False
+        self.session.commit()
+        return True
+
+    def record_model_call_step(
+        self,
+        *,
+        session_id: str,
+        workload: str,
+        request_id: str,
+        context_hash: str,
+        result: str,
+        error_category: str,
+        latency_ms: int,
+    ) -> bool:
+        step = self.session.scalar(
+            select(AgentStep)
+            .where(
+                AgentStep.session_id == session_id,
+                AgentStep.status == "running",
+            )
+            .order_by(AgentStep.created_at.desc(), AgentStep.step_id.desc())
+            .limit(1)
+        )
+        if step is None:
+            return False
+        decision = dict(step.decision or {})
+        model_calls = list(decision.get("model_calls") or [])
+        model_calls.append(
+            {
+                "workload": workload,
+                "request_id": request_id,
+                "context_hash": context_hash,
+                "result": result,
+                "error_category": error_category,
+                "latency_ms": latency_ms,
+            }
+        )
+        decision["model_calls"] = model_calls[-4:]
+        step.model_workload = workload
+        step.decision = decision
+        self.session.commit()
+        return True
+
     def mark_task_enqueued(self, task_id: str, enqueued_at: datetime) -> bool:
         result = self.session.execute(
             update(AgentTask)

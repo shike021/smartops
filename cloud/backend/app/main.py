@@ -7,6 +7,7 @@ import uuid
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
+from aiops_common.agent_contracts import AgentModelResponse
 from aiops_common.license import LicenseClaims, LicenseTokenError, sign_license_token, verify_license_token
 
 from cloud.backend.app.auth.service import (
@@ -43,6 +44,7 @@ from cloud.backend.app.services.licenses import InstallationRepository, LicenseR
 from cloud.backend.app.services.model_catalog import (
     ModelCatalog,
     ModelCatalogError,
+    analysis_context_hash,
     license_model_to_dict,
     license_route_to_dict,
     model_to_dict,
@@ -357,6 +359,8 @@ def analyze_with_managed_ai(
     }
     request_id = payload.request_id or f"ai_{uuid.uuid4().hex}"
     workload = payload.workload
+    agent_request = payload.request_id is not None
+    context_hash = analysis_context_hash(workload, context)
     catalog = ModelCatalog(session)
     try:
         routed = catalog.analyze_for_license(
@@ -366,21 +370,24 @@ def analyze_with_managed_ai(
             transport,
             workload=workload,
             request_id=request_id,
+            strict_validation=agent_request,
         )
     except ModelCatalogError as exc:
-        catalog.record_usage(
-            request_id=request_id,
-            license_id=claims.license_id,
-            installation_id=claims.installation_id,
-            workload=workload,
-            result="failed",
-            status_category=exc.status_category or "routing_failed",
-            route_id=exc.route_id,
-            provider_id=exc.provider_id,
-            model_id=exc.model_id,
-            attempt_count=exc.attempt_count,
-            latency_ms=None,
-        )
+        if exc.status_category != "idempotency_context_mismatch":
+            catalog.record_usage(
+                request_id=request_id,
+                license_id=claims.license_id,
+                installation_id=claims.installation_id,
+                workload=workload,
+                result="failed",
+                status_category=exc.status_category or "routing_failed",
+                route_id=exc.route_id,
+                provider_id=exc.provider_id,
+                model_id=exc.model_id,
+                attempt_count=exc.attempt_count,
+                latency_ms=None,
+                context_hash=context_hash,
+            )
         _record_managed_ai_analysis_audit(
             session,
             audit_payload,
@@ -391,21 +398,23 @@ def analyze_with_managed_ai(
         )
         session.commit()
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    catalog.record_usage(
-        request_id=request_id,
-        license_id=claims.license_id,
-        installation_id=claims.installation_id,
-        workload=workload,
-        result="success",
-        status_category="success",
-        route_id=routed.route_id,
-        provider_id=routed.provider_id,
-        model_id=routed.model_id,
-        attempt_count=routed.attempt_count,
-        latency_ms=routed.latency_ms,
-        usage=routed.usage,
-        cached_response=routed.response,
-    )
+    if not routed.cached:
+        catalog.record_usage(
+            request_id=request_id,
+            license_id=claims.license_id,
+            installation_id=claims.installation_id,
+            workload=workload,
+            result="success",
+            status_category="success",
+            route_id=routed.route_id,
+            provider_id=routed.provider_id,
+            model_id=routed.model_id,
+            attempt_count=routed.attempt_count,
+            latency_ms=routed.latency_ms,
+            usage=routed.usage,
+            cached_response=routed.response,
+            context_hash=context_hash,
+        )
     _record_managed_ai_analysis_audit(
         session,
         audit_payload,
@@ -415,7 +424,19 @@ def analyze_with_managed_ai(
         model_id=routed.model_id,
     )
     session.commit()
-    return routed.response
+    if not agent_request:
+        return routed.response
+    safe_usage = {
+        key: value
+        for key, value in routed.usage.items()
+        if isinstance(value, int)
+    }
+    return AgentModelResponse(
+        workload=workload,
+        request_id=request_id,
+        decision=routed.response,
+        usage=safe_usage,
+    ).model_dump(mode="json")
 
 
 @app.get("/api/cloud/dashboard")

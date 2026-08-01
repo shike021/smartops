@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import json
 import os
 import re
 import uuid
@@ -70,6 +72,7 @@ class RoutedAnalysis:
     attempt_count: int
     latency_ms: int
     usage: dict[str, int | None]
+    cached: bool = False
 
 
 def cloud_encryption_key() -> bytes:
@@ -486,7 +489,9 @@ class ModelCatalog:
         *,
         workload: str = "incident_diagnosis",
         request_id: str | None = None,
+        strict_validation: bool = False,
     ) -> RoutedAnalysis:
+        context_hash = analysis_context_hash(workload, context)
         # 幂等检查：同一 installation + request_id 返回缓存结果
         if request_id is not None:
             existing = self.session.scalar(
@@ -496,6 +501,12 @@ class ModelCatalog:
                 )
             )
             if existing is not None and existing.cached_response is not None:
+                if existing.context_hash is not None and existing.context_hash != context_hash:
+                    raise ModelCatalogError(
+                        "request_id 已绑定其他请求上下文",
+                        status_code=409,
+                        status_category="idempotency_context_mismatch",
+                    )
                 return RoutedAnalysis(
                     response=existing.cached_response,
                     route_id=existing.route_id,
@@ -508,6 +519,7 @@ class ModelCatalog:
                         "completion_tokens": existing.completion_tokens,
                         "total_tokens": existing.total_tokens,
                     },
+                    cached=True,
                 )
 
         # 按 workload 查找许可证路由
@@ -541,7 +553,11 @@ class ModelCatalog:
             started = perf_counter()
             try:
                 client = self._model_client(model, transport)
-                response, usage = client.analyze_with_usage(context, workload=workload)
+                response, usage = client.analyze_with_usage(
+                    context,
+                    workload=workload,
+                    strict_validation=strict_validation,
+                )
             except CloudAIProviderError as exc:
                 raise ModelCatalogError(
                     "托管模型调用失败",
@@ -581,7 +597,11 @@ class ModelCatalog:
             started = perf_counter()
             try:
                 upstream = self._model_client(model, transport)
-                response, usage = upstream.analyze_with_usage(context, workload=workload)
+                response, usage = upstream.analyze_with_usage(
+                    context,
+                    workload=workload,
+                    strict_validation=strict_validation,
+                )
             except CloudAIProviderError as exc:
                 last_error = exc
                 if exc.retryable:
@@ -632,6 +652,7 @@ class ModelCatalog:
         latency_ms: int | None,
         usage: dict[str, int | None] | None = None,
         cached_response: dict[str, Any] | None = None,
+        context_hash: str | None = None,
     ) -> None:
         values = usage or {}
         self.session.add(
@@ -640,6 +661,7 @@ class ModelCatalog:
                 license_id=license_id,
                 installation_id=installation_id,
                 workload=workload,
+                context_hash=context_hash,
                 route_id=route_id,
                 provider_id=provider_id,
                 model_id=model_id,
@@ -654,7 +676,6 @@ class ModelCatalog:
                 created_at=datetime.utcnow(),
             )
         )
-
     def list_usage(self, *, license_id: str | None = None, installation_id: str | None = None, limit: int = 100) -> list[AIUsageRecord]:
         statement = select(AIUsageRecord).order_by(AIUsageRecord.created_at.desc()).limit(max(1, min(limit, 500)))
         if license_id:
@@ -736,6 +757,16 @@ class ModelCatalog:
 
     def _audit(self, event_type: str, payload: dict[str, Any]) -> None:
         self.session.add(CloudAuditLog(event_type=event_type, payload=payload))
+
+
+def analysis_context_hash(workload: str, context: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {"workload": workload, "context": context},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def model_to_dict(model: AIModel) -> dict[str, object]:
