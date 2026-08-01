@@ -1571,3 +1571,32 @@ def test_backend_alembic_configs_reference_service_metadata() -> None:
     assert "script_location = alembic" in cloud_ini
     assert "cloud.backend.app.models import Base" in cloud_env
     assert "target_metadata = Base.metadata" in cloud_env
+
+
+def test_repository_packages_cross_tool_agent_development_guidance() -> None:
+    skill_root = ROOT / ".agents/skills/smartops-development"
+    skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    checklist = (skill_root / "references/architecture-checklist.md").read_text(
+        encoding="utf-8"
+    )
+    checker = skill_root / "scripts/check_agent_invariants.py"
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+
+    assert "name: smartops-development" in skill
+    assert "Use when" in skill
+    assert "architecture-checklist.md" in skill
+    assert "check_agent_invariants.py" in skill
+    assert checker.is_file()
+    for agent_type in (
+        "supervisor",
+        "observation",
+        "detection",
+        "diagnosis",
+        "approval",
+        "execution_verification",
+        "interaction",
+    ):
+        assert agent_type in checklist
+    assert "smartops-development" in agents
+    assert "smartops-development" in claude

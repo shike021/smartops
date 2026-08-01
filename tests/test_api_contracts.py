@@ -66,7 +66,7 @@ def test_center_activation_assets_and_public_approval_contract() -> None:
     previous_claims, previous_heartbeat = center_state.license_claims, center_state.last_heartbeat_at
     center_app.dependency_overrides[get_session] = override_session
     client = TestClient(center_app)
-    now = datetime(2026, 7, 2, tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
     token = sign_license_token(
         LicenseClaims(
             license_id="lic_001",

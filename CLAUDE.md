@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+For Agent, runtime mode, migration, queue, approval, execution, managed AI, credential, or deployment work, first use `.agents/skills/smartops-development/SKILL.md` and run its invariant checker before completion.
+
 ## Build & Test
 
 ```bash
@@ -62,7 +64,7 @@ cd deploy/docker-compose && docker compose up -d
 
 SmartOps is a two-service AIOps platform: a customer-local **Center** service that manages assets and executes remediation playbooks, and a **Cloud** service that authorizes licenses and routes managed AI analysis.
 
-The Center is being refactored from a monolithic FastAPI app into a **7-agent system** (currently in Stage 1 of 5 — agent runtime foundation is built, Observation Agent is implemented, remaining 6 agents are planned). The agent runtime coexists with the existing monolithic code; legacy endpoints still function while agents progressively take over responsibilities.
+The Center is being refactored from a monolithic FastAPI app into a **7-agent system**. The durable runtime plus Observation, Detection, Approval, and Execution Verification handlers are connected; Supervisor, Diagnosis, and Interaction remain incomplete. The Agent runtime coexists with legacy endpoints while responsibilities progressively move behind explicit rollout gates.
 
 ### Directory Layout
 
@@ -127,19 +129,19 @@ The Center runs as multiple processes:
 
 **SMTP notifications.** Email delivery via `SMTPNotificationRepository` with outbox pattern for retry handling.
 
-### Multi-Agent System (in progress — Stage 1 of 5)
+### Multi-Agent System (in progress)
 
 The Center is being refactored into 7 specialized agents coordinated by the agent runtime:
 
 | Agent | Type Key | Status | Responsibility |
 |---|---|---|---|
-| Ops 总控 Agent | `supervisor` | Planned (Stage 3) | Task sequencing, state progression, multi-agent orchestration |
+| Ops 总控 Agent | `supervisor` | Not registered | Task sequencing, state progression, multi-agent orchestration |
 | 观测 Agent | `observation` | Implemented | Asset data collection via SSH, collection run management |
-| 检测 Agent | `detection` | Planned (Stage 2) | Event pattern matching, incident creation from log events |
-| 诊断 Agent | `diagnosis` | Planned (Stage 3) | AI-powered root cause analysis, routed through Cloud |
-| 审批 Agent | `approval` | Planned (Stage 2) | Approval token workflow, IM webhook delivery, policy enforcement |
-| 执行验证 Agent | `execution_verification` | Planned (Stage 2) | Playbook execution with precheck/execute/postcheck verification |
-| 交互 Agent | `interaction` | Planned (Stage 4) | IM channel and direct messaging integration (QQ/WeChat/Feishu) |
+| 检测 Agent | `detection` | Implemented | Event pattern matching, incident creation from collected evidence |
+| 诊断 Agent | `diagnosis` | Not registered | AI-powered root cause analysis, routed through Cloud |
+| 审批 Agent | `approval` | Implemented, active-gated | Approval token workflow, policy enforcement, durable continuation |
+| 执行验证 Agent | `execution_verification` | Implemented, active-gated | Playbook execution with precheck/execute/postcheck verification |
+| 交互 Agent | `interaction` | Legacy service only | IM channel and direct messaging integration (QQ/WeChat/Feishu) |
 
 **Agent runtime core** (`center/backend/app/agents/`):
 
@@ -153,7 +155,10 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | `worker.py` | Dramatiq actor on `agent-runtime` queue — claims tasks, invokes dispatcher, maintains heartbeat |
 | `tools.py` | `ToolDefinition`, `ToolExecutionContext`, `ToolResult` with risk levels |
 | `tool_registry.py` | `ToolRegistry` — policy enforcement, idempotency keys, audit trail per tool call |
-| `observation.py` | `ObservationAgent` — the only concrete agent implementation so far (528 lines) |
+| `observation.py` | `ObservationAgent` — collection orchestration and evidence linkage |
+| `detection.py` | `DetectionAgent` — incident creation with downstream capability checks |
+| `approval.py` | `ApprovalAgent` — risk policy and durable human-approval waiting |
+| `execution.py` | `ExecutionAgent` — approval validation and isolated action dispatch |
 
 **Database tables** (in `models.py`): `agent_sessions`, `agent_tasks`, `agent_steps`, `agent_events`, `agent_tool_calls`
 
@@ -164,7 +169,7 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | `off` | Legacy collection only — no agent involvement |
 | `shadow` | Agent creates sessions/tasks but legacy code executes; agent tracks results |
 | `diagnosis` | Observation agent takes over collection management; other agents not yet active |
-| `active` | Full agent takeover (not yet implemented — requires all 7 agents) |
+| `active` | Enables registered action Agents; unavailable handlers remain on guarded legacy paths |
 
 The current default is `shadow`. Production rollout is gated by `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`.
 

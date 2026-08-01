@@ -1,0 +1,73 @@
+# SmartOps Architecture Checklist
+
+## Service Boundary
+
+- **Center:** customer-local assets, credentials, collection, incidents, approvals, execution, reports, users, messages, and audit.
+- **Cloud:** licenses, installation heartbeats, model catalog/routing, encrypted upstream API keys, and AI usage records.
+- Center calls the Cloud AI gateway; upstream provider keys never reach Center or browsers.
+
+## Seven-Agent Model
+
+| Agent type | Boundary | Current integration |
+|---|---|---|
+| `supervisor` | Sequence tasks and recover workflows | Contract only; not registered |
+| `observation` | Collect asset evidence | Registered; collection worker executes SSH reads |
+| `detection` | Match evidence and persist incidents | Registered; only emits diagnosis when a handler exists |
+| `diagnosis` | Produce structured AI analysis | Contract/model support exists; handler not registered |
+| `approval` | Apply risk policy and wait for human decision | Registered; takeover only in `active` |
+| `execution_verification` | Revalidate approval and dispatch verified actions | Registered; takeover only in `active` |
+| `interaction` | Normalize direct-message commands and replies | Legacy IM service exists; Agent handler not registered |
+
+Agent availability is defined by dispatcher registration, not by the presence of a source file or schema.
+
+## Durable Identity
+
+Keep these IDs linked through production code: `session_id`, `task_id`, `step_id`, domain object ID, approval ID, action-run ID, and idempotency key. A test must not manually backfill a link omitted by production.
+
+Approval reuse requires matching incident, Playbook, risk, evidence revision, and canonical parameter hash. Execution continues the persisted approval task's Agent session.
+
+## State And Mode Rules
+
+- Runtime modes: `off < shadow < diagnosis < active`; effective mode is capped by the approved stage.
+- `shadow` records but does not take over business execution.
+- `diagnosis` may take over read/analysis stages only.
+- `approval` and `execution_verification` require effective `active` mode.
+- Terminal, waiting, retry, cancellation, lease-loss, and uncertain states must be durable and idempotent.
+
+## Queue Topology
+
+| Queue | Producer | Consumer | Retry policy |
+|---|---|---|---|
+| `default` | collection API/scheduler | `center-worker` | collection policy |
+| `agent-runtime` | scheduler/runtime enqueue | `center-agent-runtime` | task lease recovery |
+| `agent-actions` | execution Agent | `center-agent-actions` | no automatic write retry |
+
+Adding a queue requires both Compose variants, release manifest, health check, install/migration lifecycle, and artifact tests.
+
+## Write-Action Safety
+
+Before action dispatch, require persisted active license capability, approved immutable snapshot, current lease token, bounded timeout, and auditable safe summaries. Transport loss after command send is `uncertain`, never an automatic retry. Keep uncertain asset leases isolated until reconciled.
+
+## Managed AI Contract
+
+- Agent calls use the shared typed request/response envelope in `aiops_common`.
+- Cloud validates structured output and fails closed when it is invalid.
+- Request idempotency includes a safe context hash; same key with different context is rejected.
+- Budget reservation is atomic and persisted before calling the upstream model.
+- Usage and cache records contain metadata and safe hashes, never prompts with credentials.
+
+## Data And Secret Rules
+
+- PostgreSQL is production; SQLite tests remain supported.
+- Center and Cloud each have one linear Alembic head.
+- Use portable SQLAlchemy/Alembic types and defaults.
+- Encrypt credential and provider secrets with the service's encryption key.
+- Asset Memory is bounded, expirable, supersedable, and rejects common token/key formats.
+- API responses expose only configured state and masks, never ciphertext or plaintext secrets.
+
+## Verification
+
+1. Run `python .agents/skills/smartops-development/scripts/check_agent_invariants.py`.
+2. Run targeted tests for every changed boundary.
+3. Run full `pytest`, Python compile, both frontend builds, and Compose config for release-affecting changes.
+4. Inspect `git diff --check`, migration heads, and final `git status` before commit.
