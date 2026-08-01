@@ -45,6 +45,29 @@ def _now() -> datetime:
 
 
 class TestAssetMemoryWrite:
+    @pytest.mark.parametrize(
+        "secret_value",
+        [
+            "sk-live-1234567890abcdef1234567890",
+            "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+            "xoxb-1234567890-abcdefghijklmnopqrstuv",
+            "AKIAIOSFODNN7EXAMPLE",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----",
+        ],
+    )
+    def test_rejects_common_raw_secret_formats(self, secret_value: str) -> None:
+        with pytest.raises(ValidationError, match="凭据"):
+            AssetMemoryWrite(
+                asset_id="asset_secret",
+                category="diagnosis_summary",
+                summary=f"诊断上下文包含 {secret_value}",
+                confidence=0.5,
+                source_session_id="ags_secret",
+                source_object_type="diagnosis_task",
+                source_object_id="diag_secret",
+            )
+
     def test_valid_diagnosis_entry(self) -> None:
         entry = AssetMemoryWrite(
             asset_id="asset_001",
@@ -176,6 +199,82 @@ class TestAssetMemoryWrite:
 
 
 class TestAssetMemoryWriteToDB:
+    def test_write_prunes_active_records_to_category_limits(
+        self,
+        repo: AssetMemoryRepository,
+        session: Session,
+    ) -> None:
+        for index in range(15):
+            repo.write(
+                AssetMemoryWrite(
+                    asset_id="asset_bounded",
+                    category="verified_fact",
+                    summary=f"事实 {index}",
+                    confidence=1.0,
+                    source_session_id=f"ags_fact_{index}",
+                    source_object_type="observation",
+                    source_object_id=f"obs_{index}",
+                    verified=True,
+                )
+            )
+        for index in range(8):
+            repo.write(
+                AssetMemoryWrite(
+                    asset_id="asset_bounded",
+                    category="verified_action",
+                    summary=f"执行结果 {index}",
+                    confidence=1.0,
+                    source_session_id=f"ags_action_{index}",
+                    source_object_type="action",
+                    source_object_id=f"act_{index}",
+                    verified=True,
+                )
+            )
+
+        active = session.query(AssetMemory).filter(
+            AssetMemory.asset_id == "asset_bounded",
+            AssetMemory.superseded_at.is_(None),
+        ).all()
+        assert sum(item.category != "verified_action" for item in active) == 10
+        assert sum(item.category == "verified_action" for item in active) == 5
+
+    def test_write_prunes_active_records_to_character_budget(
+        self,
+        repo: AssetMemoryRepository,
+        session: Session,
+    ) -> None:
+        for index in range(5):
+            repo.write(
+                AssetMemoryWrite(
+                    asset_id="asset_char_budget",
+                    category="observation_note",
+                    summary=f"{index}" + "检" * 1999,
+                    confidence=0.8,
+                    source_session_id=f"ags_chars_{index}",
+                    source_object_type="observation",
+                    source_object_id=f"obs_chars_{index}",
+                )
+            )
+
+        active = session.query(AssetMemory).filter(
+            AssetMemory.asset_id == "asset_char_budget",
+            AssetMemory.superseded_at.is_(None),
+        ).all()
+        assert sum(len(item.summary) for item in active) <= 8000
+        assert len(active) == 4
+
+    def test_single_entry_cannot_exceed_context_budget(self) -> None:
+        with pytest.raises(ValidationError):
+            AssetMemoryWrite(
+                asset_id="asset_too_long",
+                category="observation_note",
+                summary="检" * 8001,
+                confidence=0.5,
+                source_session_id="ags_too_long",
+                source_object_type="observation",
+                source_object_id="obs_too_long",
+            )
+
     def test_write_and_read(self, repo: AssetMemoryRepository, session: Session) -> None:
         entry = AssetMemoryWrite(
             asset_id="asset_001",
@@ -291,7 +390,7 @@ class TestAssetMemoryContext:
         assert action_count <= 5
 
     def test_context_truncation(self, repo: AssetMemoryRepository, session: Session) -> None:
-        long_summary = "数据 " * 4000  # ~8000 chars
+        long_summary = "数据" * 4000  # exactly 8000 chars
         entry = AssetMemoryWrite(
             asset_id="asset_007",
             category="diagnosis_summary",

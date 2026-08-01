@@ -30,6 +30,7 @@ VALID_CATEGORIES = frozenset({
 MAX_FACTS_PER_ASSET = 10
 MAX_EXECUTION_RESULTS = 5
 MAX_CONTEXT_CHARS = 8000
+MAX_SUPERSEDED_PER_ASSET = 50
 
 # Secret patterns: reject PEM, Bearer tokens, API key patterns, password fields
 _SECRET_PATTERNS = [
@@ -37,6 +38,11 @@ _SECRET_PATTERNS = [
     (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{8,}", re.IGNORECASE), "Bearer"),
     (re.compile(r"api_key\s*[=:]\s*[A-Za-z0-9_\-]{10,}", re.IGNORECASE), "API key"),
     (re.compile(r"(password|passwd|private_key|token|secret)\s*[=:]\s*\S{4,}", re.IGNORECASE), "credential field"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "API key"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b", re.IGNORECASE), "access token"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b", re.IGNORECASE), "access token"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "cloud access key"),
+    (re.compile(r"\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b"), "JWT"),
 ]
 
 
@@ -56,7 +62,7 @@ class AssetMemoryWrite(BaseModel):
 
     asset_id: str = Field(min_length=1, max_length=64)
     category: str
-    summary: str = Field(min_length=1, max_length=20000)
+    summary: str = Field(min_length=1, max_length=MAX_CONTEXT_CHARS)
     confidence: float = Field(ge=0, le=1)
     source_session_id: str = Field(min_length=1, max_length=64)
     source_object_type: str = Field(min_length=1, max_length=64)
@@ -132,8 +138,69 @@ class AssetMemoryRepository:
             valid_until=entry.valid_until,
         )
         self._session.add(memory)
+        self._session.flush()
+        self._prune_asset(entry.asset_id, superseded_by=memory.memory_id)
         self._session.commit()
         return memory
+
+    def _prune_asset(self, asset_id: str, *, superseded_by: str) -> None:
+        now = datetime.now(timezone.utc)
+        expired = self._session.query(AssetMemory).filter(
+            AssetMemory.asset_id == asset_id,
+            AssetMemory.superseded_at.is_(None),
+            AssetMemory.valid_until.is_not(None),
+            AssetMemory.valid_until <= now,
+        ).all()
+        for item in expired:
+            item.superseded_at = now
+            item.superseded_by = superseded_by
+
+        active = self._session.query(AssetMemory).filter(
+            AssetMemory.asset_id == asset_id,
+            AssetMemory.superseded_at.is_(None),
+            or_(
+                AssetMemory.valid_until.is_(None),
+                AssetMemory.valid_until > now,
+            ),
+        ).order_by(AssetMemory.created_at.desc(), AssetMemory.memory_id.desc()).all()
+        newest = next(
+            (item for item in active if item.memory_id == superseded_by),
+            None,
+        )
+        ordered = ([newest] if newest is not None else []) + [
+            item for item in active if item.memory_id != superseded_by
+        ]
+        fact_count = 0
+        action_count = 0
+        total_chars = 0
+        for item in ordered:
+            is_action = item.category == "verified_action"
+            category_allowed = (
+                action_count < MAX_EXECUTION_RESULTS
+                if is_action
+                else fact_count < MAX_FACTS_PER_ASSET
+            )
+            chars_allowed = total_chars + len(item.summary) <= MAX_CONTEXT_CHARS
+            if category_allowed and chars_allowed:
+                total_chars += len(item.summary)
+                if is_action:
+                    action_count += 1
+                else:
+                    fact_count += 1
+                continue
+            item.superseded_at = now
+            item.superseded_by = superseded_by
+
+        self._session.flush()
+        historical = self._session.query(AssetMemory).filter(
+            AssetMemory.asset_id == asset_id,
+            AssetMemory.superseded_at.is_not(None),
+        ).order_by(
+            AssetMemory.superseded_at.desc(),
+            AssetMemory.created_at.desc(),
+        ).all()
+        for item in historical[MAX_SUPERSEDED_PER_ASSET:]:
+            self._session.delete(item)
 
     def supersede(self, old_memory_id: str, new_memory_id: str) -> None:
         old = self._session.query(AssetMemory).filter(
