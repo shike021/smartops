@@ -222,6 +222,59 @@ def test_secret_echo_in_model_is_rejected(session: Session) -> None:
     assert session.scalar(select(func.count()).select_from(DirectIMOutboundDelivery)) == 0
 
 
+def test_approve_uses_wired_executor_factory(session: Session) -> None:
+    from center.backend.app.action.playbook_executor import CommandResult
+    from center.backend.app.models import ActionRun
+
+    session.add(
+        Incident(
+            incident_id="inc_exec",
+            title="Nginx 故障",
+            severity="high",
+            status="open",
+            asset_ids=[],
+            evidence={"items": []},
+        )
+    )
+    session.add(
+        ApprovalRequest(
+            approval_request_id="apr_exec",
+            incident_id="inc_exec",
+            playbook_id="nginx_reload",
+            risk_level="R1",
+            status="pending",
+            channel_id="conn_1",
+            approval_group="ops",
+            params={"asset_id": "asset_web"},
+        )
+    )
+    session.commit()
+    runtime_session, _ = _seed_conversation(session, message="批准 apr_exec", runtime_mode="active")
+
+    class FakeExecutor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, command: str, timeout: int) -> CommandResult:
+            self.calls += 1
+            return CommandResult(command=command, stdout="ok", stderr="", exit_code=0)
+
+    fake = FakeExecutor()
+    model = FakeInteractionModel(InteractionDecision(action="reply", message="不应到达"))
+    agent = InteractionAgent(
+        session,
+        model_client_factory=lambda session_id: model,
+        playbook_executor_factory=lambda params: fake,
+    )
+
+    result = agent.run(_claimed_interaction_task(session, runtime_session))
+
+    assert result.output_summary["intent"] == "approve"
+    assert fake.calls > 0
+    action_run = session.scalar(select(ActionRun))
+    assert action_run is not None and action_run.status == "success"
+
+
 def test_approve_command_uses_cas_and_active_mode(session: Session) -> None:
     session.add(
         Incident(

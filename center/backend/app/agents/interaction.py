@@ -89,6 +89,41 @@ class InteractionContextBuilder:
         return context
 
 
+def _session_playbook_executor_factory(
+    session: Any,
+) -> Callable[[dict[str, Any]], Any]:
+    """Build a session-backed Playbook executor factory for the worker process.
+
+    Mirrors the legacy ``main.py`` asset-backed executor so an IM approval in
+    ``active`` mode runs the real remediation instead of silently degrading to
+    ``unavailable_playbook_executor``.
+    """
+    from center.backend.app.action.playbook_executor import (
+        CommandResult,
+        unavailable_playbook_executor,
+    )
+    from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
+
+    def factory(params: dict[str, Any]) -> Any:
+        asset_id = str(params.get("asset_id") or params.get("target_asset_id") or "")
+        if not asset_id:
+            return unavailable_playbook_executor
+        ssh_executor = DatabaseSSHCommandExecutor(session, AsyncSSHRemoteRunner())
+
+        def run(command: str, timeout: int) -> CommandResult:
+            output = ssh_executor(asset_id, command, timeout)
+            return CommandResult(
+                command=command,
+                stdout=output.stdout,
+                stderr=output.stderr,
+                exit_code=output.exit_code,
+            )
+
+        return run
+
+    return factory
+
+
 class InteractionAgent:
     """Runtime handler for operator chat over direct-message channels.
 
@@ -104,10 +139,14 @@ class InteractionAgent:
         *,
         model_client_factory: Callable[[str], AgentModelClient | None] | None = None,
         context_builder: InteractionContextBuilder | None = None,
+        playbook_executor_factory: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self.session = session
         self.model_client_factory = model_client_factory
         self.context_builder = context_builder or InteractionContextBuilder(session)
+        self.playbook_executor_factory = (
+            playbook_executor_factory or _session_playbook_executor_factory(session)
+        )
         self._reply_text = ""
         self.tool_registry = ToolRegistry(session)
         self.tool_registry.register(
@@ -156,6 +195,7 @@ class InteractionAgent:
             actor_user=actor_user,
             runtime_mode=runtime_session.runtime_mode,
             channel_id=link.channel_connection_id,
+            playbook_executor_factory=self.playbook_executor_factory,
             diagnosis_waker=lambda incident_id: self._wake_diagnosis(
                 incident_id,
                 task.session_id,

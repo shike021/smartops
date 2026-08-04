@@ -207,6 +207,50 @@ def test_approve_command_uses_cas(session: Session) -> None:
     assert "不能重复处理" in second.reply_text
 
 
+def test_approve_uses_injected_executor_factory(session: Session) -> None:
+    from center.backend.app.action.playbook_executor import CommandResult
+    from center.backend.app.models import ActionRun
+
+    _seed_actionable_incident(session)
+    session.add(
+        ApprovalRequest(
+            approval_request_id="apr_exec",
+            incident_id="inc_1",
+            playbook_id="nginx_reload",
+            risk_level="R1",
+            status="pending",
+            channel_id="conn_1",
+            approval_group="ops",
+            params={"asset_id": "asset_web"},
+        )
+    )
+    session.commit()
+
+    class FakeExecutor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, command: str, timeout: int) -> CommandResult:
+            self.calls += 1
+            return CommandResult(command=command, stdout="ok", stderr="", exit_code=0)
+
+    fake = FakeExecutor()
+    result = evaluate_im_command(
+        "批准 apr_exec",
+        session=session,
+        actor_user=_admin(session),
+        runtime_mode="active",
+        channel_id="conn_1",
+        playbook_executor_factory=lambda params: fake,
+    )
+
+    assert result is not None and result.intent == "approve"
+    assert fake.calls > 0
+    action_run = session.scalar(select(ActionRun))
+    assert action_run is not None
+    assert action_run.status == "success"
+
+
 def test_approve_rejected_in_diagnosis_mode(session: Session) -> None:
     _seed_actionable_incident(session)
     session.add(

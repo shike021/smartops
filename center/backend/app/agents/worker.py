@@ -140,6 +140,7 @@ def get_agent_dispatcher(
     collection_enqueuer: Callable[[str], None] | None = None,
     diagnosis_model_factory: Callable[[str], Any] | None = None,
     interaction_model_factory: Callable[[str], Any] | None = None,
+    interaction_playbook_executor_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> AgentDispatcher:
     from center.backend.app.agents.approval import ApprovalAgent
     from center.backend.app.agents.detection import DetectionAgent
@@ -182,6 +183,7 @@ def get_agent_dispatcher(
             InteractionAgent(
                 session,
                 model_client_factory=interaction_model_factory or build_interaction_model_client,
+                playbook_executor_factory=interaction_playbook_executor_factory,
             ),
         )
     dispatcher.register(
