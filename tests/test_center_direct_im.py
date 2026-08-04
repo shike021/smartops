@@ -165,3 +165,122 @@ def test_direct_im_binds_users_and_enforces_approval_roles(monkeypatch) -> None:
         assert "已绑定" in approved.json()["reply_text"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_agent_runtime_path_creates_conversation_and_enqueues_task(monkeypatch) -> None:
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from center.backend.app.agents.repository import AgentRuntimeRepository
+    from center.backend.app.models import (
+        AgentConversationLink,
+        AgentEvent,
+        AgentTask,
+        DirectIMConnection,
+        DirectIMUserBinding,
+    )
+    from center.backend.app.schemas import DirectIMInboundMessage
+    from center.backend.app.services.direct_im import DirectIMRepository
+
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    enqueued: list[str] = []
+
+    with session_factory() as session:
+        session.add(DirectIMConnection(connection_id="conn_agent", platform="qq", name="值班 QQ", enabled=True))
+        session.add(User(username="agent_ops", password_hash=hash_password("Operator-2026!"), role="operations_user"))
+        session.flush()
+        user = session.scalar(select(User).where(User.username == "agent_ops"))
+        session.add(
+            DirectIMUserBinding(
+                binding_id="imb_agent",
+                connection_id="conn_agent",
+                user_id=user.id,
+                external_user_id="qq_agent_user",
+                bind_code_hash="agent-code-hash",
+                code_expires_at=datetime(2099, 1, 1),
+                is_active=True,
+            )
+        )
+        session.commit()
+        repository = DirectIMRepository(session)
+        payload = DirectIMInboundMessage(
+            connection_id="conn_agent",
+            event_id="event_agent_1",
+            sender_id="qq_agent_user",
+            conversation_id="qq_agent_user",
+            text="查看异常",
+        )
+        response = repository.handle_inbound(payload, agent_enqueue=lambda task_id: enqueued.append(task_id))
+
+        assert response["intent"] == "task_accepted"
+        assert response["reply_text"] == "任务已受理，请稍候。"
+        link = session.scalar(select(AgentConversationLink))
+        assert link is not None
+        assert link.local_user_id == user.id
+        task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "interaction"))
+        assert task is not None
+        assert task.input_refs["message_event_id"].startswith("agevt_")
+        event = session.scalar(
+            select(AgentEvent).where(AgentEvent.event_type == "interaction.message_received")
+        )
+        assert event is not None
+        assert event.payload["message_excerpt"] == "查看异常"
+        assert enqueued == [task.task_id]
+
+        # A replay returns the duplicate ack and creates no second task.
+        duplicate = repository.handle_inbound(payload, agent_enqueue=lambda task_id: enqueued.append(task_id))
+        assert duplicate["duplicate"] is True
+        assert len(enqueued) == 1
+
+
+def test_legacy_path_preserved_in_shadow_mode(monkeypatch) -> None:
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from center.backend.app.models import (
+        AgentConversationLink,
+        DirectIMConnection,
+        DirectIMUserBinding,
+    )
+    from center.backend.app.schemas import DirectIMInboundMessage
+    from center.backend.app.services.direct_im import DirectIMRepository
+
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "shadow")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.add(DirectIMConnection(connection_id="conn_legacy", platform="qq", name="值班 QQ", enabled=True))
+        session.add(User(username="legacy_ops", password_hash=hash_password("Operator-2026!"), role="operations_user"))
+        session.flush()
+        user = session.scalar(select(User).where(User.username == "legacy_ops"))
+        session.add(
+            DirectIMUserBinding(
+                binding_id="imb_legacy",
+                connection_id="conn_legacy",
+                user_id=user.id,
+                external_user_id="qq_legacy_user",
+                bind_code_hash="legacy-code-hash",
+                code_expires_at=datetime(2099, 1, 1),
+                is_active=True,
+            )
+        )
+        session.commit()
+        repository = DirectIMRepository(session)
+        payload = DirectIMInboundMessage(
+            connection_id="conn_legacy",
+            event_id="event_legacy_1",
+            sender_id="qq_legacy_user",
+            conversation_id="qq_legacy_user",
+            text="查看异常",
+        )
+        response = repository.handle_inbound(payload, agent_enqueue=lambda task_id: None)
+
+        assert response["intent"] == "list_incidents"
+        assert session.scalar(select(AgentConversationLink)) is None

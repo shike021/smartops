@@ -141,7 +141,7 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | 诊断 Agent | `diagnosis` | Implemented, license-gated registration | AI-powered root cause analysis, routed through Cloud; read-only R0 |
 | 审批 Agent | `approval` | Implemented, active-gated | Approval token workflow, policy enforcement, durable continuation |
 | 执行验证 Agent | `execution_verification` | Implemented, active-gated | Playbook execution with precheck/execute/postcheck verification |
-| 交互 Agent | `interaction` | Legacy service only | IM channel and direct messaging integration (QQ/WeChat/Feishu) |
+| 交互 Agent | `interaction` | Runtime handler, license-gated | IM direct messages routed to per-conversation AgentSessions; deterministic command gate + `operator_interaction` model path |
 
 **Agent runtime core** (`center/backend/app/agents/`):
 
@@ -162,11 +162,13 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | `supervisor.py` | `SupervisorAgent` + pure transition table for the incident-diagnosis workflow |
 | `supervisor_repository.py` | `SupervisorStateRepository` — optimistic state projection with CAS |
 | `supervisor_reconciler.py` | Routes unconsumed `detection`/`diagnosis`/`observation` events into Supervisor tasks |
-| `model_factory.py` | License-backed `ManagedAgentModelClient` construction for Diagnosis |
+| `model_factory.py` | License-backed `ManagedAgentModelClient` construction for Diagnosis and Interaction |
+| `interaction.py` | `InteractionAgent` — command gate first, then `operator_interaction` model path; replies via outbox |
+| `command_gate.py` | Deterministic IM commands (批准/拒绝/取消/查看/分析/执行/帮助) with `pending` CAS identity from `AgentConversationLink.local_user_id` |
 | `approval.py` | `ApprovalAgent` — risk policy and durable human-approval waiting |
 | `execution.py` | `ExecutionAgent` — approval validation and isolated action dispatch |
 
-**Database tables** (in `models.py`): `agent_sessions`, `agent_tasks`, `agent_steps`, `agent_events`, `agent_tool_calls`, `agent_supervisor_states`
+**Database tables** (in `models.py`): `agent_sessions`, `agent_tasks`, `agent_steps`, `agent_events`, `agent_tool_calls`, `agent_supervisor_states`, `agent_conversation_links`
 
 **Runtime modes** (env var `SMARTOPS_AGENT_RUNTIME_MODE`):
 

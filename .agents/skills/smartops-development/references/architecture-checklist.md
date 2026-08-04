@@ -16,7 +16,7 @@
 | `diagnosis` | Produce structured AI analysis | Registered when persisted license grants `ai_analysis` in `diagnosis`/`active` mode; read-only R0, validated locally and at the Cloud |
 | `approval` | Apply risk policy and wait for human decision | Registered; takeover only in `active` |
 | `execution_verification` | Revalidate approval and dispatch verified actions | Registered; takeover only in `active` |
-| `interaction` | Normalize direct-message commands and replies | Legacy IM service exists; Agent handler not registered |
+| `interaction` | Normalize direct-message commands and replies | Runtime handler registered (license-gated) for the bound IM path; legacy synchronous commands remain in `off`/`shadow` |
 
 Agent availability is defined by dispatcher registration, not by the presence of a source file or schema.
 
@@ -28,6 +28,12 @@ final `AIAnalysisRecord`; only the newest final analysis for the current evidenc
 revision is eligible for manual approval. The Scheduler reconciles unconsumed
 `detection`/`diagnosis`/`observation` events into idempotent Supervisor tasks
 before dispatch.
+
+Interaction routes bound channel messages into a per-conversation AgentSession
+via `AgentConversationLink`. A deterministic command gate runs before any model
+call; identity and approval decisions come only from `local_user_id`. Approval
+decisions use a `pending` compare-and-set; replies go through the outbox with a
+`(agent_event, connection, external_user)` send idempotency key.
 
 ## Durable Identity
 

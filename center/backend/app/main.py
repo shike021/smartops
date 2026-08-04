@@ -1020,6 +1020,7 @@ def receive_direct_im_message(
             payload,
             ai_provider=ai_provider,
             playbook_executor_factory=resolve_executor,
+            agent_enqueue=enqueue_agent_task,
         )
     except DirectIMError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

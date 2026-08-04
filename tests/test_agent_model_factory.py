@@ -140,18 +140,21 @@ class TestDispatcherRegistration:
         dispatcher = get_agent_dispatcher(db_session)
         assert dispatcher.has_handler("supervisor") is True
         assert dispatcher.has_handler("diagnosis") is False
+        assert dispatcher.has_handler("interaction") is False
 
     def test_diagnosis_registered_with_valid_license(self, db_session: Session) -> None:
         _seed_license(db_session, _claims())
         dispatcher = get_agent_dispatcher(db_session)
         assert dispatcher.has_handler("supervisor") is True
         assert dispatcher.has_handler("diagnosis") is True
+        assert dispatcher.has_handler("interaction") is True
 
     def test_diagnosis_not_registered_without_ai_analysis(self, db_session: Session) -> None:
         _seed_license(db_session, _claims(enabled_features=["collection"]))
         dispatcher = get_agent_dispatcher(db_session)
         assert dispatcher.has_handler("supervisor") is True
         assert dispatcher.has_handler("diagnosis") is False
+        assert dispatcher.has_handler("interaction") is False
 
     def test_detection_gate_uses_registered_handlers(self, db_session: Session) -> None:
         dispatcher = get_agent_dispatcher(db_session)

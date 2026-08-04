@@ -48,7 +48,7 @@ Agent Runtime 使用 `SMARTOPS_AGENT_RUNTIME_MODE` 请求运行阶段，并由
 | 诊断 Agent | 已接线（需有效许可证） | `diagnosis.analyze.v1`（R0 只读）、分层稳定指令、本地+Cloud 双重校验、分析落库；仅在 `diagnosis`/`active` 且许可证授予 `ai_analysis` 时注册 |
 | 审批 Agent | 已接线（active 门控） | 风险策略、审批快照、持久人工等待 |
 | 执行/验证 Agent | 已接线（active 门控） | 签名 R1 Playbook、precheck/execute/postcheck、隔离动作队列 |
-| 交互 Agent | 未完成 | 已有单聊渠道和固定命令（`im_commands.py`），尚未成为独立 Runtime 处理器 |
+| 交互 Agent | 已接线（需有效许可证） | 绑定单聊路由到每会话 AgentSession；确定性命令门先于模型，审批决策使用 `pending` CAS；回复经 outbox 投递；`off`/`shadow` 保留旧同步命令路径 |
 
 微信、QQ、飞书、钉钉和企业微信属于渠道 Adapter，不是独立 Agent。Adapter 负责连接、验签、身份绑定、消息去重和回复投递；每位运维人员的单聊对应独立 AgentSession，由同一个交互 Agent 处理。
 

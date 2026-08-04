@@ -139,14 +139,17 @@ def get_agent_dispatcher(
     *,
     collection_enqueuer: Callable[[str], None] | None = None,
     diagnosis_model_factory: Callable[[str], Any] | None = None,
+    interaction_model_factory: Callable[[str], Any] | None = None,
 ) -> AgentDispatcher:
     from center.backend.app.agents.approval import ApprovalAgent
     from center.backend.app.agents.detection import DetectionAgent
     from center.backend.app.agents.diagnosis import DiagnosisAgent
     from center.backend.app.agents.execution import ExecutionAgent
+    from center.backend.app.agents.interaction import InteractionAgent
     from center.backend.app.agents.model_factory import (
         ai_runtime_registration_enabled,
         build_diagnosis_model_client,
+        build_interaction_model_client,
     )
     from center.backend.app.agents.observation import ObservationAgent
     from center.backend.app.agents.supervisor import SupervisorAgent
@@ -172,6 +175,13 @@ def get_agent_dispatcher(
             DiagnosisAgent(
                 session,
                 model_client=diagnosis_model_factory or build_diagnosis_model_client,
+            ),
+        )
+        dispatcher.register(
+            "interaction",
+            InteractionAgent(
+                session,
+                model_client_factory=interaction_model_factory or build_interaction_model_client,
             ),
         )
     dispatcher.register(

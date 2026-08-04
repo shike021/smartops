@@ -5,15 +5,24 @@ from hashlib import sha256
 import json
 import secrets
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from aiops_common.secret_envelope import open_secret, seal_secret
+from aiops_common.safe_text import redact_secret_material
 
 from center.backend.app.audit.context import set_authenticated_actor, set_request_source
 from center.backend.app.auth.service import AuthenticatedCenterUser
-from center.backend.app.models import DirectIMConnection, DirectIMMessageReceipt, DirectIMOutboundDelivery, DirectIMUserBinding, User
+from center.backend.app.models import (
+    AgentConversationLink,
+    DirectIMConnection,
+    DirectIMMessageReceipt,
+    DirectIMOutboundDelivery,
+    DirectIMUserBinding,
+    User,
+)
 from center.backend.app.schemas import DirectIMBindingCreate, DirectIMConnectionCreate, DirectIMConnectionUpdate, DirectIMInboundMessage, IMCommandRequest
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.im_commands import PlaybookExecutorFactory, handle_im_command
@@ -168,6 +177,7 @@ class DirectIMRepository:
         *,
         ai_provider: Any = None,
         playbook_executor_factory: PlaybookExecutorFactory | None = None,
+        agent_enqueue: Any = None,
     ) -> dict[str, Any]:
         connection = self.get_connection(payload.connection_id)
         if connection is None or not connection.enabled:
@@ -181,7 +191,17 @@ class DirectIMRepository:
         if receipt is not None:
             return {**receipt.response_payload, "duplicate": True}
 
-        response = self._bind_or_dispatch(connection, payload, ai_provider, playbook_executor_factory)
+        response = self._bind_or_dispatch(
+            connection,
+            payload,
+            ai_provider,
+            playbook_executor_factory,
+            agent_enqueue=agent_enqueue,
+        )
+        if response.get("intent") == "task_accepted":
+            task_id = (response.get("data") or {}).get("task_id")
+            if task_id and agent_enqueue is not None:
+                agent_enqueue(str(task_id))
         self._queue_approval_notifications(connection, response)
         self.session.add(
             DirectIMMessageReceipt(
@@ -201,6 +221,8 @@ class DirectIMRepository:
         payload: DirectIMInboundMessage,
         ai_provider: Any,
         playbook_executor_factory: PlaybookExecutorFactory | None,
+        *,
+        agent_enqueue: Any = None,
     ) -> dict[str, Any]:
         binding = self.session.scalar(
             select(DirectIMUserBinding).where(
@@ -247,6 +269,10 @@ class DirectIMRepository:
         binding.last_seen_at = datetime.utcnow()
         if payload.context_token:
             binding.last_context_token_encrypted = seal_secret(payload.context_token)
+        from center.backend.app.agents.modes import configured_agent_runtime_mode
+
+        if configured_agent_runtime_mode() in {"diagnosis", "active"}:
+            return self._route_agent_conversation(connection, binding, payload)
         actor = AuthenticatedCenterUser(id=user.id, username=user.username, role=user.role)
         set_authenticated_actor(actor.id, actor.username, actor.role)
         set_request_source("im")
@@ -264,6 +290,83 @@ class DirectIMRepository:
             playbook_executor_factory=playbook_executor_factory,
             actor=actor,
         )
+
+    def _route_agent_conversation(
+        self,
+        connection: DirectIMConnection,
+        binding: DirectIMUserBinding,
+        payload: DirectIMInboundMessage,
+    ) -> dict[str, Any]:
+        """Route a bound direct message into the Interaction Agent.
+
+        Creates one ``AgentConversationLink`` per channel conversation, appends
+        the redacted inbound message event, and enqueues an idempotent
+        Interaction Agent task. The synchronous ack is returned immediately;
+        the final reply arrives through the outbox.
+        """
+        from center.backend.app.agents.contracts import AgentEventEnvelope
+        from center.backend.app.agents.modes import configured_agent_runtime_mode
+        from center.backend.app.agents.repository import AgentRuntimeRepository
+
+        repository = AgentRuntimeRepository(self.session)
+        link = self.session.scalar(
+            select(AgentConversationLink).where(
+                AgentConversationLink.channel_connection_id == connection.connection_id,
+                AgentConversationLink.external_user_id == payload.sender_id,
+            )
+        )
+        if link is None:
+            runtime_session = repository.create_session(
+                kind="operator_conversation",
+                goal="处理运维消息",
+                trigger_source="im",
+                runtime_mode=configured_agent_runtime_mode(),
+            )
+            link = AgentConversationLink(
+                link_id=f"imcl_{uuid4().hex[:20]}",
+                channel_connection_id=connection.connection_id,
+                external_user_id=payload.sender_id,
+                local_user_id=binding.user_id,
+                agent_session_id=runtime_session.session_id,
+                last_message_at=datetime.utcnow(),
+            )
+            self.session.add(link)
+        link.last_message_at = datetime.utcnow()
+        event_id = (
+            f"agevt_{sha256(f'{connection.connection_id}:{payload.event_id}'.encode('utf-8')).hexdigest()[:32]}"
+        )
+        event = repository.append_event(
+            AgentEventEnvelope(
+                event_id=event_id,
+                session_id=link.agent_session_id,
+                event_type="interaction.message_received",
+                producer="interaction",
+                correlation_id=connection.connection_id,
+                payload={
+                    "message_excerpt": redact_secret_material(payload.text[:2000]),
+                    "channel_connection_id": connection.connection_id,
+                    "external_user_id": payload.sender_id,
+                    "external_message_id": payload.event_id,
+                },
+            )
+        )
+        task = repository.enqueue_task(
+            session_id=link.agent_session_id,
+            agent_type="interaction",
+            objective="处理运维消息",
+            input_refs={"message_event_id": event.event_id},
+            idempotency_key=f"interaction:{connection.connection_id}:{payload.event_id}",
+        )
+        self.session.commit()
+        return {
+            "intent": "task_accepted",
+            "reply_text": "任务已受理，请稍候。",
+            "data": {
+                "session_id": link.agent_session_id,
+                "task_id": task.task_id,
+                "external_message_id": payload.event_id,
+            },
+        }
 
     def _queue_approval_notifications(self, connection: DirectIMConnection, response: dict[str, Any]) -> None:
         if response.get("intent") != "request_playbook_approval":

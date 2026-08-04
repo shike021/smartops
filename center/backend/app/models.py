@@ -639,6 +639,44 @@ class AgentSupervisorState(Base):
     )
 
 
+class AgentConversationLink(Base):
+    """One-to-one mapping from an IM channel conversation to an AgentSession.
+
+    Identity for the Interaction Agent and approval decisions comes only from
+    ``local_user_id`` — never from message nickname, QQ/WeChat id, or the model.
+    """
+
+    __tablename__ = "agent_conversation_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_connection_id",
+            "external_user_id",
+            name="uq_agent_conversation_link_channel_user",
+        ),
+    )
+
+    link_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    channel_connection_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("direct_im_connections.connection_id"), nullable=False
+    )
+    external_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    local_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False
+    )
+    agent_session_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("agent_sessions.session_id"), nullable=False
+    )
+    last_message_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow, onupdate=_agent_utcnow
+    )
+
+
 class AgentTask(Base):
     __tablename__ = "agent_tasks"
     __table_args__ = (
