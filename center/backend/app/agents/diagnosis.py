@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from hashlib import sha256
 from typing import Any
 
@@ -30,7 +31,7 @@ class DiagnosisAgent:
         self,
         session: Any,
         *,
-        model_client: AgentModelClient,
+        model_client: AgentModelClient | Callable[[str], AgentModelClient | None] | None = None,
         context_builder: DiagnosisContextBuilder | None = None,
     ) -> None:
         self.session = session
@@ -105,7 +106,8 @@ class DiagnosisAgent:
 
         diagnosis_context = self.context_builder.build(request)
         request_id = f"aireq:{context.task_id}"
-        result = self.model_client.call(
+        model_client = self._resolve_model_client(context.session_id)
+        result = model_client.call(
             workload="incident_diagnosis",
             request_id=request_id,
             context=diagnosis_context.model_dump(mode="json"),
@@ -156,6 +158,19 @@ class DiagnosisAgent:
                 else None
             ),
         }
+
+    def _resolve_model_client(
+        self,
+        session_id: str,
+    ) -> AgentModelClient:
+        if self.model_client is None:
+            raise DiagnosisPolicyError("diagnosis model client is unavailable")
+        if callable(self.model_client):
+            client = self.model_client(session_id)
+            if client is None:
+                raise DiagnosisPolicyError("diagnosis model client is unavailable for this session")
+            return client
+        return self.model_client
 
     @staticmethod
     def _safe_summary(output: dict[str, Any]) -> ToolResult:

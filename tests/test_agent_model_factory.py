@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy.orm import Session
+
+from aiops_common.license import LicenseClaims
+from center.backend.app.agents.model_factory import (
+    ai_runtime_registration_enabled,
+    build_diagnosis_model_client,
+    build_interaction_model_client,
+)
+from center.backend.app.agents.worker import get_agent_dispatcher
+from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
+from center.backend.app.services.licenses import LicenseStatusRepository
+
+_INSTALLATION_ID = "inst_factory_test"
+
+
+def _claims(
+    *,
+    enabled_features: list[str] | None = None,
+    expires_at: datetime | None = None,
+) -> LicenseClaims:
+    now = datetime.now(timezone.utc)
+    return LicenseClaims(
+        license_id="lic_factory_test",
+        customer_id="cust_1",
+        partner_id="partner_1",
+        installation_id=_INSTALLATION_ID,
+        max_assets=10,
+        enabled_features=enabled_features or ["ai_analysis", "collection"],
+        allowed_modes=["diagnosis", "active"],
+        issued_at=now - timedelta(days=1),
+        expires_at=expires_at or (now + timedelta(days=30)),
+        grace_period_days=7,
+    )
+
+
+def _seed_license(
+    session: Session,
+    claims: LicenseClaims,
+    *,
+    last_heartbeat_at: datetime | None = None,
+    token: str | None = "test-installation-token",
+) -> None:
+    LicenseStatusRepository(session).upsert(
+        claims,
+        "active",
+        last_heartbeat_at or datetime.now(timezone.utc),
+        signed_license_token=token,
+    )
+
+
+@pytest.fixture
+def db_session() -> Session:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        yield session
+
+
+@pytest.fixture(autouse=True)
+def _enable_diagnosis_mode(monkeypatch) -> None:
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
+
+
+class TestRegistrationEnabled:
+    def test_disabled_without_license(self, db_session: Session) -> None:
+        assert ai_runtime_registration_enabled(db_session) is False
+
+    def test_disabled_with_expired_license(self, db_session: Session) -> None:
+        _seed_license(
+            db_session,
+            _claims(expires_at=datetime.now(timezone.utc) - timedelta(days=1)),
+        )
+        assert ai_runtime_registration_enabled(db_session) is False
+
+    def test_disabled_without_ai_analysis_feature(self, db_session: Session) -> None:
+        _seed_license(db_session, _claims(enabled_features=["collection"]))
+        assert ai_runtime_registration_enabled(db_session) is False
+
+    def test_disabled_in_shadow_mode(self, db_session: Session, monkeypatch) -> None:
+        _seed_license(db_session, _claims())
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "shadow")
+        monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "shadow")
+        assert ai_runtime_registration_enabled(db_session) is False
+
+    def test_enabled_with_valid_license_and_mode(self, db_session: Session) -> None:
+        _seed_license(db_session, _claims())
+        assert ai_runtime_registration_enabled(db_session) is True
+
+
+class TestBuildDiagnosisModelClient:
+    def test_returns_none_without_license(self, monkeypatch) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        assert build_diagnosis_model_client("ags_1", session_factory=session_factory) is None
+
+    def test_returns_none_without_installation_token(self, monkeypatch) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            _seed_license(session, _claims(), token=None)
+        assert build_diagnosis_model_client("ags_1", session_factory=session_factory) is None
+
+    def test_constructs_client_with_cloud_url_and_token(self, monkeypatch) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            _seed_license(session, _claims())
+        monkeypatch.setenv("SMARTOPS_CLOUD_URL", "http://cloud.example.test:8001")
+
+        client = build_diagnosis_model_client("ags_1", session_factory=session_factory)
+
+        assert client is not None
+        assert client._cloud_url == "http://cloud.example.test:8001"
+        assert client._installation_token == "test-installation-token"
+        assert client._session_id == "ags_1"
+
+
+class TestBuildInteractionModelClient:
+    def test_constructs_client_with_valid_license(self, monkeypatch) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            _seed_license(session, _claims())
+
+        client = build_interaction_model_client("ags_2", session_factory=session_factory)
+
+        assert client is not None
+        assert client._installation_token == "test-installation-token"
+        assert client._session_id == "ags_2"
+
+
+class TestDispatcherRegistration:
+    def test_supervisor_registered_without_license(self, db_session: Session) -> None:
+        dispatcher = get_agent_dispatcher(db_session)
+        assert dispatcher.has_handler("supervisor") is True
+        assert dispatcher.has_handler("diagnosis") is False
+
+    def test_diagnosis_registered_with_valid_license(self, db_session: Session) -> None:
+        _seed_license(db_session, _claims())
+        dispatcher = get_agent_dispatcher(db_session)
+        assert dispatcher.has_handler("supervisor") is True
+        assert dispatcher.has_handler("diagnosis") is True
+
+    def test_diagnosis_not_registered_without_ai_analysis(self, db_session: Session) -> None:
+        _seed_license(db_session, _claims(enabled_features=["collection"]))
+        dispatcher = get_agent_dispatcher(db_session)
+        assert dispatcher.has_handler("supervisor") is True
+        assert dispatcher.has_handler("diagnosis") is False
+
+    def test_detection_gate_uses_registered_handlers(self, db_session: Session) -> None:
+        dispatcher = get_agent_dispatcher(db_session)
+        detection = dispatcher._handlers["detection"]
+        assert detection.supervisor_enabled() is False
+
+    def test_detection_gate_enabled_with_licensed_runtime(self, db_session: Session) -> None:
+        _seed_license(db_session, _claims())
+        dispatcher = get_agent_dispatcher(db_session)
+        detection = dispatcher._handlers["detection"]
+        assert detection.supervisor_enabled() is True
