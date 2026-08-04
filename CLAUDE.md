@@ -135,10 +135,10 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 
 | Agent | Type Key | Status | Responsibility |
 |---|---|---|---|
-| Ops 总控 Agent | `supervisor` | Not registered | Task sequencing, state progression, multi-agent orchestration |
+| Ops 总控 Agent | `supervisor` | Implemented (diagnosis slice), registered | Deterministic incident-diagnosis state machine, task sequencing, recovery |
 | 观测 Agent | `observation` | Implemented | Asset data collection via SSH, collection run management |
-| 检测 Agent | `detection` | Implemented | Event pattern matching, incident creation from collected evidence |
-| 诊断 Agent | `diagnosis` | Not registered | AI-powered root cause analysis, routed through Cloud |
+| 检测 Agent | `detection` | Implemented | Event pattern matching, incident creation, routes `detection.completed` to Supervisor |
+| 诊断 Agent | `diagnosis` | Implemented, license-gated registration | AI-powered root cause analysis, routed through Cloud; read-only R0 |
 | 审批 Agent | `approval` | Implemented, active-gated | Approval token workflow, policy enforcement, durable continuation |
 | 执行验证 Agent | `execution_verification` | Implemented, active-gated | Playbook execution with precheck/execute/postcheck verification |
 | 交互 Agent | `interaction` | Legacy service only | IM channel and direct messaging integration (QQ/WeChat/Feishu) |
@@ -157,10 +157,16 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 | `tool_registry.py` | `ToolRegistry` — policy enforcement, idempotency keys, audit trail per tool call |
 | `observation.py` | `ObservationAgent` — collection orchestration and evidence linkage |
 | `detection.py` | `DetectionAgent` — incident creation with downstream capability checks |
+| `diagnosis.py` | `DiagnosisAgent` — read-only R0 model analysis, local + Cloud validation, analysis persistence |
+| `diagnosis_context.py` | Bounded, secret-free diagnosis context assembly |
+| `supervisor.py` | `SupervisorAgent` + pure transition table for the incident-diagnosis workflow |
+| `supervisor_repository.py` | `SupervisorStateRepository` — optimistic state projection with CAS |
+| `supervisor_reconciler.py` | Routes unconsumed `detection`/`diagnosis`/`observation` events into Supervisor tasks |
+| `model_factory.py` | License-backed `ManagedAgentModelClient` construction for Diagnosis |
 | `approval.py` | `ApprovalAgent` — risk policy and durable human-approval waiting |
 | `execution.py` | `ExecutionAgent` — approval validation and isolated action dispatch |
 
-**Database tables** (in `models.py`): `agent_sessions`, `agent_tasks`, `agent_steps`, `agent_events`, `agent_tool_calls`
+**Database tables** (in `models.py`): `agent_sessions`, `agent_tasks`, `agent_steps`, `agent_events`, `agent_tool_calls`, `agent_supervisor_states`
 
 **Runtime modes** (env var `SMARTOPS_AGENT_RUNTIME_MODE`):
 
@@ -168,8 +174,10 @@ The Center is being refactored into 7 specialized agents coordinated by the agen
 |---|---|
 | `off` | Legacy collection only — no agent involvement |
 | `shadow` | Agent creates sessions/tasks but legacy code executes; agent tracks results |
-| `diagnosis` | Observation agent takes over collection management; other agents not yet active |
+| `diagnosis` | Observation, detection, Supervisor, and license-gated Diagnosis Agents take over the read/analysis loop; no approval/execution |
 | `active` | Enables registered action Agents; unavailable handlers remain on guarded legacy paths |
+
+`diagnosis` mode requires a persisted license granting `ai_analysis` (evaluated from the database, never process-global state) for the Diagnosis handler to register.
 
 The current default is `shadow`. Production rollout is gated by `SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE`.
 

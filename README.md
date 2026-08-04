@@ -42,13 +42,13 @@ Agent Runtime 使用 `SMARTOPS_AGENT_RUNTIME_MODE` 请求运行阶段，并由
 
 | Agent 职责 | 接线状态 | 当前实现与边界 |
 | --- | --- | --- |
-| Ops 总控 Agent | 未完成 | 旧流程由事件状态机和服务层编排；Agent 不得直接 SSH、审批或执行 |
-| 观测 Agent | 审查修复中 | 已接入 Runtime、`collection.request.v1` 和真实采集 Worker，正在收敛异步终态与生产入口 |
-| 检测 Agent | 未完成 | 已有规则评估、事件生成和去重能力，尚未注册 Agent handler |
-| 诊断 Agent | 未完成 | 已有云端托管 AI 和中文建议，尚未接入模型 Agent 合同 |
-| 审批 Agent | 未完成 | 已有人工审批链路，尚未接入风险策略和审批快照 Agent |
-| 执行/验证 Agent | 未完成 | 已有签名 R1 Playbook 和验证检查，尚未接入资产写租约 Agent |
-| 交互 Agent | 未完成 | 已有单聊渠道和固定命令，尚未接入自然语言 Agent |
+| Ops 总控 Agent | 已接线（诊断切片） | 确定性 `supervisor` 处理器：消耗 `detection.completed`/诊断/观测事件，按状态机创建有界 diagnosis/observation 子任务并持久恢复 |
+| 观测 Agent | 已接线 | `collection.request.v1`、真实采集 Worker、结果事件发布与恢复 |
+| 检测 Agent | 已接线 | 规则评估、事件生成、去重与证据版本；发布 `detection.completed` 并路由到 Supervisor |
+| 诊断 Agent | 已接线（需有效许可证） | `diagnosis.analyze.v1`（R0 只读）、分层稳定指令、本地+Cloud 双重校验、分析落库；仅在 `diagnosis`/`active` 且许可证授予 `ai_analysis` 时注册 |
+| 审批 Agent | 已接线（active 门控） | 风险策略、审批快照、持久人工等待 |
+| 执行/验证 Agent | 已接线（active 门控） | 签名 R1 Playbook、precheck/execute/postcheck、隔离动作队列 |
+| 交互 Agent | 未完成 | 已有单聊渠道和固定命令（`im_commands.py`），尚未成为独立 Runtime 处理器 |
 
 微信、QQ、飞书、钉钉和企业微信属于渠道 Adapter，不是独立 Agent。Adapter 负责连接、验签、身份绑定、消息去重和回复投递；每位运维人员的单聊对应独立 AgentSession，由同一个交互 Agent 处理。
 

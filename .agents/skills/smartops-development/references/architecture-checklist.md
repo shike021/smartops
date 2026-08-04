@@ -10,15 +10,24 @@
 
 | Agent type | Boundary | Current integration |
 |---|---|---|
-| `supervisor` | Sequence tasks and recover workflows | Contract only; not registered |
+| `supervisor` | Sequence diagnosis workflows and recover them | Registered; deterministic incident-diagnosis state machine |
 | `observation` | Collect asset evidence | Registered; collection worker executes SSH reads |
-| `detection` | Match evidence and persist incidents | Registered; only emits diagnosis when a handler exists |
-| `diagnosis` | Produce structured AI analysis | Contract/model support exists; handler not registered |
+| `detection` | Match evidence and persist incidents | Registered; routes `detection.completed` to Supervisor |
+| `diagnosis` | Produce structured AI analysis | Registered when persisted license grants `ai_analysis` in `diagnosis`/`active` mode; read-only R0, validated locally and at the Cloud |
 | `approval` | Apply risk policy and wait for human decision | Registered; takeover only in `active` |
 | `execution_verification` | Revalidate approval and dispatch verified actions | Registered; takeover only in `active` |
 | `interaction` | Normalize direct-message commands and replies | Legacy IM service exists; Agent handler not registered |
 
 Agent availability is defined by dispatcher registration, not by the presence of a source file or schema.
+
+Diagnosis and Supervisor compose as one durable workflow: Detection publishes
+`detection.completed`; the deterministic Supervisor state machine consumes it and
+creates bounded `diagnosis`/`observation` child tasks (never approval/execution);
+Diagnosis requests at most two supplementary Observation rounds and persists a
+final `AIAnalysisRecord`; only the newest final analysis for the current evidence
+revision is eligible for manual approval. The Scheduler reconciles unconsumed
+`detection`/`diagnosis`/`observation` events into idempotent Supervisor tasks
+before dispatch.
 
 ## Durable Identity
 
