@@ -14,6 +14,7 @@ from center.backend.app.agents.memory import (
     AssetMemoryRepository,
     AssetMemoryWrite,
 )
+from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.models import AssetMemory, Base
 
 
@@ -285,6 +286,7 @@ class TestAssetMemoryWriteToDB:
             source_object_type="diagnosis_task",
             source_object_id="diag_001",
         )
+        assert_no_secret_material(entry.model_dump(), path="asset_memory")
         memory = repo.write(entry)
         assert memory.memory_id is not None
         assert memory.asset_id == "asset_001"

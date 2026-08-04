@@ -38,7 +38,7 @@ def execute_playbook(
     playbook_root: Path | None = None,
     phase_callback: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
-    playbook = _load_default_playbook(playbook_id, playbook_root=playbook_root)
+    playbook = load_registered_playbook(playbook_id, playbook_root=playbook_root)
     results: list[CommandResult] = []
     rendered_commands = iter(playbook.render_commands(params))
     for phase, steps in (
@@ -79,6 +79,14 @@ def list_playbook_metadata(playbook_root: Path | None = None) -> list[dict[str, 
                 "audit_category": "只读验证" if is_read_only else "服务变更",
                 "safety_summary": "需人工审批，执行后记录验证结果" if playbook.requires_approval else "无需审批",
                 "default_params": {name: schema.default for name, schema in playbook.params.items()},
+                "param_schema": {
+                    name: {
+                        "type": schema.type,
+                        "allowed": list(schema.allowed),
+                        "default": schema.default,
+                    }
+                    for name, schema in playbook.params.items()
+                },
             }
         )
     return items
@@ -93,7 +101,7 @@ def unavailable_playbook_executor(command: str, timeout: int) -> CommandResult:
     )
 
 
-def _load_default_playbook(playbook_id: str, playbook_root: Path | None = None):
+def load_registered_playbook(playbook_id: str, playbook_root: Path | None = None):
     root = playbook_root or Path(__file__).resolve().parents[4] / "playbooks"
     for path in root.glob("**/*.yaml"):
         raw = yaml.safe_load(path.read_text()) or {}

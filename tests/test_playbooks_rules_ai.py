@@ -10,6 +10,7 @@ from aiops_common.ai_context import AIDataPolicy, build_incident_context
 from aiops_common.playbooks import PlaybookError, load_playbook
 from aiops_common.rules import LogEvent, RuleEngine, default_rules
 from center.backend.app.analyzer.provider import AIProviderConfig, OpenAICompatibleProvider
+from center.backend.app.action.playbook_executor import load_registered_playbook
 
 
 def test_playbook_loader_accepts_signed_r1_nginx_reload() -> None:
@@ -51,6 +52,13 @@ def test_playbook_loader_accepts_signed_r1_nginx_reload() -> None:
         "systemctl reload nginx",
         "systemctl is-active nginx",
     ]
+
+
+def test_registered_playbook_loader_returns_validated_playbook() -> None:
+    playbook = load_registered_playbook("nginx_config_test")
+
+    assert playbook.id == "nginx_config_test"
+    assert playbook.risk_level == "R1"
 
 
 def test_playbook_loader_accepts_signed_r1_caddy_reload_with_fixed_params() -> None:

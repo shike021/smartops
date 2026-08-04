@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from center.backend.app.models import AssetMemory
+from aiops_common.safe_text import assert_no_secret_material
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -32,24 +32,8 @@ MAX_EXECUTION_RESULTS = 5
 MAX_CONTEXT_CHARS = 8000
 MAX_SUPERSEDED_PER_ASSET = 50
 
-# Secret patterns: reject PEM, Bearer tokens, API key patterns, password fields
-_SECRET_PATTERNS = [
-    (re.compile(r"-----BEGIN\s+(RSA|EC|DSA|OPENSSH|PGP)\s+PRIVATE\s+KEY", re.IGNORECASE), "PEM"),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{8,}", re.IGNORECASE), "Bearer"),
-    (re.compile(r"api_key\s*[=:]\s*[A-Za-z0-9_\-]{10,}", re.IGNORECASE), "API key"),
-    (re.compile(r"(password|passwd|private_key|token|secret)\s*[=:]\s*\S{4,}", re.IGNORECASE), "credential field"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "API key"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b", re.IGNORECASE), "access token"),
-    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b", re.IGNORECASE), "access token"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "cloud access key"),
-    (re.compile(r"\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b"), "JWT"),
-]
-
-
 def _scan_for_secrets(text: str) -> None:
-    for pattern, label in _SECRET_PATTERNS:
-        if pattern.search(text):
-            raise ValueError(f"Summary 包含疑似{label}凭据，拒绝写入")
+    assert_no_secret_material(text, path="Summary")
 
 
 # ---------------------------------------------------------------------------
