@@ -14,6 +14,7 @@ from aiops_common.agent_contracts import (
     InteractionDecision,
     SupervisorDecision,
 )
+from aiops_common.diagnosis_instructions import diagnosis_system_prompt
 
 
 CloudAITransport = Callable[[str, dict[str, str], dict[str, Any], int], dict[str, Any]]
@@ -96,6 +97,7 @@ class OpenAICompatibleCloudAIProvider:
             response_payload,
             workload,
             strict_validation=strict_validation,
+            context=context,
         )
         return parsed, _usage(response_payload)
 
@@ -147,15 +149,10 @@ def _system_prompt(workload: AgentWorkload) -> str:
             "You cannot output command text or perform actions directly."
         )
     if workload == "incident_diagnosis":
-        return (
-            f"{base}\n"
-            "You are an incident diagnosis agent. Analyze the provided incident context, log events, "
-            "asset capabilities, and asset memory. Produce a structured diagnosis with: summary, "
-            "severity, confidence, possible_causes, evidence references, suggested_actions, "
-            "recommended_playbooks, and needs_action. If more observation is needed, include "
-            "requested_observation with a valid template_id. Suggested actions are limited to "
-            "observe, review, and playbook — never commands."
-        )
+        # The stable, versioned diagnosis contract is byte-stable and contains
+        # no incident data; capability and dynamic evidence stay in the user
+        # JSON message only.
+        return diagnosis_system_prompt()
     if workload == "operator_interaction":
         return (
             f"{base}\n"
@@ -178,25 +175,110 @@ def _parse_and_validate(
     workload: AgentWorkload,
     *,
     strict_validation: bool = False,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """从上游响应中提取 JSON 并用对应 Pydantic 模型校验。
 
-    校验失败时回退到旧的 normalize_cloud_ai_analysis 以保证向后兼容，
-    同时记录审计日志。
+    校验失败时回退到旧的 normalize_cloud_ai_analysis 以保证向后兼容；
+    strict 校验（Agent 请求）失败即失败关闭，不回退。
     """
     content_obj = _extract_content(payload)
     response_type = _WORKLOAD_RESPONSE_TYPE.get(workload)
     if response_type is not None:
         try:
             validated = response_type.model_validate(content_obj)
-            return validated.model_dump()
+            result = validated.model_dump()
         except Exception as exc:
             if strict_validation:
                 raise CloudAIProviderError(
                     "managed AI structured response validation failed",
                     retryable=False,
                 ) from exc
+            return normalize_cloud_ai_analysis(payload)
+        if strict_validation and workload == "incident_diagnosis":
+            try:
+                _validate_diagnosis_quality(result, context or {})
+            except CloudAIProviderError:
+                raise
+            except Exception as exc:
+                raise CloudAIProviderError(
+                    "managed AI diagnosis quality validation failed",
+                    retryable=False,
+                ) from exc
+        return result
     return normalize_cloud_ai_analysis(payload)
+
+
+def _validate_diagnosis_quality(decision: dict[str, Any], context: dict[str, Any]) -> None:
+    """Deterministic response-quality checks for ``incident_diagnosis``.
+
+    Runs under strict validation for agent-originated requests and only when the
+    sent context is a real ``DiagnosisContext`` (carries ``dynamic_evidence``).
+    Rejects credential echo, fabricated evidence references, and observation
+    requests outside the incident scope or unknown templates.
+    """
+    from aiops_common.safe_text import assert_no_secret_material
+
+    assert_no_secret_material(decision, path="diagnosis_result")
+    dynamic = context.get("dynamic_evidence")
+    if not isinstance(dynamic, dict) or "events" not in dynamic:
+        return
+    events = dynamic.get("events") or []
+    allowed_evidence = {
+        str(item.get("evidence_id"))
+        for item in events
+        if isinstance(item, dict) and item.get("evidence_id")
+    }
+    assets = dynamic.get("assets") or []
+    asset_types = {
+        str(item.get("asset_id")): str(item.get("asset_type"))
+        for item in assets
+        if isinstance(item, dict) and item.get("asset_id")
+    }
+    cited = [
+        str(item.get("evidence_id"))
+        for item in (decision.get("evidence") or [])
+        if isinstance(item, dict) and item.get("evidence_id")
+    ]
+    unknown = sorted(set(cited) - allowed_evidence)
+    if unknown:
+        raise CloudAIProviderError(
+            "diagnosis cited evidence outside the supplied context",
+            retryable=False,
+        )
+    capabilities = context.get("capabilities")
+    if not isinstance(capabilities, dict):
+        return
+    templates = {
+        str(item.get("template_id")): item
+        for item in (capabilities.get("observation_templates") or [])
+        if isinstance(item, dict) and item.get("template_id")
+    }
+    requested = decision.get("requested_observation")
+    if not isinstance(requested, dict):
+        return
+    template_id = str(requested.get("template_id") or "")
+    template = templates.get(template_id)
+    if template is None:
+        raise CloudAIProviderError(
+            "diagnosis requested an unregistered observation template",
+            retryable=False,
+        )
+    requested_assets = [str(asset_id) for asset_id in (requested.get("asset_ids") or [])]
+    if not requested_assets or not set(requested_assets).issubset(set(asset_types)):
+        raise CloudAIProviderError(
+            "diagnosis requested observation outside the incident asset scope",
+            retryable=False,
+        )
+    target_types = {
+        str(target_type)
+        for target_type in (template.get("target_asset_types") or [])
+    }
+    if any(asset_types.get(asset_id) not in target_types for asset_id in requested_assets):
+        raise CloudAIProviderError(
+            "observation template is incompatible with a requested asset",
+            retryable=False,
+        )
 
 
 def _extract_content(payload: dict[str, Any]) -> dict[str, Any]:
