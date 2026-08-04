@@ -403,7 +403,8 @@ class InteractionAgent:
                 runtime_mode=runtime_mode,
             )
         idempotency_key = (
-            f"incident:{incident_id}:revision:{incident.evidence_revision}:diagnosis:0"
+            f"session:{agent_session.session_id}:incident:{incident_id}:revision:"
+            f"{incident.evidence_revision}:diagnosis:0"
         )
         from center.backend.app.models import AgentTask
 

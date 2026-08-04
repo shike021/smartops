@@ -155,7 +155,10 @@ class SupervisorStateRepository:
             agent_type="diagnosis",
             objective=f"诊断事件 {incident_id}",
             input_refs=input_refs,
-            idempotency_key=f"incident:{incident_id}:revision:{evidence_revision}:diagnosis:{diagnosis_round}",
+            idempotency_key=(
+                f"session:{runtime_session.session_id}:incident:{incident_id}:"
+                f"revision:{evidence_revision}:diagnosis:{diagnosis_round}"
+            ),
         )
 
     def _enqueue_observation(
@@ -208,7 +211,10 @@ class SupervisorStateRepository:
                 "purpose": "diagnosis_followup",
                 "requested_checks": [],
             },
-            idempotency_key=f"incident:{incident_id}:revision:{evidence_revision}:observation:{observation_round}",
+            idempotency_key=(
+                f"session:{runtime_session.session_id}:incident:{incident_id}:"
+                f"revision:{evidence_revision}:observation:{observation_round}"
+            ),
         )
 
     def _append_transitioned_event(

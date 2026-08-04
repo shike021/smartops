@@ -419,7 +419,8 @@ class TestDetectionAgent:
             assert len(diagnosis_tasks) == 1
             diag_task_id_1 = diagnosis_tasks[0].task_id
             assert diagnosis_tasks[0].idempotency_key == (
-                f"incident:{result1.output_summary['incident_id']}:revision:1:diagnosis:0"
+                f"session:{runtime_session.session_id}:incident:"
+                f"{result1.output_summary['incident_id']}:revision:1:diagnosis:0"
             )
             # Second detection with same evidence should create no new diagnosis task
             session.flush()

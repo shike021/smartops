@@ -1231,7 +1231,7 @@ def _wake_durable_diagnosis(session: Session, repository: IncidentRepository, in
             runtime_mode=configured_agent_runtime_mode(),
         )
     idempotency_key = (
-        f"incident:{incident.incident_id}:revision:"
+        f"session:{agent_session.session_id}:incident:{incident.incident_id}:revision:"
         f"{incident.evidence_revision}:diagnosis:0"
     )
     existing_task = session.scalar(

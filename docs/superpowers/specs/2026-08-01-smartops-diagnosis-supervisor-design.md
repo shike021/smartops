@@ -186,8 +186,12 @@ Add timeline events:
 Idempotency keys:
 
 - Supervisor projection: `supervisor:{session_id}:event:{event_id}`.
-- Diagnosis task: `incident:{incident_id}:revision:{revision}:diagnosis:{round}`.
-- Observation task: `incident:{incident_id}:revision:{revision}:observation:{round}`.
+- Diagnosis task: `session:{session_id}:incident:{incident_id}:revision:{revision}:diagnosis:{round}`.
+- Observation task: `session:{session_id}:incident:{incident_id}:revision:{revision}:observation:{round}`.
+
+The `session_id` scope prevents cross-session reuse: manual/IM wake and the
+Supervisor share the same key shape, and a later detection on a new session can
+never return an already-completed task from an earlier session.
 - Model request: stable per Diagnosis task.
 - Analysis record: unique model request ID.
 

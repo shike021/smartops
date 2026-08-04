@@ -214,7 +214,9 @@ def test_detection_completed_creates_first_diagnosis_round(session: Session) -> 
     assert output["child_agent"] == "diagnosis"
     diagnosis_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
     assert diagnosis_task is not None
-    assert diagnosis_task.idempotency_key == "incident:inc_sup:revision:3:diagnosis:0"
+    assert diagnosis_task.idempotency_key == (
+        f"session:{runtime_session.session_id}:incident:inc_sup:revision:3:diagnosis:0"
+    )
     assert diagnosis_task.input_refs == {
         "incident_id": "inc_sup",
         "evidence_revision": 3,
@@ -285,7 +287,9 @@ def test_observation_request_creates_observation_task(session: Session) -> None:
     assert output["child_agent"] == "observation"
     observation_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "observation"))
     assert observation_task is not None
-    assert observation_task.idempotency_key == "incident:inc_sup:revision:3:observation:1"
+    assert observation_task.idempotency_key == (
+        f"session:{runtime_session.session_id}:incident:inc_sup:revision:3:observation:1"
+    )
     assert observation_task.input_refs == {
         "asset_ids": ["asset_web"],
         "template_id": "nginx_basic_collect",
@@ -336,7 +340,9 @@ def test_observation_completion_creates_next_diagnosis_round(session: Session) -
     assert output["child_agent"] == "diagnosis"
     diagnosis_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
     assert diagnosis_task is not None
-    assert diagnosis_task.idempotency_key == "incident:inc_sup:revision:3:diagnosis:1"
+    assert diagnosis_task.idempotency_key == (
+        f"session:{runtime_session.session_id}:incident:inc_sup:revision:3:diagnosis:1"
+    )
     assert diagnosis_task.input_refs["prior_observation_event_id"] == event_id
 
 
@@ -352,7 +358,9 @@ def test_observation_failure_also_feeds_next_diagnosis_round(session: Session) -
     assert output["diagnosis_round"] == 2
     diagnosis_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
     assert diagnosis_task is not None
-    assert diagnosis_task.idempotency_key == "incident:inc_sup:revision:3:diagnosis:2"
+    assert diagnosis_task.idempotency_key == (
+        f"session:{runtime_session.session_id}:incident:inc_sup:revision:3:diagnosis:2"
+    )
 
 
 def test_duplicate_event_is_idempotent(session: Session) -> None:
@@ -544,6 +552,40 @@ def test_supervisor_rejects_event_invalid_for_stage(session: Session) -> None:
         _run_supervisor(session, event_id, session_id=runtime_session.session_id)
 
 
+def test_diagnosis_idempotency_key_is_session_scoped(session: Session) -> None:
+    runtime_a = _runtime_session(session)
+    runtime_b = _runtime_session(session)
+    # A manually woken diagnosis in session A uses the unscoped legacy key.
+    manual_task = AgentRuntimeRepository(session).enqueue_task(
+        runtime_a.session_id,
+        "diagnosis",
+        "手动诊断",
+        {"incident_id": "inc_sup", "evidence_revision": 3, "diagnosis_round": 0},
+        "incident:inc_sup:revision:3:diagnosis:0",
+    )
+    event_id = _append_event(
+        session,
+        runtime_b.session_id,
+        "detection.completed",
+        _detection_payload(),
+    )
+
+    output = _run_supervisor(session, event_id, session_id=runtime_b.session_id)
+
+    assert output["stage"] == "diagnosing"
+    diagnosis_tasks = list(
+        session.scalars(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
+    )
+    assert len(diagnosis_tasks) == 2
+    supervisor_diag = next(
+        task for task in diagnosis_tasks if task.session_id == runtime_b.session_id
+    )
+    assert supervisor_diag.idempotency_key == (
+        f"session:{runtime_b.session_id}:incident:inc_sup:revision:3:diagnosis:0"
+    )
+    assert manual_task.task_id != supervisor_diag.task_id
+
+
 def test_new_evidence_revision_resets_in_flight_workflow(session: Session) -> None:
     runtime_session = _runtime_session(session)
     _seed_state(session, runtime_session.session_id, stage="awaiting_operator", diagnosis_round=0)
@@ -568,7 +610,9 @@ def test_new_evidence_revision_resets_in_flight_workflow(session: Session) -> No
     assert output["diagnosis_round"] == 0
     diagnosis_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
     assert diagnosis_task is not None
-    assert diagnosis_task.idempotency_key == "incident:inc_sup:revision:4:diagnosis:0"
+    assert diagnosis_task.idempotency_key == (
+        f"session:{runtime_session.session_id}:incident:inc_sup:revision:4:diagnosis:0"
+    )
 
 
 def test_supervisor_publishes_transitioned_event(session: Session) -> None:
