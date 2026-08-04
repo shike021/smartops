@@ -299,7 +299,34 @@ def publish_observation_event(
     )
     run.agent_event_published_at = _aware_utc(now or datetime.now(timezone.utc))
     session.commit()
+    _route_observation_completion(session, run)
     return True
+
+
+def _route_observation_completion(session: Session, run: CollectionRun) -> None:
+    """Project an observation result into a Supervisor task when part of a
+    diagnosis workflow. The reconciler's own state check keeps a plain
+    scheduled observation (no Supervisor state) from being routed."""
+    from center.backend.app.agents.supervisor_reconciler import route_supervisor_event
+
+    if run.agent_event_id is None:
+        return
+    try:
+        route_supervisor_event(session, run.agent_event_id)
+    except Exception:
+        session.rollback()
+        record_audit(
+            session,
+            "supervisor_route_failed",
+            {
+                "run_id": run.run_id,
+                "agent_event_id": run.agent_event_id,
+            },
+            source="worker",
+            result="failed",
+            summary="Supervisor 路由失败",
+        )
+        session.commit()
 
 
 def recover_observation_events(session: Session) -> list[str]:

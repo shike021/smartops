@@ -544,6 +544,33 @@ def test_supervisor_rejects_event_invalid_for_stage(session: Session) -> None:
         _run_supervisor(session, event_id, session_id=runtime_session.session_id)
 
 
+def test_new_evidence_revision_resets_in_flight_workflow(session: Session) -> None:
+    runtime_session = _runtime_session(session)
+    _seed_state(session, runtime_session.session_id, stage="awaiting_operator", diagnosis_round=0)
+    # Detection binds the new revision onto the session before routing.
+    runtime_session.evidence_revision = 4
+    session.commit()
+    event_id = _append_event(
+        session,
+        runtime_session.session_id,
+        "detection.completed",
+        {
+            "incident_id": "inc_sup",
+            "evidence_revision": 4,
+            "severity": "critical",
+            "outcome": "updated",
+        },
+    )
+
+    output = _run_supervisor(session, event_id, session_id=runtime_session.session_id)
+
+    assert output["stage"] == "diagnosing"
+    assert output["diagnosis_round"] == 0
+    diagnosis_task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
+    assert diagnosis_task is not None
+    assert diagnosis_task.idempotency_key == "incident:inc_sup:revision:4:diagnosis:0"
+
+
 def test_supervisor_publishes_transitioned_event(session: Session) -> None:
     runtime_session = _runtime_session(session)
     event_id = _append_event(session, runtime_session.session_id, "detection.completed", _detection_payload())

@@ -39,9 +39,12 @@ def transition_for(state: Any, event: Any) -> SupervisorTransition:
     """
     stage = state.stage
     event_type = event.event_type
+    if event_type == "detection.completed":
+        # A detection completion always (re)starts a diagnosis round for the
+        # current incident evidence revision; a newer revision resets an
+        # in-flight workflow to a fresh round zero.
+        return SupervisorTransition(stage="diagnosing", diagnosis_round=0, child="diagnosis")
     if stage == "detected":
-        if event_type == "detection.completed":
-            return SupervisorTransition(stage="diagnosing", diagnosis_round=0, child="diagnosis")
         raise SupervisorTransitionError(
             f"event is not valid for the current supervisor stage: {event_type} in {stage}"
         )

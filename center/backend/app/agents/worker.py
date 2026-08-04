@@ -159,7 +159,9 @@ def get_agent_dispatcher(
         "detection",
         DetectionAgent(
             session,
-            diagnosis_enabled=lambda: dispatcher.has_handler("diagnosis"),
+            supervisor_enabled=lambda: (
+                dispatcher.has_handler("supervisor") and dispatcher.has_handler("diagnosis")
+            ),
         ),
     )
     return dispatcher

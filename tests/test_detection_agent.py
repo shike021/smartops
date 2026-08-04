@@ -255,7 +255,7 @@ class TestDetectionAgent:
             result2 = agent2.run(task2)
             assert result2.output_summary["outcome"] == "duplicate"
             assert result2.output_summary["evidence_revision"] == 1
-            assert result2.output_summary["diagnosis_task_id"] is None
+            assert result2.output_summary["supervisor_task_id"] is None
             incident = session.get(Incident, incident_id)
             assert incident.evidence_revision == 1
 
@@ -284,7 +284,7 @@ class TestDetectionAgent:
             task1 = repository.claim_task(task1.task_id)
             result1 = DetectionAgent(
                 session,
-                diagnosis_enabled=lambda: True,
+                supervisor_enabled=lambda: True,
             ).run(task1)
             assert result1.output_summary["outcome"] == "created"
             incident_id = result1.output_summary["incident_id"]
@@ -309,11 +309,11 @@ class TestDetectionAgent:
             task2 = repository.claim_task(task2.task_id)
             result2 = DetectionAgent(
                 session,
-                diagnosis_enabled=lambda: True,
+                supervisor_enabled=lambda: True,
             ).run(task2)
             assert result2.output_summary["outcome"] == "updated"
             assert result2.output_summary["evidence_revision"] == 2
-            assert result2.output_summary["diagnosis_task_id"] is not None
+            assert result2.output_summary["supervisor_task_id"] is not None
             incident = session.get(Incident, incident_id)
             assert incident.evidence_revision == 2
 
@@ -342,7 +342,7 @@ class TestDetectionAgent:
             task1 = repository.claim_task(task1.task_id)
             result1 = DetectionAgent(
                 session,
-                diagnosis_enabled=lambda: True,
+                supervisor_enabled=lambda: True,
             ).run(task1)
             assert result1.output_summary["outcome"] == "created"
             incident_id = result1.output_summary["incident_id"]
@@ -377,6 +377,8 @@ class TestDetectionAgent:
             assert result2.output_summary["evidence_revision"] == 2
 
     def test_single_diagnosis_task_per_evidence_revision(self) -> None:
+        from center.backend.app.agents.supervisor import SupervisorAgent
+
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
@@ -398,14 +400,27 @@ class TestDetectionAgent:
                 "detection:one_diag:1",
             )
             task1 = repository.claim_task(task1.task_id)
-            diagnosis_agent = DetectionAgent(
+            detection_agent = DetectionAgent(
                 session,
-                diagnosis_enabled=lambda: True,
+                supervisor_enabled=lambda: True,
             )
-            result1 = diagnosis_agent.run(task1)
+            result1 = detection_agent.run(task1)
             assert result1.output_summary["outcome"] == "created"
-            diag_task_id_1 = result1.output_summary["diagnosis_task_id"]
-            assert diag_task_id_1 is not None
+            supervisor_task_id = result1.output_summary["supervisor_task_id"]
+            assert supervisor_task_id is not None
+            # The Supervisor creates the first diagnosis task for revision 1.
+            supervisor_task = session.get(AgentTask, supervisor_task_id)
+            claimed_supervisor = repository.claim_task(supervisor_task.task_id)
+            assert claimed_supervisor is not None
+            SupervisorAgent(session).run(claimed_supervisor)
+            diagnosis_tasks = session.scalars(
+                select(AgentTask).where(AgentTask.agent_type == "diagnosis")
+            ).all()
+            assert len(diagnosis_tasks) == 1
+            diag_task_id_1 = diagnosis_tasks[0].task_id
+            assert diagnosis_tasks[0].idempotency_key == (
+                f"incident:{result1.output_summary['incident_id']}:revision:1:diagnosis:0"
+            )
             # Second detection with same evidence should create no new diagnosis task
             session.flush()
             task2 = repository.enqueue_task(
@@ -416,10 +431,10 @@ class TestDetectionAgent:
                 "detection:one_diag:2",
             )
             task2 = repository.claim_task(task2.task_id)
-            result2 = diagnosis_agent.run(task2)
+            result2 = detection_agent.run(task2)
             assert result2.output_summary["outcome"] == "duplicate"
-            assert result2.output_summary["diagnosis_task_id"] is None
-            # Verify only one diagnosis task exists
+            assert result2.output_summary["supervisor_task_id"] is None
+            # Verify still only one diagnosis task exists
             diagnosis_tasks = session.scalars(
                 select(AgentTask).where(
                     AgentTask.agent_type == "diagnosis"
@@ -471,7 +486,7 @@ class TestDetectionAgent:
             result = DetectionAgent(session).run(task)
             # Incident should be created, but no diagnosis task
             assert result.output_summary["outcome"] == "created"
-            assert result.output_summary["diagnosis_task_id"] is None
+            assert result.output_summary["supervisor_task_id"] is None
 
     def test_off_mode_does_not_create_diagnosis_task(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
@@ -496,7 +511,7 @@ class TestDetectionAgent:
             )
             task = repository.claim_task(task.task_id)
             result = DetectionAgent(session).run(task)
-            assert result.output_summary["diagnosis_task_id"] is None
+            assert result.output_summary["supervisor_task_id"] is None
 
     def test_registered_runtime_without_diagnosis_handler_does_not_enqueue_orphan_task(self) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
@@ -521,12 +536,12 @@ class TestDetectionAgent:
             result = get_agent_dispatcher(session).dispatch(task)
 
             assert result.output_summary["outcome"] == "created"
-            assert result.output_summary["diagnosis_task_id"] is None
+            assert result.output_summary["supervisor_task_id"] is None
             assert session.scalars(
                 select(AgentTask).where(AgentTask.agent_type == "diagnosis")
             ).all() == []
 
-    def test_diagnosis_enqueue_failure_is_persisted_in_tool_audit(self, monkeypatch) -> None:
+    def test_supervisor_enqueue_failure_is_persisted_in_tool_audit(self, monkeypatch) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
@@ -547,18 +562,18 @@ class TestDetectionAgent:
             task = repository.claim_task(task.task_id)
             original_enqueue = AgentRuntimeRepository.enqueue_task
 
-            def fail_diagnosis_enqueue(self, *args, **kwargs):
+            def fail_supervisor_enqueue(self, *args, **kwargs):
                 agent_type = kwargs.get("agent_type") or args[1]
-                if agent_type == "diagnosis":
-                    raise RuntimeError("diagnosis queue unavailable")
+                if agent_type == "supervisor":
+                    raise RuntimeError("supervisor queue unavailable")
                 return original_enqueue(self, *args, **kwargs)
 
-            monkeypatch.setattr(AgentRuntimeRepository, "enqueue_task", fail_diagnosis_enqueue)
+            monkeypatch.setattr(AgentRuntimeRepository, "enqueue_task", fail_supervisor_enqueue)
 
             with pytest.raises(ToolExecutionError, match="tool handler failed"):
                 DetectionAgent(
                     session,
-                    diagnosis_enabled=lambda: True,
+                    supervisor_enabled=lambda: True,
                 ).run(task)
 
             audit = session.scalar(

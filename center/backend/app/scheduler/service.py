@@ -102,6 +102,11 @@ def _scheduled_agent_runtime() -> None:
     try:
         with SessionLocal() as session:
             try:
+                from center.backend.app.agents.supervisor_reconciler import (
+                    reconcile_supervisor_events,
+                )
+
+                reconcile_supervisor_events(session)
                 dispatch_agent_tasks(session, datetime.now(timezone.utc), enqueue_agent_task)
             except Exception as exc:
                 session.rollback()
