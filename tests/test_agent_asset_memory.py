@@ -169,6 +169,25 @@ class TestAssetMemoryWrite:
                 source_object_id="diag_005",
             )
 
+    def test_rejects_bare_token_value(self) -> None:
+        with pytest.raises(ValidationError):
+            AssetMemoryWrite(
+                asset_id="asset_001",
+                category="diagnosis_summary",
+                summary="回调返回 token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+                confidence=0.5,
+                source_session_id="ags_test",
+                source_object_type="diagnosis_task",
+                source_object_id="diag_005",
+            )
+
+    def test_redact_secret_material_redacts_bare_token(self) -> None:
+        from aiops_common.safe_text import redact_secret_material
+
+        redacted = redact_secret_material("回调返回 token: eyJhbGciOiJIUzI1NiJ9 secret_value")
+        assert "eyJhbGciOiJIUzI1NiJ9" not in redacted
+        assert "[REDACTED]" in redacted
+
     def test_confidence_range(self) -> None:
         with pytest.raises(ValidationError):
             AssetMemoryWrite(

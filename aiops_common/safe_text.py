@@ -24,7 +24,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+\-/=]{8,}", re.IGNORECASE), "Bearer token"),
     (
         re.compile(
-            r"\b(?:api_?key|password|passwd|private_?key|access_?token|secret)"
+            r"\b(?:api_?key|password|passwd|private_?key|access_?token|secret|token)"
             r"\s*[=:]\s*[^\s,;]{4,}",
             re.IGNORECASE,
         ),
