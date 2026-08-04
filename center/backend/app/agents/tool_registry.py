@@ -149,7 +149,13 @@ class ToolRegistry:
             raise ToolExecutionError(
                 f"tool handler failed: {error_category}",
                 category=error_category,
-                retryable=error_category not in {"ValidationError", "ValueError"},
+                retryable=bool(
+                    getattr(
+                        exc,
+                        "retryable",
+                        error_category not in {"ValidationError", "ValueError"},
+                    )
+                ),
             ) from None
 
         if result.status != "success":
@@ -527,7 +533,7 @@ def _input_hash(payload: dict[str, Any]) -> str:
 
 
 def _error_category(exc: Exception) -> str:
-    category = type(exc).__name__
+    category = str(getattr(exc, "category", type(exc).__name__))
     return category if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", category) else "ToolError"
 
 
