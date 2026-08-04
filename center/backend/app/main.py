@@ -1185,6 +1185,76 @@ def _set_collection_job_enabled(job_id: str, enabled: bool, session: Session) ->
     return collection_job_to_dict(job)
 
 
+def _latest_display_analysis(repository: IncidentRepository, incident: Any) -> Any:
+    """Select the analysis shown in the incident detail.
+
+    In effective ``diagnosis``/``active`` mode only the newest final analysis
+    for the current evidence revision is eligible; ``off``/``shadow`` keeps the
+    legacy latest-analysis behavior.
+    """
+    if configured_agent_runtime_mode() in {"diagnosis", "active"}:
+        return repository.latest_final_analysis(incident)
+    return repository.latest_analysis(incident.incident_id)
+
+
+def _wake_durable_diagnosis(session: Session, repository: IncidentRepository, incident: Any) -> dict[str, Any]:
+    """Wake the durable diagnosis workflow instead of a parallel legacy analysis.
+
+    Returns the newest final analysis when present; otherwise creates or finds
+    the incident's agent session and enqueues an idempotent round-zero diagnosis
+    task. No approval or execution is created here.
+    """
+    from center.backend.app.models import AgentSession, AgentTask
+
+    existing = repository.latest_final_analysis(incident)
+    if existing is not None:
+        return analysis_to_dict(existing)
+    runtime = AgentRuntimeRepository(session)
+    agent_session = session.scalar(
+        select(AgentSession)
+        .where(
+            AgentSession.incident_id == incident.incident_id,
+            AgentSession.runtime_mode.in_({"diagnosis", "active"}),
+        )
+        .order_by(AgentSession.created_at.desc(), AgentSession.session_id.desc())
+        .limit(1)
+    )
+    if agent_session is None:
+        agent_session = runtime.create_session(
+            kind="incident_diagnosis",
+            goal=f"诊断事件 {incident.incident_id}",
+            trigger_source="manual",
+            incident_id=incident.incident_id,
+            asset_ids=incident.asset_ids or [],
+            evidence_revision=incident.evidence_revision,
+            runtime_mode=configured_agent_runtime_mode(),
+        )
+    idempotency_key = (
+        f"incident:{incident.incident_id}:revision:"
+        f"{incident.evidence_revision}:diagnosis:0"
+    )
+    existing_task = session.scalar(
+        select(AgentTask).where(AgentTask.idempotency_key == idempotency_key)
+    )
+    task = existing_task or runtime.enqueue_task(
+        session_id=agent_session.session_id,
+        agent_type="diagnosis",
+        objective=f"诊断事件 {incident.incident_id}",
+        input_refs={
+            "incident_id": incident.incident_id,
+            "evidence_revision": incident.evidence_revision,
+            "diagnosis_round": 0,
+        },
+        idempotency_key=idempotency_key,
+    )
+    return {
+        "incident_id": incident.incident_id,
+        "status": "queued",
+        "message": "诊断已受理，后台分析进行中",
+        "diagnosis_task_id": task.task_id,
+    }
+
+
 @app.get("/api/incidents")
 def list_incidents(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
     repository = IncidentRepository(session)
@@ -1203,7 +1273,7 @@ def get_incident(incident_id: str, session: Session = Depends(get_session)) -> d
     incident = repository.get(incident_id)
     if incident is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
-    return incident_to_dict(incident, repository.latest_analysis(incident_id))
+    return incident_to_dict(incident, _latest_display_analysis(repository, incident))
 
 
 @app.post("/api/incidents/{incident_id}/analyze")
@@ -1214,10 +1284,16 @@ def analyze_incident(
     ai_provider: AIAnalysisProvider | None = Depends(get_ai_provider),
 ) -> dict[str, Any]:
     _require_capability("ai_analysis", session)
+    repository = IncidentRepository(session)
+    if configured_agent_runtime_mode() in {"diagnosis", "active"}:
+        incident = repository.get(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
+        return _wake_durable_diagnosis(session, repository, incident)
     if ai_provider is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI provider is not configured")
     try:
-        return IncidentRepository(session).create_analysis(incident_id, payload.data_policy, ai_provider)
+        return repository.create_analysis(incident_id, payload.data_policy, ai_provider)
     except AIProviderError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 

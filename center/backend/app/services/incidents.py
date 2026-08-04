@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from aiops_common.ai_context import AIDataPolicy, build_incident_context
@@ -41,17 +41,64 @@ class IncidentRepository:
             .limit(1)
         )
 
+    def latest_final_analysis(self, incident: Incident) -> AIAnalysisRecord | None:
+        """Newest final analysis for the incident's current evidence revision.
+
+        Intermediate, stale, and blocked diagnosis records are never eligible.
+        Legacy analyses created before provenance tracking carry a NULL
+        ``evidence_revision`` and remain usable in ``off``/``shadow``.
+        """
+        record = self.session.scalar(
+            select(AIAnalysisRecord)
+            .where(
+                AIAnalysisRecord.incident_id == incident.incident_id,
+                AIAnalysisRecord.is_final.is_(True),
+                AIAnalysisRecord.evidence_revision == incident.evidence_revision,
+            )
+            .order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
+            .limit(1)
+        )
+        if record is not None:
+            return record
+        has_provenance = self.session.scalar(
+            select(AIAnalysisRecord)
+            .where(
+                AIAnalysisRecord.incident_id == incident.incident_id,
+                AIAnalysisRecord.evidence_revision.is_not(None),
+            )
+            .limit(1)
+        )
+        if has_provenance is None:
+            return self.latest_analysis(incident.incident_id)
+        return None
+
     def latest_analyses_by_incident(self) -> dict[str, AIAnalysisRecord]:
         analyses: dict[str, AIAnalysisRecord] = {}
+        incidents = {item.incident_id: item for item in self.list()}
         records = self.session.scalars(
             select(AIAnalysisRecord).order_by(AIAnalysisRecord.created_at.desc(), AIAnalysisRecord.analysis_id.desc())
         )
+        seen: set[str] = set()
         for record in records:
-            analyses.setdefault(record.incident_id, record)
+            if record.incident_id in seen:
+                continue
+            if record.evidence_revision is not None:
+                incident = incidents.get(record.incident_id)
+                if (
+                    incident is None
+                    or not record.is_final
+                    or record.evidence_revision != incident.evidence_revision
+                ):
+                    continue
+            analyses[record.incident_id] = record
+            seen.add(record.incident_id)
         return analyses
 
     def ensure_approval_is_actionable(self, incident_id: str, playbook_id: str) -> None:
-        analysis = self.latest_analysis(incident_id)
+        incident = self.get(incident_id)
+        if incident is None:
+            raise ApprovalEligibilityError("事件不存在。")
+        analysis = self.latest_final_analysis(incident)
         if analysis is None:
             raise ApprovalEligibilityError("请先完成 AI 分析；当前事件没有可审批的处理建议。")
         payload = analysis.response_payload if isinstance(analysis.response_payload, dict) else {}
@@ -201,6 +248,37 @@ class ApprovalRepository:
         self.session.commit()
         self.session.refresh(approval)
         return approval
+
+    def set_status_if_pending(self, approval_request_id: str, status: str) -> tuple[ApprovalRequest, bool]:
+        """Compare-and-set a pending approval to ``status``.
+
+        Returns ``(approval, True)`` when the transition was applied, or
+        ``(current, False)`` when the approval was already decided so a replay
+        never re-executes the action.
+        """
+        result = self.session.execute(
+            update(ApprovalRequest)
+            .where(
+                ApprovalRequest.approval_request_id == approval_request_id,
+                ApprovalRequest.status == "pending",
+            )
+            .values(
+                status=status,
+                decided_at=datetime.utcnow(),
+                updated_at=datetime.utcnow(),
+            )
+            .execution_options(synchronize_session=False)
+            .returning(ApprovalRequest.approval_request_id)
+        )
+        if result.scalar_one_or_none() is None:
+            self.session.rollback()
+            return self.get(approval_request_id), False
+        self.session.commit()
+        self.session.expire_all()
+        approval = self.get(approval_request_id)
+        record_audit(self.session, "approval_status_changed", {"approval_request_id": approval_request_id, "status": status})
+        self.session.commit()
+        return approval, True
 
     def decide_public_approval(
         self,

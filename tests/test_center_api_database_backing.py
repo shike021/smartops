@@ -36,6 +36,7 @@ from center.backend.app.models import (
     WeeklyReport,
 )
 from center.backend.app.services.cloud_heartbeat import CloudHeartbeatResult
+from center.backend.app.services.incidents import ApprovalRepository
 from center.backend.app.services.licenses import CloudLicenseActivationError
 from center.backend.app.state import state
 
@@ -1910,6 +1911,133 @@ def test_event_center_exposes_ai_result_and_only_allows_actionable_approval() ->
         assert approval.status_code == 201
     finally:
         app.dependency_overrides.clear()
+
+
+def test_stale_or_intermediate_diagnosis_cannot_be_approved() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    state.license_claims = _active_claims()
+    state.last_heartbeat_at = datetime.now(timezone.utc)
+    try:
+        with session_factory() as session:
+            session.add(
+                Incident(
+                    incident_id="inc_prov",
+                    title="Nginx 故障",
+                    severity="high",
+                    status="open",
+                    asset_ids=[],
+                    evidence={"items": []},
+                    evidence_revision=2,
+                )
+            )
+            session.add(
+                AIAnalysisRecord(
+                    analysis_id="analysis_intermediate",
+                    incident_id="inc_prov",
+                    data_policy="controlled_raw",
+                    request_audit={},
+                    response_payload={"summary": "中间分析，证据不足", "needs_action": True},
+                    evidence_revision=2,
+                    is_final=False,
+                )
+            )
+            session.add(
+                AIAnalysisRecord(
+                    analysis_id="analysis_stale",
+                    incident_id="inc_prov",
+                    data_policy="controlled_raw",
+                    request_audit={},
+                    response_payload={
+                        "summary": "过期分析",
+                        "needs_action": True,
+                        "recommended_playbooks": [{"playbook_id": "nginx_reload"}],
+                    },
+                    evidence_revision=1,
+                    is_final=True,
+                )
+            )
+            session.commit()
+        client = TestClient(app)
+        payload = {
+            "playbook_id": "nginx_reload",
+            "risk_level": "R1",
+            "channel_id": "console",
+            "approval_group": "运维审批组",
+        }
+        intermediate = client.post("/api/incidents/inc_prov/approval-requests", json=payload)
+        assert intermediate.status_code == 409
+        assert "AI 分析" in intermediate.json()["detail"]
+
+        with session_factory() as session:
+            session.add(
+                AIAnalysisRecord(
+                    analysis_id="analysis_current",
+                    incident_id="inc_prov",
+                    data_policy="controlled_raw",
+                    request_audit={},
+                    response_payload={
+                        "summary": "当前最终分析",
+                        "needs_action": True,
+                        "suggested_actions": [
+                            {"kind": "playbook", "summary": "重载 Nginx", "playbook_id": "nginx_reload"}
+                        ],
+                        "recommended_playbooks": [{"playbook_id": "nginx_reload"}],
+                        "need_human_approval": True,
+                        "approval_required": True,
+                    },
+                    evidence_revision=2,
+                    is_final=True,
+                )
+            )
+            session.commit()
+        approved = client.post("/api/incidents/inc_prov/approval-requests", json=payload)
+        assert approved.status_code == 201
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_set_status_if_pending_is_compare_and_set() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session.add(
+            Incident(
+                incident_id="inc_cas",
+                title="CAS 测试事件",
+                severity="medium",
+                status="open",
+                asset_ids=[],
+                evidence={"items": []},
+            )
+        )
+        session.add(
+            ApprovalRequest(
+                approval_request_id="apr_cas",
+                incident_id="inc_cas",
+                playbook_id="nginx_reload",
+                risk_level="R1",
+                status="pending",
+                channel_id="console",
+                approval_group="ops",
+                params={},
+            )
+        )
+        session.commit()
+        repository = ApprovalRepository(session)
+        approval, applied = repository.set_status_if_pending("apr_cas", "approved")
+        assert applied is True
+        assert approval is not None and approval.status == "approved"
+        approval_again, applied_again = repository.set_status_if_pending("apr_cas", "rejected")
+        assert applied_again is False
+        assert approval_again is not None and approval_again.status == "approved"
+        assert session.scalar(select(ActionRun).where(ActionRun.approval_request_id == "apr_cas")) is None
 
 
 def test_console_approval_executes_playbook_and_writes_action_run() -> None:
