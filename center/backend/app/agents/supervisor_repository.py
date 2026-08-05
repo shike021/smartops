@@ -246,4 +246,41 @@ class SupervisorStateRepository:
         )
 
 
-__all__ = ["SupervisorStateRepository"]
+def ensure_supervisor_state(
+    session: Session,
+    session_id: str,
+    *,
+    stage: str = "diagnosing",
+) -> AgentSupervisorState:
+    """Get-or-create the diagnosis Supervisor projection for a session.
+
+    Manual/IM diagnosis wake seeds a ``diagnosing`` state so the Scheduler's
+    reconciler routes subsequent diagnosis/observation events (in particular a
+    supplementary observation request) instead of dropping them for lacking a
+    state.
+    """
+    state = session.get(AgentSupervisorState, session_id)
+    if state is not None:
+        return state
+    state = AgentSupervisorState(
+        session_id=session_id,
+        workflow_kind="incident_diagnosis",
+        stage=stage,
+        diagnosis_round=0,
+        max_diagnosis_rounds=2,
+        last_consumed_event_sequence=0,
+        version=1,
+    )
+    session.add(state)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        state = session.get(AgentSupervisorState, session_id)
+        if state is None:
+            raise
+    session.refresh(state)
+    return state
+
+
+__all__ = ["SupervisorStateRepository", "ensure_supervisor_state"]

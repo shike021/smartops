@@ -402,12 +402,14 @@ class InteractionAgent:
                 evidence_revision=incident.evidence_revision,
                 runtime_mode=runtime_mode,
             )
+        from center.backend.app.agents.supervisor_repository import ensure_supervisor_state
+        from center.backend.app.models import AgentTask
+
+        ensure_supervisor_state(self.session, agent_session.session_id)
         idempotency_key = (
             f"session:{agent_session.session_id}:incident:{incident_id}:revision:"
             f"{incident.evidence_revision}:diagnosis:0"
         )
-        from center.backend.app.models import AgentTask
-
         existing = self.session.scalar(
             select(AgentTask).where(AgentTask.idempotency_key == idempotency_key)
         )

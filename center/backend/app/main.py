@@ -1230,6 +1230,9 @@ def _wake_durable_diagnosis(session: Session, repository: IncidentRepository, in
             evidence_revision=incident.evidence_revision,
             runtime_mode=configured_agent_runtime_mode(),
         )
+    from center.backend.app.agents.supervisor_repository import ensure_supervisor_state
+
+    ensure_supervisor_state(session, agent_session.session_id)
     idempotency_key = (
         f"session:{agent_session.session_id}:incident:{incident.incident_id}:revision:"
         f"{incident.evidence_revision}:diagnosis:0"

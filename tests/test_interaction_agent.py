@@ -346,6 +346,81 @@ def test_approve_rejected_in_diagnosis_mode(session: Session) -> None:
     assert approval is not None and approval.status == "pending"
 
 
+def test_manually_woken_diagnosis_observation_is_routed(session: Session) -> None:
+    from center.backend.app.agents.contracts import AgentEventEnvelope, new_agent_id
+    from center.backend.app.agents.supervisor_reconciler import reconcile_supervisor_events
+    from center.backend.app.models import AgentSupervisorState, AgentTask, Asset
+
+    session.add(
+        Asset(
+            asset_id="asset_web",
+            hostname="web-01",
+            ip="10.0.0.1",
+            asset_type="nginx",
+            os_type="linux",
+            tags=[],
+        )
+    )
+    session.add(
+        Incident(
+            incident_id="inc_wake",
+            title="Nginx 故障",
+            severity="high",
+            status="open",
+            asset_ids=["asset_web"],
+            evidence={"event_ids": ["evt_wake"]},
+            evidence_revision=1,
+        )
+    )
+    session.commit()
+    runtime_session = _conversation_session(session)
+    agent = InteractionAgent(
+        session,
+        model_client_factory=lambda sid: FakeInteractionModel(
+            InteractionDecision(action="reply", message="不应到达")
+        ),
+    )
+    task_id = agent._wake_diagnosis("inc_wake", runtime_session.session_id)
+    assert task_id is not None
+    state = session.scalar(select(AgentSupervisorState))
+    assert state is not None and state.stage == "diagnosing"
+
+    # Simulate the diagnosis round-0 result requesting supplementary observation.
+    diag_session = session.scalar(
+        select(AgentSession).where(AgentSession.incident_id == "inc_wake")
+    )
+    event_id = new_agent_id("agevt_")
+    AgentRuntimeRepository(session).append_event(
+        AgentEventEnvelope(
+            event_id=event_id,
+            session_id=diag_session.session_id,
+            event_type="diagnosis.observation_requested",
+            producer="diagnosis",
+            correlation_id="inc_wake",
+            payload={
+                "incident_id": "inc_wake",
+                "outcome": "observation_requested",
+                "needs_action": False,
+                "diagnosis_round": 0,
+                "evidence_revision": 1,
+                "requested_observation": {
+                    "template_id": "nginx_basic_collect",
+                    "asset_ids": ["asset_web"],
+                },
+            },
+        )
+    )
+    session.commit()
+
+    routed = reconcile_supervisor_events(session)
+
+    assert len(routed) == 1
+    supervisor_task = session.scalar(
+        select(AgentTask).where(AgentTask.agent_type == "supervisor")
+    )
+    assert supervisor_task is not None
+
+
 def test_unknown_message_falls_through_to_model(session: Session) -> None:
     runtime_session, _ = _seed_conversation(session, message="你好，今天有什么新的吗")
     model = FakeInteractionModel(
