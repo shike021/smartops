@@ -168,10 +168,11 @@ def test_direct_im_binds_users_and_enforces_approval_roles(monkeypatch) -> None:
 
 
 def test_agent_runtime_path_creates_conversation_and_enqueues_task(monkeypatch) -> None:
-    from datetime import datetime
+    from datetime import datetime, timedelta, timezone
 
     from sqlalchemy import select
 
+    from aiops_common.license import LicenseClaims
     from center.backend.app.agents.repository import AgentRuntimeRepository
     from center.backend.app.models import (
         AgentConversationLink,
@@ -182,6 +183,7 @@ def test_agent_runtime_path_creates_conversation_and_enqueues_task(monkeypatch) 
     )
     from center.backend.app.schemas import DirectIMInboundMessage
     from center.backend.app.services.direct_im import DirectIMRepository
+    from center.backend.app.services.licenses import LicenseStatusRepository
 
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
     monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
@@ -204,6 +206,24 @@ def test_agent_runtime_path_creates_conversation_and_enqueues_task(monkeypatch) 
                 code_expires_at=datetime(2099, 1, 1),
                 is_active=True,
             )
+        )
+        now = datetime.now(timezone.utc)
+        LicenseStatusRepository(session).upsert(
+            LicenseClaims(
+                license_id="lic_agent",
+                customer_id="cust_1",
+                partner_id="partner_1",
+                installation_id="inst_agent",
+                max_assets=10,
+                enabled_features=["ai_analysis", "collection"],
+                allowed_modes=["diagnosis", "active"],
+                issued_at=now - timedelta(days=1),
+                expires_at=now + timedelta(days=30),
+                grace_period_days=7,
+            ),
+            "active",
+            now,
+            signed_license_token="agent-installation-token",
         )
         session.commit()
         repository = DirectIMRepository(session)
@@ -284,3 +304,61 @@ def test_legacy_path_preserved_in_shadow_mode(monkeypatch) -> None:
 
         assert response["intent"] == "list_incidents"
         assert session.scalar(select(AgentConversationLink)) is None
+
+
+def test_agent_path_requires_license_even_in_diagnosis_mode(monkeypatch) -> None:
+    """Mode alone must not route to the agent path; a valid license is required.
+
+    When the runtime mode allows agents but no license grants ``ai_analysis``,
+    the interaction handler is not registered and an enqueued task would fail
+    with no reply. The message must instead fall back to the legacy path.
+    """
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from center.backend.app.models import (
+        AgentConversationLink,
+        AgentTask,
+        DirectIMConnection,
+        DirectIMUserBinding,
+    )
+    from center.backend.app.schemas import DirectIMInboundMessage
+    from center.backend.app.services.direct_im import DirectIMRepository
+
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        session.add(DirectIMConnection(connection_id="conn_nolic", platform="qq", name="值班 QQ", enabled=True))
+        session.add(User(username="nolic_ops", password_hash=hash_password("Operator-2026!"), role="operations_user"))
+        session.flush()
+        user = session.scalar(select(User).where(User.username == "nolic_ops"))
+        session.add(
+            DirectIMUserBinding(
+                binding_id="imb_nolic",
+                connection_id="conn_nolic",
+                user_id=user.id,
+                external_user_id="qq_nolic_user",
+                bind_code_hash="nolic-code-hash",
+                code_expires_at=datetime(2099, 1, 1),
+                is_active=True,
+            )
+        )
+        session.commit()
+        repository = DirectIMRepository(session)
+        payload = DirectIMInboundMessage(
+            connection_id="conn_nolic",
+            event_id="event_nolic_1",
+            sender_id="qq_nolic_user",
+            conversation_id="qq_nolic_user",
+            text="查看异常",
+        )
+        response = repository.handle_inbound(payload, agent_enqueue=lambda task_id: None)
+
+        assert response["intent"] == "list_incidents"
+        assert response["reply_text"]
+        assert session.scalar(select(AgentConversationLink)) is None
+        assert session.scalar(select(AgentTask)) is None

@@ -269,9 +269,9 @@ class DirectIMRepository:
         binding.last_seen_at = datetime.utcnow()
         if payload.context_token:
             binding.last_context_token_encrypted = seal_secret(payload.context_token)
-        from center.backend.app.agents.modes import configured_agent_runtime_mode
+        from center.backend.app.agents.model_factory import ai_runtime_registration_enabled
 
-        if configured_agent_runtime_mode() in {"diagnosis", "active"}:
+        if ai_runtime_registration_enabled(self.session):
             return self._route_agent_conversation(connection, binding, payload)
         actor = AuthenticatedCenterUser(id=user.id, username=user.username, role=user.role)
         set_authenticated_actor(actor.id, actor.username, actor.role)
