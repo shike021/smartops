@@ -6,6 +6,23 @@
 
 **来源：** `docs/reviews`（2026-08-04 交互 Agent 代码审查）。10 项均在当前 `codex-caddy-support` 分支工作树上核实。
 
+## 完成状态（2026-08-06）
+
+全部 10 项已在 `codex-caddy-support` 分支提交并通过不变量检查、全量 `pytest`、compileall、`git diff --check` 与前后端构建验证。
+
+| Task | 提交 |
+|---|---|
+| Task 8 safe_text 裸 token 扫描 | `22c12e0` |
+| Task 1 IM 审批走真实执行器 | `e36798a` |
+| Task 2 诊断幂等键 session 作用域 | `1d6d165` |
+| Task 3 手动唤醒播种 Supervisor 状态 | `3690aeb` |
+| Task 4 direct_im 模式+许可证双门控 | `4308a70` |
+| Task 5 /analyze 兼容 LatestAnalysis 契约 | `1e660e8` |
+| Task 6 执行命令 active 门控 | `b03c4c7` |
+| Task 7 agent 路径审批通知管理员 | `f2bc3ef` |
+| Task 9 诊断尊重调用方 data_policy | `b4baca3` |
+| Task 10 新证据重置取消在途观测 | `bc8f7f8` |
+
 ## Global Constraints（沿用既有不变量）
 
 - Center/Cloud 各一条线性 Alembic head；PostgreSQL 生产 / SQLite 测试均可移植。
