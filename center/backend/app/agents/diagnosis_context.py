@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -30,6 +30,7 @@ class DiagnosisRequest(BaseModel):
     evidence_revision: int = Field(ge=1)
     diagnosis_round: int = Field(ge=0, le=2)
     prior_observation_event_id: Identifier | None = None
+    data_policy: Literal["strict", "controlled_raw", "full_raw_authorized"] = "controlled_raw"
 
 
 class DiagnosisContext(BaseModel):
@@ -45,7 +46,12 @@ class DiagnosisContextBuilder:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def build(self, request: DiagnosisRequest) -> DiagnosisContext:
+    def build(
+        self,
+        request: DiagnosisRequest,
+        *,
+        data_policy: AIDataPolicy = AIDataPolicy.CONTROLLED_RAW,
+    ) -> DiagnosisContext:
         incident = self.session.get(Incident, request.incident_id)
         if incident is None:
             raise ValueError(f"incident does not exist: {request.incident_id}")
@@ -54,7 +60,7 @@ class DiagnosisContextBuilder:
 
         asset_ids = list(dict.fromkeys(incident.asset_ids or []))
         assets = self._load_assets(asset_ids)
-        events = self._load_events(incident)
+        events = self._load_events(incident, data_policy=data_policy)
         rule_events = [
             RuleLogEvent(
                 asset_id=item.asset_id,
@@ -70,20 +76,20 @@ class DiagnosisContextBuilder:
             title=incident.title,
             asset_ids=asset_ids,
             events=rule_events,
-            policy=AIDataPolicy.CONTROLLED_RAW,
+            policy=data_policy,
             max_raw_events=MAX_DIAGNOSIS_EVIDENCE,
         )
         event_items = []
-        raw_snippets = raw_context["raw_log_snippets"]
-        for event, snippet in zip(events, raw_snippets, strict=True):
+        for event in events:
+            message = event.message if data_policy != AIDataPolicy.STRICT else ""
             event_items.append(
                 {
                     "evidence_id": event.event_id,
                     "asset_id": event.asset_id,
                     "source_type": event.source_type,
-                    "timestamp": snippet["timestamp"],
+                    "timestamp": event.timestamp.isoformat() if event.timestamp is not None else None,
                     "severity": event.severity,
-                    "message_excerpt": redact_secret_material(event.message[:MAX_LOG_EXCERPT_CHARS]),
+                    "message_excerpt": redact_secret_material(message[:MAX_LOG_EXCERPT_CHARS]),
                     "fingerprint": event.fingerprint,
                     "trust": "untrusted_evidence",
                 }
@@ -146,10 +152,19 @@ class DiagnosisContextBuilder:
             raise ValueError(f"incident references unknown assets: {', '.join(missing)}")
         return [by_id[asset_id] for asset_id in asset_ids]
 
-    def _load_events(self, incident: Incident) -> list[LogEvent]:
+    def _load_events(
+        self,
+        incident: Incident,
+        *,
+        data_policy: AIDataPolicy,
+    ) -> list[LogEvent]:
         evidence = incident.evidence if isinstance(incident.evidence, dict) else {}
         raw_ids = evidence.get("event_ids") if isinstance(evidence.get("event_ids"), list) else []
-        event_ids = list(dict.fromkeys(str(item) for item in raw_ids if item))[:MAX_DIAGNOSIS_EVIDENCE]
+        event_ids = list(dict.fromkeys(str(item) for item in raw_ids if item))
+        # The twenty-record evidence cap applies only to the default controlled
+        # policy; full-raw authorization sends every referenced event.
+        if data_policy == AIDataPolicy.CONTROLLED_RAW:
+            event_ids = event_ids[:MAX_DIAGNOSIS_EVIDENCE]
         if not event_ids:
             return []
         found = list(self.session.scalars(select(LogEvent).where(LogEvent.event_id.in_(event_ids))))

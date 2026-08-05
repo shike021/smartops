@@ -5,6 +5,7 @@ from hashlib import sha256
 from typing import Any
 
 from aiops_common.agent_contracts import AgentModelResponse, DiagnosisResult
+from aiops_common.ai_context import AIDataPolicy
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.agents.contracts import AgentEventEnvelope
 from center.backend.app.agents.diagnosis_context import (
@@ -104,7 +105,10 @@ class DiagnosisAgent:
                 "requested_observation": None,
             }
 
-        diagnosis_context = self.context_builder.build(request)
+        diagnosis_context = self.context_builder.build(
+            request,
+            data_policy=AIDataPolicy(request.data_policy),
+        )
         request_id = f"aireq:{context.task_id}"
         model_client = self._resolve_model_client(context.session_id)
         result = model_client.call(

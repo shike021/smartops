@@ -84,7 +84,13 @@ def session() -> Session:
         yield database_session
 
 
-def _claimed_task(session: Session, *, evidence_revision: int = 2, diagnosis_round: int = 0) -> ClaimedAgentTask:
+def _claimed_task(
+    session: Session,
+    *,
+    evidence_revision: int = 2,
+    diagnosis_round: int = 0,
+    data_policy: str | None = None,
+) -> ClaimedAgentTask:
     repository = AgentRuntimeRepository(session)
     runtime_session = repository.create_session(
         kind="incident_diagnosis",
@@ -95,15 +101,18 @@ def _claimed_task(session: Session, *, evidence_revision: int = 2, diagnosis_rou
         evidence_revision=evidence_revision,
         runtime_mode="diagnosis",
     )
+    input_refs: dict[str, Any] = {
+        "incident_id": "inc_diag",
+        "evidence_revision": evidence_revision,
+        "diagnosis_round": diagnosis_round,
+    }
+    if data_policy is not None:
+        input_refs["data_policy"] = data_policy
     task = repository.enqueue_task(
         runtime_session.session_id,
         "diagnosis",
         "分析当前证据并给出结构化结论",
-        {
-            "incident_id": "inc_diag",
-            "evidence_revision": evidence_revision,
-            "diagnosis_round": diagnosis_round,
-        },
+        input_refs,
         f"incident:inc_diag:revision:{evidence_revision}:diagnosis:{diagnosis_round}",
     )
     claimed = repository.claim_task(task.task_id)
@@ -160,6 +169,20 @@ def test_final_actionable_diagnosis_is_persisted_without_approval(session: Sessi
     assert event is not None
     assert event.event_type == "diagnosis.completed"
     assert "summary" not in event.payload
+
+
+def test_diagnosis_persists_operator_data_policy(session: Session) -> None:
+    model = FakeDiagnosisModel(_actionable_result())
+    task = _claimed_task(session, data_policy="full_raw_authorized")
+
+    dispatch = DiagnosisAgent(session, model_client=model).run(task)
+
+    assert dispatch.output_summary["outcome"] == "final_actionable"
+    analysis = session.scalar(select(AIAnalysisRecord))
+    assert analysis is not None
+    assert analysis.data_policy == "full_raw_authorized"
+    assert analysis.request_audit["data_policy"] == "full_raw_authorized"
+    assert analysis.request_audit["contains_raw_logs"] is True
 
 
 def test_diagnosis_observation_request_is_intermediate_and_creates_no_child_task(

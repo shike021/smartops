@@ -142,6 +142,48 @@ def test_context_limits_evidence_to_twenty_records(session: Session) -> None:
     assert len(context.dynamic_evidence["events"]) == 20
 
 
+def test_strict_policy_excludes_raw_log_content(session: Session) -> None:
+    from aiops_common.ai_context import AIDataPolicy
+
+    context = DiagnosisContextBuilder(session).build(_request(), data_policy=AIDataPolicy.STRICT)
+
+    assert context.outbound_audit["data_policy"] == "strict"
+    assert context.outbound_audit["contains_raw_logs"] is False
+    assert context.outbound_audit["sent_raw_event_count"] == 0
+    assert context.dynamic_evidence["events"]
+    assert all(not item["message_excerpt"] for item in context.dynamic_evidence["events"])
+
+
+def test_full_raw_authorized_is_not_truncated(session: Session) -> None:
+    from aiops_common.ai_context import AIDataPolicy
+
+    incident = session.get(Incident, "inc_diag_context")
+    assert incident is not None
+    event_ids = []
+    for index in range(30):
+        event_id = f"evt_many_{index:02d}"
+        event_ids.append(event_id)
+        session.add(
+            LogEvent(
+                event_id=event_id,
+                asset_id="asset_diag_1",
+                source_type="nginx_error_log",
+                timestamp=datetime.now(timezone.utc),
+                severity="error",
+                message=f"upstream error {index}",
+                fingerprint=f"fp_many_{index:02d}",
+            )
+        )
+    incident.evidence = {"event_ids": event_ids}
+    session.commit()
+
+    context = DiagnosisContextBuilder(session).build(_request(), data_policy=AIDataPolicy.FULL_RAW_AUTHORIZED)
+
+    assert len(context.dynamic_evidence["events"]) == 30
+    assert context.outbound_audit["sent_raw_event_count"] == 30
+    assert context.outbound_audit["contains_raw_logs"] is True
+
+
 def test_context_redacts_secret_material_from_untrusted_logs(session: Session) -> None:
     event = session.get(LogEvent, "evt_diag_1")
     assert event is not None

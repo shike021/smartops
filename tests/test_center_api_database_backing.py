@@ -2074,6 +2074,63 @@ def test_analyze_in_diagnosis_mode_keeps_latest_analysis_contract(monkeypatch) -
         app.dependency_overrides.clear()
 
 
+def test_analyze_wake_carries_operator_data_policy(monkeypatch) -> None:
+    from center.backend.app.services.licenses import LicenseStatusRepository
+
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_MODE", "diagnosis")
+    monkeypatch.setenv("SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE", "active")
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    try:
+        with session_factory() as session:
+            now = datetime.now(timezone.utc)
+            LicenseStatusRepository(session).upsert(
+                LicenseClaims(
+                    license_id="lic_policy",
+                    customer_id="cust_test",
+                    partner_id="partner_test",
+                    installation_id="inst_policy",
+                    max_assets=10,
+                    enabled_features=["ai_analysis", "collection"],
+                    allowed_modes=["diagnosis", "active"],
+                    issued_at=now - timedelta(days=1),
+                    expires_at=now + timedelta(days=30),
+                    grace_period_days=7,
+                ),
+                "active",
+                now,
+                signed_license_token="policy-installation-token",
+            )
+            session.add(
+                Incident(
+                    incident_id="inc_policy",
+                    title="Nginx 故障",
+                    severity="high",
+                    status="open",
+                    asset_ids=[],
+                    evidence={"items": []},
+                    evidence_revision=1,
+                )
+            )
+            session.commit()
+        client = TestClient(app)
+        response = client.post("/api/incidents/inc_policy/analyze", json={"data_policy": "full_raw_authorized"})
+        assert response.status_code == 200
+        assert response.json()["status"] == "queued"
+        with session_factory() as session:
+            task = session.scalar(select(AgentTask).where(AgentTask.agent_type == "diagnosis"))
+            assert task is not None
+            assert task.input_refs["data_policy"] == "full_raw_authorized"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_set_status_if_pending_is_compare_and_set() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)

@@ -1198,12 +1198,19 @@ def _latest_display_analysis(repository: IncidentRepository, incident: Any) -> A
     return repository.latest_analysis(incident.incident_id)
 
 
-def _wake_durable_diagnosis(session: Session, repository: IncidentRepository, incident: Any) -> dict[str, Any]:
+def _wake_durable_diagnosis(
+    session: Session,
+    repository: IncidentRepository,
+    incident: Any,
+    *,
+    data_policy: str = "controlled_raw",
+) -> dict[str, Any]:
     """Wake the durable diagnosis workflow instead of a parallel legacy analysis.
 
     Returns the newest final analysis when present; otherwise creates or finds
     the incident's agent session and enqueues an idempotent round-zero diagnosis
-    task. No approval or execution is created here.
+    task carrying the operator-chosen ``data_policy``. No approval or execution
+    is created here.
     """
     from center.backend.app.models import AgentSession, AgentTask
 
@@ -1248,6 +1255,7 @@ def _wake_durable_diagnosis(session: Session, repository: IncidentRepository, in
             "incident_id": incident.incident_id,
             "evidence_revision": incident.evidence_revision,
             "diagnosis_round": 0,
+            "data_policy": data_policy,
         },
         idempotency_key=idempotency_key,
     )
@@ -1306,7 +1314,12 @@ def analyze_incident(
         incident = repository.get(incident_id)
         if incident is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="incident not found")
-        return _wake_durable_diagnosis(session, repository, incident)
+        return _wake_durable_diagnosis(
+            session,
+            repository,
+            incident,
+            data_policy=payload.data_policy,
+        )
     if ai_provider is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI provider is not configured")
     try:
