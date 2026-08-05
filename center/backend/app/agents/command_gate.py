@@ -98,6 +98,7 @@ def evaluate_im_command(
             session,
             normalized,
             actor_user,
+            runtime_mode,
             channel_id,
             incident_repository,
             approval_repository,
@@ -182,6 +183,7 @@ def _request_approval(
     session: Session,
     text: str,
     actor_user: Any,
+    runtime_mode: str,
     channel_id: str,
     incident_repository: IncidentRepository | None,
     approval_repository: ApprovalRepository | None,
@@ -193,6 +195,12 @@ def _request_approval(
             intent="request_approval",
             reply_text="请使用：执行 nginx_config_test inc_xxx。",
             data={},
+        )
+    if not action_agents_take_over(runtime_mode):
+        return GateCommand(
+            intent="request_approval",
+            reply_text="执行审批仅在 active 模式生效，当前无法创建。",
+            data={"incident_id": incident_id, "playbook_id": playbook_id},
         )
     incident_repo = incident_repository or IncidentRepository(session)
     try:

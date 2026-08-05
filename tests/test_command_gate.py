@@ -169,6 +169,21 @@ def test_request_approval_creates_approval(session: Session) -> None:
     assert "已创建审批" in result.reply_text
 
 
+def test_request_approval_blocked_outside_active_mode(session: Session) -> None:
+    _seed_actionable_incident(session)
+    result = evaluate_im_command(
+        "执行 nginx_reload inc_1",
+        session=session,
+        actor_user=_admin(session),
+        runtime_mode="diagnosis",
+        channel_id="conn_1",
+    )
+    assert result is not None
+    assert result.intent == "request_approval"
+    assert "仅在 active 模式生效" in result.reply_text
+    assert session.scalar(select(ApprovalRequest)) is None
+
+
 def test_approve_command_uses_cas(session: Session) -> None:
     _seed_actionable_incident(session)
     session.add(
