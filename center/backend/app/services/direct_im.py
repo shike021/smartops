@@ -369,44 +369,14 @@ class DirectIMRepository:
         }
 
     def _queue_approval_notifications(self, connection: DirectIMConnection, response: dict[str, Any]) -> None:
-        if response.get("intent") != "request_playbook_approval":
+        if response.get("intent") not in {"request_playbook_approval", "request_approval"}:
             return
         approval = response.get("data")
-        if not isinstance(approval, dict) or not isinstance(approval.get("approval_request_id"), str):
+        if not isinstance(approval, dict):
             return
-        approval_id = approval["approval_request_id"]
-        bindings = self.session.execute(
-            select(DirectIMUserBinding, User)
-            .join(User, User.id == DirectIMUserBinding.user_id)
-            .where(
-                DirectIMUserBinding.connection_id == connection.connection_id,
-                DirectIMUserBinding.is_active.is_(True),
-                DirectIMUserBinding.external_user_id.is_not(None),
-                User.is_active.is_(True),
-                User.role == "system_admin",
-            )
-        ).all()
-        for binding, _user in bindings:
-            key = f"approval:{approval_id}:binding:{binding.binding_id}"
-            exists = self.session.scalar(select(DirectIMOutboundDelivery.delivery_id).where(DirectIMOutboundDelivery.idempotency_key == key))
-            if exists:
-                continue
-            self.session.add(
-                DirectIMOutboundDelivery(
-                    delivery_id=self._next_id(DirectIMOutboundDelivery, "imd_"),
-                    connection_id=connection.connection_id,
-                    binding_id=binding.binding_id,
-                    text=(
-                        f"SmartOps 待审批：{approval_id}\n"
-                        f"事件：{approval.get('incident_id', '-') }\n"
-                        f"处理：{approval.get('playbook_id', '-') }\n"
-                        "请回复“批准 " + approval_id + "”或“拒绝 " + approval_id + "”。"
-                    ),
-                    idempotency_key=key,
-                )
-            )
-        if bindings:
-            response["notification_recipients"] = len(bindings)
+        notified = queue_admin_approval_notifications(self.session, connection.connection_id, approval)
+        if notified:
+            response["notification_recipients"] = notified
 
     def _next_id(self, model: type[Any], prefix: str) -> str:
         count = int(self.session.scalar(select(func.count()).select_from(model)) or 0)
@@ -418,6 +388,57 @@ class DirectIMRepository:
             raise DirectIMError("QQ 连接必须同时提供 AppID 和 AppSecret")
         if platform == "wechat" and config:
             raise DirectIMError("微信 iLink 连接通过扫码获取凭据，不能手工填写凭据")
+
+
+def queue_admin_approval_notifications(
+    session: Session,
+    connection_id: str,
+    approval: dict[str, Any],
+) -> int:
+    """Enqueue pending-approval outbox deliveries to active system-admin bindings.
+
+    Shared by the legacy IM path and the Interaction Agent so agent-created
+    approvals reach admin bindings too. Idempotent per approval+binding; the
+    caller commits. Returns the number of newly notified bindings.
+    """
+    approval_id = approval.get("approval_request_id")
+    if not isinstance(approval_id, str) or not approval_id:
+        return 0
+    bindings = session.execute(
+        select(DirectIMUserBinding, User)
+        .join(User, User.id == DirectIMUserBinding.user_id)
+        .where(
+            DirectIMUserBinding.connection_id == connection_id,
+            DirectIMUserBinding.is_active.is_(True),
+            DirectIMUserBinding.external_user_id.is_not(None),
+            User.is_active.is_(True),
+            User.role == "system_admin",
+        )
+    ).all()
+    notified = 0
+    for binding, _user in bindings:
+        key = f"approval:{approval_id}:binding:{binding.binding_id}"
+        exists = session.scalar(
+            select(DirectIMOutboundDelivery.delivery_id).where(DirectIMOutboundDelivery.idempotency_key == key)
+        )
+        if exists:
+            continue
+        session.add(
+            DirectIMOutboundDelivery(
+                delivery_id=f"imd_{uuid4().hex}",
+                connection_id=connection_id,
+                binding_id=binding.binding_id,
+                text=(
+                    f"SmartOps 待审批：{approval_id}\n"
+                    f"事件：{approval.get('incident_id', '-') }\n"
+                    f"处理：{approval.get('playbook_id', '-') }\n"
+                    f"请回复“批准 {approval_id}”或“拒绝 {approval_id}”。"
+                ),
+                idempotency_key=key,
+            )
+        )
+        notified += 1
+    return notified
 
 
 def direct_im_connection_to_dict(connection: DirectIMConnection) -> dict[str, Any]:

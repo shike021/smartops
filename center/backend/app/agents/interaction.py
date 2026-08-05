@@ -204,6 +204,14 @@ class InteractionAgent:
         if gate is not None:
             reply_text = gate.reply_text
             intent = gate.intent
+            if intent == "request_approval":
+                from center.backend.app.services.direct_im import queue_admin_approval_notifications
+
+                queue_admin_approval_notifications(
+                    self.session,
+                    link.channel_connection_id,
+                    gate.data if isinstance(gate.data, dict) else {},
+                )
         else:
             self._reply_text = ""
             result = self.tool_registry.invoke(

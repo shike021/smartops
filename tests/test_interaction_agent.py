@@ -275,6 +275,57 @@ def test_approve_uses_wired_executor_factory(session: Session) -> None:
     assert action_run is not None and action_run.status == "success"
 
 
+def test_request_approval_notifies_admin_bindings(session: Session) -> None:
+    from center.backend.app.models import AIAnalysisRecord
+
+    session.add(
+        Incident(
+            incident_id="inc_exec2",
+            title="Nginx 故障",
+            severity="high",
+            status="open",
+            asset_ids=[],
+            evidence={"items": []},
+            evidence_revision=1,
+        )
+    )
+    session.add(
+        AIAnalysisRecord(
+            analysis_id="analysis_exec2",
+            incident_id="inc_exec2",
+            data_policy="controlled_raw",
+            request_audit={},
+            response_payload={
+                "summary": "需要处理",
+                "needs_action": True,
+                "suggested_actions": [
+                    {"kind": "playbook", "summary": "重载 Nginx", "playbook_id": "nginx_reload"}
+                ],
+                "recommended_playbooks": [{"playbook_id": "nginx_reload"}],
+                "need_human_approval": True,
+            },
+            evidence_revision=1,
+            is_final=True,
+        )
+    )
+    session.commit()
+    runtime_session, _ = _seed_conversation(session, message="执行 nginx_reload inc_exec2", runtime_mode="active")
+    model = FakeInteractionModel(InteractionDecision(action="reply", message="不应到达"))
+    agent = InteractionAgent(session, model_client_factory=lambda session_id: model)
+
+    result = agent.run(_claimed_interaction_task(session, runtime_session))
+
+    assert result.output_summary["intent"] == "request_approval"
+    deliveries = session.scalars(select(DirectIMOutboundDelivery)).all()
+    admin_delivery = next(
+        (d for d in deliveries if d.binding_id == "imb_1" and d.text.startswith("SmartOps 待审批")),
+        None,
+    )
+    assert admin_delivery is not None
+    assert admin_delivery.status == "pending"
+    assert admin_delivery.idempotency_key.startswith("approval:")
+
+
 def test_approve_command_uses_cas_and_active_mode(session: Session) -> None:
     session.add(
         Incident(
