@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Drawer, Space, Statistic, Table, Tag } from 'antd';
 import { formatChinaTime } from '../time';
 
@@ -16,6 +16,7 @@ export type IncidentRow = {
 
 export type LatestAnalysis = {
   analysis_id: string;
+  status?: 'queued' | 'completed';
   summary: string;
   severity: string;
   confidence?: number | null;
@@ -98,6 +99,7 @@ function severityColor(value: string) {
 
 function aiAnalysisStatus(analysis?: LatestAnalysis) {
   if (!analysis) return { color: 'default', label: '未分析' };
+  if (analysis.status === 'queued') return { color: 'processing', label: '分析中' };
   if (analysis.approval_required) return { color: 'gold', label: '可发起审批' };
   return { color: 'green', label: '无需审批' };
 }
@@ -130,9 +132,11 @@ function EventDetail({ incident }: { incident: IncidentRow }) {
     </Descriptions>
     {analysis ? <>
       <Alert
-        type={analysis.approval_required ? 'warning' : 'success'}
+        type={analysis.status === 'queued' ? 'info' : (analysis.approval_required ? 'warning' : 'success')}
         showIcon
-        message={analysis.approval_required ? 'AI 已给出可执行处理建议，需要人工审批后才能执行。' : 'AI 分析已完成，当前无需发起审批。'}
+        message={analysis.status === 'queued'
+          ? 'AI 分析进行中'
+          : (analysis.approval_required ? 'AI 已给出可执行处理建议，需要人工审批后才能执行。' : 'AI 分析已完成，当前无需发起审批。')}
         description={analysis.summary}
       />
       <Descriptions bordered size="small" column={1} title="AI 分析结果">
@@ -150,7 +154,33 @@ function EventDetail({ incident }: { incident: IncidentRow }) {
 
 export function EventCenter({ incidents, openCount, highCount, aiCount, role, loading, working, request, runAction, onCreateApproval }: EventProps) {
   const canManage = role === 'system_admin' || role === 'operations_user';
-  const [detail, setDetail] = useState<{ title: string; content: React.ReactNode } | null>(null);
+  const [detail, setDetail] = useState<{ title: string; incident: IncidentRow } | null>(null);
+  // While a queued analysis is open in the drawer, poll the incident list and
+  // swap in the completed analysis once it lands. Polls reschedule with
+  // setTimeout (never setInterval) so a slow fetch cannot overlap the next.
+  useEffect(() => {
+    if (!detail || detail.incident.latest_analysis?.status !== 'queued') return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const rows = await request<{ items: IncidentRow[] }>('/api/incidents');
+        const updated = rows.items.find((row) => row.incident_id === detail.incident.incident_id);
+        if (!cancelled && updated && (!updated.latest_analysis || updated.latest_analysis.status !== 'queued')) {
+          setDetail({ title: detail.title, incident: updated });
+          return;
+        }
+      } catch {
+        // transient fetch failure — keep polling
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 5000);
+    };
+    timer = window.setTimeout(poll, 5000);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [detail, request]);
   return <>
     <div className="summary-grid">
       <Card size="small" loading={loading}><Statistic title="事件总数" value={incidents.length} /></Card>
@@ -167,10 +197,10 @@ export function EventCenter({ incidents, openCount, highCount, aiCount, role, lo
           { title: 'AI 判断', dataIndex: 'latest_analysis', render: (value: LatestAnalysis | undefined) => { const status = aiAnalysisStatus(value); return <Tag color={status.color}>{status.label}</Tag>; } },
           { title: '关联资产', dataIndex: 'asset_ids', render: (value: string[]) => value?.join('，') || '-' },
           { title: '操作', render: (_, row: IncidentRow) => <Space size={6} wrap>
-            <Button size="small" onClick={() => setDetail({ title: `事件详情：${row.title}`, content: <EventDetail incident={row} /> })}>查看详情</Button>
+            <Button size="small" onClick={() => setDetail({ title: `事件详情：${row.title}`, incident: row })}>查看详情</Button>
             {canManage ? <Button size="small" loading={working} onClick={() => runAction('AI 分析完成', async () => {
               const result = await request<LatestAnalysis>(`/api/incidents/${row.incident_id}/analyze`, postBody({ data_policy: 'controlled_raw' }));
-              setDetail({ title: `AI 分析：${row.title}`, content: <EventDetail incident={{ ...row, latest_analysis: result }} /> });
+              setDetail({ title: `AI 分析：${row.title}`, incident: { ...row, latest_analysis: result } });
               return result;
             })}>AI 分析</Button> : null}
             {canManage && row.latest_analysis?.approval_required ? <Button size="small" type="primary" onClick={() => onCreateApproval(row)}>发起审批</Button> : null}
@@ -178,7 +208,7 @@ export function EventCenter({ incidents, openCount, highCount, aiCount, role, lo
         ]} />
       </Card>
     </section>
-    <Drawer title={detail?.title} width="min(680px, 100vw)" open={Boolean(detail)} onClose={() => setDetail(null)}>{detail?.content}</Drawer>
+    <Drawer title={detail?.title} width="min(680px, 100vw)" open={Boolean(detail)} onClose={() => setDetail(null)}>{detail ? <EventDetail incident={detail.incident} /> : null}</Drawer>
   </>;
 }
 

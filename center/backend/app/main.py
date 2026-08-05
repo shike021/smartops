@@ -1251,11 +1251,24 @@ def _wake_durable_diagnosis(session: Session, repository: IncidentRepository, in
         },
         idempotency_key=idempotency_key,
     )
+    # The queued payload keeps the LatestAnalysis response contract so the
+    # console renders a "分析中" state instead of a misleading "无需审批".
     return {
         "incident_id": incident.incident_id,
         "status": "queued",
         "message": "诊断已受理，后台分析进行中",
         "diagnosis_task_id": task.task_id,
+        "analysis_id": "",
+        "summary": "AI 分析进行中，结果生成后将在事件详情中呈现。",
+        "severity": incident.severity,
+        "confidence": None,
+        "possible_causes": [],
+        "evidence": [],
+        "suggested_actions": [],
+        "recommended_playbooks": [],
+        "need_human_approval": False,
+        "approval_required": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
