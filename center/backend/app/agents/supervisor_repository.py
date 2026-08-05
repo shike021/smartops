@@ -18,7 +18,7 @@ from center.backend.app.agents.supervisor import (
     transition_for,
 )
 from center.backend.app.collector.templates import default_collection_templates
-from center.backend.app.models import AgentEvent, AgentSession, AgentSupervisorState, Asset, Incident
+from center.backend.app.models import AgentEvent, AgentSession, AgentSupervisorState, AgentTask, Asset, Incident
 
 
 class SupervisorStateRepository:
@@ -55,6 +55,12 @@ class SupervisorStateRepository:
             runtime_session = self.session.get(AgentSession, event.session_id)
             if runtime_session is None:
                 raise SupervisorTransitionError(f"supervisor session does not exist: {event.session_id}")
+            if (
+                event.event_type == "detection.completed"
+                and state.stage == "observing"
+                and state.pending_task_id
+            ):
+                self._cancel_pending_observation(state.pending_task_id)
             transition = transition_for(state, event)
             if (
                 transition.child == "diagnosis"
@@ -132,6 +138,33 @@ class SupervisorStateRepository:
         self.session.commit()
         self.session.expire_all()
         return True
+
+    def _cancel_pending_observation(self, task_id: str) -> None:
+        """Cancel a not-yet-claimed observation task superseded by new evidence.
+
+        Only queued/retryable tasks are cancelled; a running observation worker
+        still completes and its late result is tolerated as a no-op by the
+        transition table. The update rides the same transaction as the state
+        transition that follows.
+        """
+        self.session.execute(
+            update(AgentTask)
+            .where(
+                AgentTask.task_id == task_id,
+                AgentTask.status.in_(("queued", "retryable")),
+            )
+            .values(
+                status="cancelled",
+                next_attempt_at=None,
+                last_enqueued_at=None,
+                lease_token=None,
+                lease_expires_at=None,
+                heartbeat_at=None,
+                error_category="evidence_reset",
+                updated_at=self._now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
 
     def _enqueue_diagnosis(
         self,

@@ -44,6 +44,11 @@ def transition_for(state: Any, event: Any) -> SupervisorTransition:
         # current incident evidence revision; a newer revision resets an
         # in-flight workflow to a fresh round zero.
         return SupervisorTransition(stage="diagnosing", diagnosis_round=0, child="diagnosis")
+    # An observation result arriving outside the observing stage belongs to a
+    # superseded evidence round (a detection reset already cancelled it). Treat
+    # it as a no-op so a late result is consumed without failing the workflow.
+    if event_type in {"observation.completed", "observation.failed"} and stage != "observing":
+        return SupervisorTransition(stage=stage, diagnosis_round=state.diagnosis_round)
     if stage == "detected":
         raise SupervisorTransitionError(
             f"event is not valid for the current supervisor stage: {event_type} in {stage}"

@@ -615,6 +615,52 @@ def test_new_evidence_revision_resets_in_flight_workflow(session: Session) -> No
     )
 
 
+def test_evidence_reset_cancels_pending_observation_and_tolerates_stale_result(session: Session) -> None:
+    runtime_session = _runtime_session(session)
+    state = _seed_state(session, runtime_session.session_id, stage="observing", diagnosis_round=0)
+    repository = AgentRuntimeRepository(session)
+    pending = repository.enqueue_task(
+        runtime_session.session_id,
+        "observation",
+        "补充观测 inc_sup",
+        {
+            "asset_ids": ["asset_web"],
+            "template_id": "nginx_basic_collect",
+            "purpose": "diagnosis_followup",
+        },
+        f"session:{runtime_session.session_id}:incident:inc_sup:revision:2:observation:1",
+    )
+    state.pending_task_id = pending.task_id
+    session.commit()
+    runtime_session.evidence_revision = 4
+    session.commit()
+
+    reset_event = _append_event(
+        session,
+        runtime_session.session_id,
+        "detection.completed",
+        {
+            "incident_id": "inc_sup",
+            "evidence_revision": 4,
+            "severity": "critical",
+            "outcome": "updated",
+        },
+    )
+    reset = _run_supervisor(session, reset_event, session_id=runtime_session.session_id)
+
+    assert reset["stage"] == "diagnosing"
+    assert reset["diagnosis_round"] == 0
+    assert session.get(AgentTask, pending.task_id).status == "cancelled"
+
+    # A late observation result from the superseded round is a no-op.
+    stale_event = _append_event(session, runtime_session.session_id, "observation.completed", _observation_payload())
+    stale = _run_supervisor(session, stale_event, session_id=runtime_session.session_id)
+
+    assert stale["stage"] == "diagnosing"
+    assert stale["diagnosis_round"] == 0
+    assert session.get(AgentTask, pending.task_id).status == "cancelled"
+
+
 def test_supervisor_publishes_transitioned_event(session: Session) -> None:
     runtime_session = _runtime_session(session)
     event_id = _append_event(session, runtime_session.session_id, "detection.completed", _detection_payload())
