@@ -517,11 +517,12 @@ def test_release_documentation_points_to_package_and_deployment_flow() -> None:
     readme = (ROOT / "README.md").read_text()
     release_readme = (ROOT / "deploy/release/README.md").read_text()
 
-    assert "deploy/release/build_online_release.sh" in readme
-    assert "docs/deployment_guide.md" in readme
-    assert "smartops-commercial-v1-online" in release_readme
-    assert "scripts/install.sh" in release_readme
-    assert "scripts/migrate.sh" in release_readme
+    assert "deploy/release/build_cloud_bundle.sh" in readme
+    assert "deploy/release/build_center_bundle.sh" in readme
+    assert "docs/single_package_deployment_guide.md" in readme
+    assert "smartops-cloud-linux-amd64-<version>.run" in release_readme
+    assert "smartops-center-linux-amd64-<version>.run" in release_readme
+    assert "SMARTOPS_RELEASE_SIGNING_KEY" in release_readme
 
 
 def test_compose_runs_center_collection_worker() -> None:

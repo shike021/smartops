@@ -105,10 +105,17 @@ cd cloud/frontend && pnpm install && pnpm run build
 ### 构建交付包
 
 ```bash
-deploy/release/build_online_release.sh dist
+export SMARTOPS_RELEASE_SIGNING_KEY=/secure/path/smartops-release-key.pem
+deploy/release/build_cloud_bundle.sh dist
+deploy/release/build_center_bundle.sh dist
 ```
 
-生成的 `smartops-commercial-v1-online-*.tar.gz` 包含 Docker Compose 文件、环境变量模板、安装/卸载/迁移脚本、默认规则、默认 Playbook、发布公钥及部署文档。
+最终生成两个单文件交付物：
+
+- `smartops-cloud-linux-amd64-<version>.run`
+- `smartops-center-linux-amd64-<version>.run`
+
+每个包内置该平台的 amd64 镜像、Compose、迁移、备份、升级、回滚、健康检查、配置模板、发布清单、SBOM 和签名。安装人员无需解压源码或手工导入镜像。详细命令见 [单文件安装包部署指南](docs/single_package_deployment_guide.md)。原在线源码清单包仅保留给开发环境兼容使用，不作为最终客户交付物。
 
 ### 客户本地中心部署
 
@@ -130,6 +137,7 @@ scripts/install.sh
 
 ## 重要文档
 
+- [单文件安装包部署指南](docs/single_package_deployment_guide.md)
 - [部署指南](docs/deployment_guide.md)
 - [分离部署说明](docs/split_deployment_guide.md)
 - [升级指南](docs/upgrade_guide.md)

@@ -29,13 +29,13 @@ services:
       retries: 5
 
   guard:
-    image: smartops-guard:latest
+    image: smartops-guard:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     ports:
       - "${GUARD_BIND_IP:-127.0.0.1}:${GUARD_PORT:-8010}:8010"
 
   center-backend:
-    image: smartops-center-backend:latest
+    image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
@@ -73,7 +73,7 @@ services:
       start_period: 20s
 
   center-worker:
-    image: smartops-center-worker:latest
+    image: smartops-center-worker:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.worker.collection"]
     environment:
@@ -99,7 +99,7 @@ services:
       start_period: 20s
 
   center-agent-runtime:
-    image: smartops-center-backend:latest
+    image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.agents.worker", "--queues", "agent-runtime"]
     environment:
@@ -122,7 +122,7 @@ services:
       start_period: 20s
 
   center-agent-actions:
-    image: smartops-center-backend:latest
+    image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["dramatiq", "center.backend.app.worker.actions", "--queues", "agent-actions"]
     environment:
@@ -142,7 +142,7 @@ services:
       start_period: 20s
 
   center-scheduler:
-    image: smartops-center-scheduler:latest
+    image: smartops-center-scheduler:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["python", "-m", "center.backend.app.scheduler.service"]
     environment:
@@ -169,7 +169,7 @@ services:
       start_period: 20s
 
   center-im-gateway:
-    image: smartops-center-im-gateway:latest
+    image: smartops-center-im-gateway:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     command: ["python", "-m", "center.backend.app.im.gateway"]
     environment:
@@ -190,7 +190,7 @@ services:
       start_period: 20s
 
   center-frontend:
-    image: smartops-center-frontend:latest
+    image: smartops-center-frontend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       center-backend:

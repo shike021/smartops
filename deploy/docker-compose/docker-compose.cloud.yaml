@@ -17,7 +17,7 @@ services:
       retries: 5
 
   cloud-backend:
-    image: smartops-cloud-backend:latest
+    image: smartops-cloud-backend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
@@ -43,7 +43,7 @@ services:
       start_period: 20s
 
   cloud-frontend:
-    image: smartops-cloud-frontend:latest
+    image: smartops-cloud-frontend:${SMARTOPS_IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       cloud-backend:
