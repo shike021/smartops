@@ -110,6 +110,7 @@ def test_bundle_runtime_has_fail_closed_lifecycle_and_never_echoes_secrets() -> 
     assert 'compose up -d --wait postgres redis' in runtime
     assert 'compose up -d --wait postgres' in runtime
     assert "chmod 600" in runtime
+    assert 'chmod 600 "$temp"' in runtime
     assert "center-agent-runtime" in runtime
     assert "center-agent-actions" in runtime
     assert "center-worker" in runtime

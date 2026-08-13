@@ -72,6 +72,7 @@ replace_setting() {
     {print}
     END {if (!done) print key "=" value}
   ' "$env_file" > "$temp"
+  chmod 600 "$temp"
   mv "$temp" "$env_file"
 }
 
