@@ -19,6 +19,7 @@ def _build_bundle(tmp_path: Path, platform: str) -> Path:
         **os.environ,
         "SMARTOPS_BUNDLE_IMAGES_ARCHIVE": str(image_archive),
         "SMARTOPS_BUNDLE_VERSION": "1.2.3-test",
+        "SMARTOPS_BUNDLE_GIT_COMMIT": "0123456789abcdef",
         "SMARTOPS_ALLOW_UNSIGNED_BUNDLE": "1",
         "SMARTOPS_SKIP_IMAGE_ARCH_CHECK": "1",
     }
@@ -64,6 +65,7 @@ def test_single_file_bundle_verifies_and_extracts_platform_payload(tmp_path: Pat
     assert metadata["platform"] == platform
     assert metadata["architecture"] == "amd64"
     assert metadata["version"] == "1.2.3-test"
+    assert metadata["git_commit"] == "0123456789abcdef"
     assert metadata["signed"] is False
 
 
@@ -125,6 +127,7 @@ def test_bundle_build_requires_explicit_unsigned_mode_without_signing_key(tmp_pa
         **os.environ,
         "SMARTOPS_BUNDLE_IMAGES_ARCHIVE": str(image_archive),
         "SMARTOPS_BUNDLE_VERSION": "unsigned-rejected",
+        "SMARTOPS_BUNDLE_GIT_COMMIT": "0123456789abcdef",
         "SMARTOPS_SKIP_IMAGE_ARCH_CHECK": "1",
     }
     env.pop("SMARTOPS_RELEASE_SIGNING_KEY", None)
@@ -153,6 +156,7 @@ def test_signed_bundle_verifies_with_embedded_public_key(tmp_path: Path) -> None
         **os.environ,
         "SMARTOPS_BUNDLE_IMAGES_ARCHIVE": str(image_archive),
         "SMARTOPS_BUNDLE_VERSION": "signed-test",
+        "SMARTOPS_BUNDLE_GIT_COMMIT": "0123456789abcdef",
         "SMARTOPS_RELEASE_SIGNING_KEY": str(private_key),
         "SMARTOPS_ALLOW_UNSIGNED_BUNDLE": "1",
         "SMARTOPS_SKIP_IMAGE_ARCH_CHECK": "1",

@@ -13,6 +13,7 @@ smartops-center-linux-amd64-<version>.run
 
 ```bash
 export SMARTOPS_BUNDLE_VERSION=0.2.0
+export SMARTOPS_BUNDLE_GIT_COMMIT=$(git rev-parse HEAD)
 export SMARTOPS_RELEASE_SIGNING_KEY=/secure/path/smartops-release-key.pem
 deploy/release/build_cloud_bundle.sh dist
 deploy/release/build_center_bundle.sh dist

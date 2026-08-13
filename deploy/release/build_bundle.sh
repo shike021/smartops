@@ -86,7 +86,8 @@ fi
 
 signed=false
 [ -z "$signing_key" ] || signed=true
-commit="$(git -C "$root_dir" rev-parse HEAD 2>/dev/null || echo unknown)"
+commit="${SMARTOPS_BUNDLE_GIT_COMMIT:-$(git -C "$root_dir" rev-parse HEAD 2>/dev/null || true)}"
+[ -n "$commit" ] || { echo "无法确定 Git commit；归档构建必须设置 SMARTOPS_BUNDLE_GIT_COMMIT。" >&2; exit 1; }
 cat > "$package_root/manifest.yaml" <<EOF
 format_version: 1
 product: smartops
