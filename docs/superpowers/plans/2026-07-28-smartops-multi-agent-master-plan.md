@@ -17,7 +17,7 @@
 - PostgreSQL 是状态事实来源；Redis 只负责投递。
 - 模型由云授权后台按 workload 统一路由，本地不显示供应商、模型和 API Key。
 - 不允许自由 Shell、动态工具注册、跨客户记忆、R3 自动执行或审批绕过。
-- 新增数据库结构必须提供 Alembic 升级和降级，并验证现有 97/98 数据快照。
+- 新增数据库结构必须提供 Alembic 升级和降级，并在 LandUI 隔离验收数据库快照上验证。
 - 所有时间持久化为 UTC，前端统一显示 Asia/Shanghai。
 - 每个阶段完成后独立提交；未通过阶段验收不得开始下一阶段。
 
@@ -31,7 +31,8 @@
 | 2 | [确定性 Agent 与风险控制](2026-07-28-deterministic-agents-and-risk-controls.md) | Tool Registry、观测、检测、审批、执行验证 Agent | R0-R3、签名、审批快照和资产写锁通过 |
 | 3 | [模型 Agent 与云端路由](2026-07-28-model-agents-and-cloud-routing.md) | 总控、诊断、资产记忆、工作负载模型路由 | 所有事件自动诊断且模型失败不触发动作 |
 | 4 | [交互 Agent 与管理界面](2026-07-28-agent-interaction-and-console.md) | 单聊 AgentSession、智能任务页面、Agent 时间线 | 多用户单聊隔离，渠道不能绕过审批 |
-| 5 | [影子上线与生产验收](2026-07-28-agent-shadow-rollout-and-production-acceptance.md) | off/shadow/diagnosis/active 切换、安装包和 97/98 验收 | 数据迁移、回滚、完整闭环和安全扫描通过 |
+| 5 | [影子上线与生产验收](2026-07-28-agent-shadow-rollout-and-production-acceptance.md) | off/shadow/diagnosis/active 切换和 LandUI 完整验收 | 数据迁移、回滚、完整闭环和安全扫描通过 |
+| 6 | [LandUI 与双平台单包交付](2026-08-13-landui-validation-and-single-package-delivery.md) | 云授权后台单文件安装包、本地中心单文件安装包 | 干净 amd64 环境只使用两个包完成安装、升级和回滚 |
 
 ## 关键技术门槛
 
@@ -84,4 +85,4 @@ cd cloud/frontend && npm run build
 cd guard && cargo test
 ```
 
-最终生产验收必须使用 amd64 镜像，并在 wangsu98 本地中心连接 wangsu97 真实资产，验证自动诊断、身份审批、执行验证、单聊回复、重启恢复和数据迁移。
+最终生产验收统一在 LandUI 使用隔离的云端与本地中心逻辑环境完成。必须验证自动诊断、身份审批、执行验证、单聊回复、重启恢复和数据迁移；不再依赖 wangsu97/wangsu98。

@@ -2,7 +2,7 @@
 
 > **For Codex:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
 
-**Goal:** 通过可回滚的运行模式、完整可观测性和 97/98 分阶段升级，将多 Agent 架构从关闭状态安全推进到生产启用。
+**Goal:** 通过可回滚的运行模式、完整可观测性和 LandUI 隔离验收，将多 Agent 架构从关闭状态安全推进到生产启用。
 
 **Architecture:** 新旧闭环并行期间，旧链路继续作为业务事实源；Agent 在影子模式只生成投影结果，不发送通知、不创建审批、不执行动作。运行模式在 AgentSession 创建时固化，已有会话不因配置切换改变行为。
 
@@ -239,8 +239,8 @@ Docker 与 Compose 版本
 磁盘空间
 数据库连接
 Redis 连接
-97 云端健康
-98 到 97 内网连通
+LandUI 云端验收环境健康
+LandUI 本地中心验收环境到云端验收环境连通
 当前数据库迁移版本
 加密主密钥存在且未变化
 ```
@@ -261,7 +261,7 @@ Redis 连接
 
 **Step 4: Define rollback**
 
-应用回滚只回退镜像版本和关闭 Agent 模式，不自动 downgrade 数据库。新增表保持不动；旧服务必须忽略这些表。若迁移破坏旧代码兼容性，该版本不得进入 97/98。
+应用回滚只回退镜像版本和关闭 Agent 模式，不自动 downgrade 数据库。新增表保持不动；旧服务必须忽略这些表。若迁移破坏旧代码兼容性，该版本不得进入 LandUI active 阶段或发布包。
 
 **Step 5: Run tests**
 
@@ -344,33 +344,33 @@ git add docs/audits/2026-07-28-agent-landui-acceptance.md tests/e2e/agent-runtim
 git commit -m "test: add multi-agent landui acceptance"
 ```
 
-## Task 6: 升级 97 云端和 98 本地中心
+## Task 6: LandUI 分离拓扑升级验收
 
 **Files:**
 - Modify: `docs/split_deployment_guide.md`
 - Modify: `docs/upgrade_guide.md`
-- Create: `docs/audits/2026-07-28-agent-97-98-rollout.md`
+- Create: `docs/audits/landui/agent-split-rollout.md`
 
-**Step 1: Back up and upgrade 97 first**
+**Step 1: Back up and upgrade LandUI 云端验收环境**
 
-在 97：
+在独立的 `smartops-cloud-acceptance` Compose project：
 
 1. 备份云端 PostgreSQL 和当前 `.env` 权限/指纹信息。
 2. 升级云端数据库迁移。
 3. 部署支持 workload 路由的新云端 API。
 4. 验证许可证、模型路由、限流、用量和审计。
-5. 从 98 内网请求 `192.168.88.97` 的健康接口和模型 smoke。
+5. 从本地中心验收 project 请求云端健康接口和模型 smoke。
 
-云端后端不依赖阿里云外网转发供 98 使用；98 到 97 固定走内网地址。浏览器访问仍可经过既有外网端口转发。
+两个 project 只通过正式云端 API 通信，不共享数据库、环境文件或供应商 Key。LandUI 专用测试网络不得成为正式安装包的默认依赖。
 
-**Step 2: Back up and upgrade 98**
+**Step 2: Back up and upgrade LandUI 本地中心验收环境**
 
-在 98：
+在独立的 `smartops-center-acceptance` Compose project：
 
 1. 停止 Scheduler。
 2. 备份中心数据库、`.env` 和安装清单。
 3. 执行 migration。
-4. 部署 amd64 镜像和独立 Agent Runtime。
+4. 部署 amd64 镜像和独立 Agent Runtime，不覆盖现有 LandUI Demo project。
 5. 以 `off` 模式启动。
 6. 验证旧资产、凭据、巡检、事件、审批、执行和消息绑定。
 
@@ -386,7 +386,7 @@ Worker 心跳
 Scheduler 心跳
 Agent Runtime 心跳
 消息 Gateway 心跳
-98 -> 97 内网模型请求
+本地中心 project -> 云端 project 模型请求
 许可证心跳
 ```
 
@@ -403,7 +403,7 @@ Agent Runtime 心跳
 
 **Step 5: Perform real smoke tests**
 
-使用 98 上的真实测试资产 97：
+使用 LandUI 可控的真实 SSH 测试资产：
 
 - SSH 密码或私钥连接测试。
 - Linux 基础巡检。
@@ -424,14 +424,15 @@ Agent Runtime 心跳
 **Step 7: Commit**
 
 ```bash
-git add docs/split_deployment_guide.md docs/upgrade_guide.md docs/audits/2026-07-28-agent-97-98-rollout.md
-git commit -m "docs: record multi-agent production rollout"
+git add docs/split_deployment_guide.md docs/upgrade_guide.md docs/audits/landui/agent-split-rollout.md
+git commit -m "docs: record multi-agent landui rollout"
 ```
 
-## Task 7: 构建 amd64 一体化安装包
+## Task 7: 构建两个平台各自的 amd64 单文件安装包
 
 **Files:**
-- Create: `deploy/release/build_offline_release.sh`
+- Create: `deploy/release/build_cloud_bundle.sh`
+- Create: `deploy/release/build_center_bundle.sh`
 - Modify: `deploy/release/manifest.yaml`
 - Modify: `deploy/release/README.md`
 - Modify: `scripts/install.sh`
@@ -440,30 +441,24 @@ git commit -m "docs: record multi-agent production rollout"
 
 **Step 1: Define package contents**
 
-最终客户交付物为单一归档包，至少包含：
+最终只提供两个客户可见文件：
 
 ```text
-amd64 镜像 tar
-锁定 digest 的 compose 清单
-安装脚本
-升级脚本
-迁移脚本
-健康检查
-Agent Runtime smoke
-.env 中文模板
-部署与回滚说明
-SHA256SUMS
+smartops-cloud-linux-amd64-<version>.run
+smartops-center-linux-amd64-<version>.run
 ```
 
-客户不需要手工管理多个镜像和零散脚本。
+每个 `.run` 在内部携带该平台所需的 amd64 镜像、锁定 digest 的 Compose、安装/升级/迁移/回滚、健康检查、中文配置模板、签名、SBOM 和说明。客户不需要手工管理多个镜像和零散脚本。
 
 **Step 2: Build and verify**
 
 Run:
 
 ```bash
-deploy/release/build_offline_release.sh dist
-sha256sum -c dist/smartops-*/SHA256SUMS
+deploy/release/build_cloud_bundle.sh dist
+deploy/release/build_center_bundle.sh dist
+./dist/smartops-cloud-linux-amd64-*.run verify
+./dist/smartops-center-linux-amd64-*.run verify
 pytest -q tests/test_repository_artifacts.py
 ```
 
@@ -472,14 +467,14 @@ pytest -q tests/test_repository_artifacts.py
 **Step 3: Commit**
 
 ```bash
-git add deploy/release/build_offline_release.sh deploy/release/manifest.yaml deploy/release/README.md scripts/install.sh docs/deployment_guide.md tests/test_repository_artifacts.py
-git commit -m "build: package multi-agent center installer"
+git add deploy/release/build_cloud_bundle.sh deploy/release/build_center_bundle.sh deploy/release/manifest.yaml deploy/release/README.md scripts/install.sh docs/deployment_guide.md tests/test_repository_artifacts.py
+git commit -m "build: package smartops platform installers"
 ```
 
 ## Task 8: 最终安全与回归门
 
 **Files:**
-- Modify: `docs/audits/2026-07-28-agent-97-98-rollout.md`
+- Modify: `docs/audits/landui/agent-split-rollout.md`
 - Test: `tests/test_agent_security.py`
 - Test: `tests/test_agent_runtime.py`
 - Test: `tests/test_agent_approval.py`
@@ -513,14 +508,14 @@ git diff --check
 
 **Step 4: Sign off**
 
-只有测试、LandUI、97/98 smoke 和回滚演练均通过，才能将测试资产外的资产加入 active allowlist。
+只有测试、LandUI 分离拓扑 smoke、两个单文件安装包和回滚演练均通过，才能将测试资产外的资产加入 active allowlist。
 
 ## Phase Exit Criteria
 
 - 多 Agent 可按 `off -> shadow -> diagnosis -> active` 逐级启用。
 - 影子模式无业务副作用，模式切换不改变已有会话。
-- 97/98 的数据库、Redis、Worker、Scheduler、消息 Gateway 和 Agent Runtime 均有可见健康状态。
-- 98 通过内网访问 97 的模型中转，客户中心不持有供应商 API Key。
+- LandUI 云端和本地中心验收 project 的数据库、Redis、Worker、Scheduler、消息 Gateway 和 Agent Runtime 均有可见健康状态。
+- 本地中心只通过正式 API 访问云端模型中转，且不持有供应商 API Key。
 - 真实资产完成采集、诊断、审批、执行和验证闭环。
-- amd64 一体化安装包可在干净 Ubuntu 环境安装和升级。
+- 云授权后台和本地中心各自的 amd64 单文件安装包可在干净 Ubuntu 环境安装和升级。
 - 已验证应用回滚，不依赖破坏性数据库 downgrade。
