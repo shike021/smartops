@@ -185,9 +185,9 @@ install_release() {
   prepare_config
   docker load -i "$current/images/images.tar" >/dev/null
   if [ "$platform" = center ]; then
-    compose up -d postgres redis
+    compose up -d --wait postgres redis
   else
-    compose up -d postgres
+    compose up -d --wait postgres
   fi
   backup_database
   migrate_database

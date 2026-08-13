@@ -106,6 +106,8 @@ def test_bundle_runtime_has_fail_closed_lifecycle_and_never_echoes_secrets() -> 
         assert f"{command})" in runtime
     assert "docker load" in runtime
     assert "pg_dump" in runtime
+    assert 'compose up -d --wait postgres redis' in runtime
+    assert 'compose up -d --wait postgres' in runtime
     assert "chmod 600" in runtime
     assert "center-agent-runtime" in runtime
     assert "center-agent-actions" in runtime
