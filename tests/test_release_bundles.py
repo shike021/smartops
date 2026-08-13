@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -208,3 +209,19 @@ def test_documentation_uses_two_single_file_delivery_artifacts() -> None:
         assert command in guide
     assert "SMARTOPS_RELEASE_SIGNING_KEY" in release_readme
     assert "SMARTOPS_SKIP_IMAGE_ARCH_CHECK" in release_readme
+
+
+def test_cloud_shared_agent_contracts_do_not_import_center_package() -> None:
+    script = """
+import sys
+from aiops_common.agent_contracts import AgentModelResponse
+assert AgentModelResponse is not None
+assert not any(name == 'center' or name.startswith('center.') for name in sys.modules), sorted(
+    name for name in sys.modules if name == 'center' or name.startswith('center.')
+)
+"""
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr

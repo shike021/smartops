@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from center.backend.app.agents.contracts import AGENT_TYPES, SAFE_RUNTIME_METADATA_FIELD_NAMES
+from aiops_common.runtime_constants import AGENT_TYPES, SAFE_RUNTIME_METADATA_FIELD_NAMES
 
 # ---------------------------------------------------------------------------
 # Workload 类型

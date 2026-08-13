@@ -7,16 +7,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from aiops_common.runtime_constants import AGENT_TYPES, SAFE_RUNTIME_METADATA_FIELD_NAMES
 
-AGENT_TYPES = (
-    "supervisor",
-    "observation",
-    "detection",
-    "diagnosis",
-    "approval",
-    "execution_verification",
-    "interaction",
-)
 AGENT_SESSION_STATUSES = (
     "created",
     "running",
@@ -59,8 +51,6 @@ SECRET_FIELD_NAMES = frozenset(
         "token",
     }
 )
-SAFE_RUNTIME_METADATA_FIELD_NAMES = frozenset({"completion_tokens", "prompt_tokens", "token_count", "total_tokens"})
-
 AgentType = Literal[
     "supervisor",
     "observation",
