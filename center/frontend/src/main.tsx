@@ -24,6 +24,7 @@ import {
   Tag,
   Tooltip,
   Typography,
+  theme as antdTheme,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import type { FormInstance } from 'antd';
@@ -489,18 +490,21 @@ function App() {
     <ConfigProvider
       locale={zhCN}
       theme={{
+        algorithm: antdTheme.darkAlgorithm,
         token: {
           borderRadius: 6,
-          colorBgLayout: '#f5f7f9',
-          colorBorder: '#dce3e8',
-          colorBorderSecondary: '#edf1f4',
-          colorPrimary: '#0f766e',
-          colorLink: '#2563eb',
-          colorSuccess: '#16835b',
-          colorWarning: '#d97706',
-          colorError: '#dc2626',
-          colorText: '#17212b',
-          colorTextSecondary: '#52606d',
+          colorBgLayout: '#070c17',
+          colorBgContainer: '#142036',
+          colorBgElevated: '#0c1526',
+          colorBorder: 'rgba(148, 197, 255, 0.22)',
+          colorBorderSecondary: 'rgba(148, 197, 255, 0.12)',
+          colorPrimary: '#37d67a',
+          colorLink: '#5bcbe1',
+          colorSuccess: '#37d67a',
+          colorWarning: '#ffd166',
+          colorError: '#ff5d73',
+          colorText: '#e8f0ff',
+          colorTextSecondary: '#93a6c4',
           controlHeight: 34,
           fontSize: 14,
           fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif',
@@ -1410,7 +1414,7 @@ function AuthLoading({ label: labelText }: { label: string }) {
 
 function CenterLogin({ form, loading, error, onFinish }: { form: FormInstance<LoginValues>; loading: boolean; error: string | null; onFinish: (values: LoginValues) => void }) {
   return (
-    <ConfigProvider locale={zhCN} theme={{ token: { borderRadius: 6, colorPrimary: '#0f766e', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
+    <ConfigProvider locale={zhCN} theme={{ algorithm: antdTheme.darkAlgorithm, token: { borderRadius: 6, colorPrimary: '#37d67a', colorBgLayout: '#070c17', colorBgContainer: '#142036', colorBgElevated: '#0c1526', colorText: '#e8f0ff', colorTextSecondary: '#93a6c4', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
       <main className="auth-shell">
         <section className="auth-panel" aria-label="SmartOps 本地中心登录">
           <div className="auth-brand"><span className="brand-mark">S</span><div><strong>SmartOps 本地中心</strong><small>客户运维管理平台</small></div></div>

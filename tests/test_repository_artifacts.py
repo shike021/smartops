@@ -850,9 +850,15 @@ def test_management_frontends_follow_smartops_visual_system() -> None:
     assert "width={216}" in center_source
     assert "width={216}" in cloud_source
 
-    assert "#0f766e" in center_css
-    assert "#2563eb" in center_css
-    assert "#2dd4bf" in cloud_css
+    assert "--ops-bg: #070c17" in center_css
+    assert "--ops-bg-accent: #12203a" in center_css
+    assert "--ops-primary: #37d67a" in center_css
+    assert "--ops-primary-strong: #12a8c8" in center_css
+    assert "--ops-accent: #ffd166" in center_css
+    assert "--ops-ink: #e8f0ff" in center_css
+    assert "--ops-muted: #93a6c4" in center_css
+    assert "--ops-border: rgba(148, 197, 255, 0.16)" in center_css
+    assert "#37d67a" in cloud_css
     assert "#60a5fa" in cloud_css
 
     for stylesheet in (center_css, cloud_css):
@@ -877,10 +883,27 @@ def test_cloud_frontend_uses_distinct_dark_operations_theme() -> None:
     assert "theme as antdTheme" in source
     assert "algorithm: antdTheme.darkAlgorithm" in source
     assert "colorBgContainer: '#141e27'" in source
-    assert "--cloud-bg: #0b1118" in styles
+    assert "colorBgLayout: '#050a12'" in source
+    assert "--cloud-bg: #050a12" in styles
     assert "--cloud-nav-bg: #0e1720" in styles
     assert "--cloud-surface: #141e27" in styles
     assert "--cloud-ink: #f1f5f9" in styles
+    assert "--cloud-primary: #37d67a" in styles
+
+
+def test_center_frontend_uses_web_arcade_inspired_dark_theme() -> None:
+    source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    styles = (ROOT / "center/frontend/src/styles.css").read_text().lower()
+
+    assert "theme as antdTheme" in source
+    assert "algorithm: antdTheme.darkAlgorithm" in source
+    assert "colorBgLayout: '#070c17'" in source
+    assert "colorBgContainer: '#142036'" in source
+    assert "colorPrimary: '#37d67a'" in source
+    assert "colorWarning: '#ffd166'" in source
+    assert "--ops-surface: rgba(20, 32, 54, 0.78)" in styles
+    assert "--ops-surface-strong: rgba(12, 21, 38, 0.94)" in styles
+    assert "--ops-shadow-panel: 0 18px 50px rgba(2, 8, 20, 0.38)" in styles
 
 
 def test_management_frontends_use_chinese_component_locale_and_titles() -> None:

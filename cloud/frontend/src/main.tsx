@@ -247,16 +247,16 @@ function App() {
         algorithm: antdTheme.darkAlgorithm,
         token: {
           borderRadius: 6,
-          colorBgLayout: '#0b1118',
+          colorBgLayout: '#050a12',
           colorBgContainer: '#141e27',
           colorBgElevated: '#18242e',
           colorBorder: '#2b3945',
           colorBorderSecondary: '#22303b',
-          colorPrimary: '#2dd4bf',
+          colorPrimary: '#37d67a',
           colorLink: '#60a5fa',
-          colorSuccess: '#34d399',
-          colorWarning: '#fbbf24',
-          colorError: '#fb7185',
+          colorSuccess: '#37d67a',
+          colorWarning: '#ffd166',
+          colorError: '#ff5d73',
           colorText: '#f1f5f9',
           colorTextSecondary: '#a9b5c1',
           controlHeight: 34,
@@ -887,7 +887,7 @@ function AuthLoading({ label: labelText }: { label: string }) {
 
 function CloudLogin({ form, loading, error, onFinish }: { form: FormInstance<LoginValues>; loading: boolean; error: string | null; onFinish: (values: LoginValues) => void }) {
   return (
-    <ConfigProvider locale={zhCN} theme={{ algorithm: antdTheme.darkAlgorithm, token: { borderRadius: 6, colorPrimary: '#2dd4bf', colorBgLayout: '#0b1118', colorBgContainer: '#141e27', colorText: '#f1f5f9', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
+    <ConfigProvider locale={zhCN} theme={{ algorithm: antdTheme.darkAlgorithm, token: { borderRadius: 6, colorPrimary: '#37d67a', colorBgLayout: '#050a12', colorBgContainer: '#141e27', colorText: '#f1f5f9', fontFamily: 'Inter, PingFang SC, Microsoft YaHei, system-ui, sans-serif' } }}>
       <main className="auth-shell">
         <section className="auth-panel" aria-label="SmartOps 云授权后台登录">
           <div className="auth-brand"><span className="brand-mark">C</span><div><strong>SmartOps 云授权后台</strong><small>产品内部统一注册中心</small></div></div>

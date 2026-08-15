@@ -1,14 +1,14 @@
 :root {
   --nav-width: 216px;
-  --cloud-primary: #2dd4bf;
-  --cloud-primary-hover: #5eead4;
-  --cloud-primary-soft: rgba(45, 212, 191, 0.12);
+  --cloud-primary: #37d67a;
+  --cloud-primary-hover: #7ff0b2;
+  --cloud-primary-soft: rgba(55, 214, 122, 0.12);
   --cloud-accent: #60a5fa;
-  --cloud-success: #34d399;
-  --cloud-warning: #fbbf24;
-  --cloud-danger: #fb7185;
+  --cloud-success: #37d67a;
+  --cloud-warning: #ffd166;
+  --cloud-danger: #ff5d73;
   --cloud-surface: #141e27;
-  --cloud-bg: #0b1118;
+  --cloud-bg: #050a12;
   --cloud-nav-bg: #0e1720;
   --cloud-ink: #f1f5f9;
   --cloud-muted: #a9b5c1;
@@ -37,7 +37,7 @@ body {
   display: grid;
   place-items: center;
   box-sizing: border-box;
-  background: #080d12;
+  background: var(--cloud-bg);
 }
 
 .auth-panel {
@@ -513,7 +513,7 @@ body {
 
 .as-button:hover {
   border-color: var(--cloud-primary);
-  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.12);
+  box-shadow: 0 0 0 2px rgba(55, 214, 122, 0.12);
 }
 
 .as-button:focus-visible,
