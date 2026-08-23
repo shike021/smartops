@@ -2,23 +2,26 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 以固定版本的 DeepSeek Harness 为研究参照，形成可复核的架构决策，并用 SmartOps 现有 Python 技术栈分阶段重构 Agent Runtime。
+**Goal:** 以固定版本的 DeepSeek Harness 为研究参照，形成可复核的架构决策，并用 SmartOps 现有 Python 技术栈重建可直接作为正式产品基线的 Agent Runtime。
 
-**Architecture:** 保留 PostgreSQL、Dramatiq、租约、幂等和业务状态机组成的持久控制层；在其内部增加作用域化的单次 Agent 调用层，逐步引入能力注册、工具管线、Prompt 组装、上下文管理和运行时不变量。DSH 只作为研究输入，不进入生产依赖、镜像或执行链路。
+**Architecture:** 保留 PostgreSQL、Dramatiq、租约、幂等和业务状态机组成的持久控制原则，按最终模块边界重建作用域化的 Agent Runtime，包括能力注册、工具管线、Prompt 组装、上下文管理和运行时不变量。完成后一次切换到新内核并删除旧路径；DSH 只作为研究输入，不进入生产依赖、镜像或执行链路。
 
 **Tech Stack:** Python 3、Pydantic、SQLAlchemy、PostgreSQL、Dramatiq、Redis、pytest、Alembic；研究基线为 DSH `0.1.1-rc.2` 对应的固定 Git commit。
 
 ## Global Constraints
 
 - DSH 只作为源码研究对象，不加入 Center、Cloud 或发布包依赖。
+- SmartOps 尚未正式发布，不为旧内部 Runtime、测试数据或临时接口保留长期兼容层。
 - 七个逻辑 Agent、业务状态机、API 契约和持久事实归属保持不变。
 - 审批和执行只在有效 `active` 模式接管；研究代码不能扩大副作用范围。
 - 不引入自由 Shell、文件编辑、动态执行插件或模型生成命令。
 - 所有客户可见文案保持简体中文，API 和持久 Schema 字段保持英文。
 - 密码、私钥、Token、安装令牌和供应商 API Key 不进入 Agent 状态、Prompt、Spill、审计、缓存、日志或 API 响应。
-- 每个阶段先设计、再写失败测试、再实现、再通过 Shadow 或无副作用验证。
+- 每个阶段先设计、再写失败测试、再实现、再通过隔离测试或无副作用验证。
 - 每个阶段必须运行 SmartOps invariant checker、目标测试和 `git diff --check`。
 - 本计划是总计划；Task 7-12 每项在编码前必须生成独立阶段设计和实施计划，禁止一次性跨阶段重构。
+- 最终发布只能有一套 Agent Runtime、Tool Pipeline、Prompt 组装和 Provider 路径；所有被替代代码必须删除。
+- 允许重新设计尚未发布的内部 Schema 和压缩 Alembic 开发迁移，但最终 Center 和 Cloud 各自只能保留一个线性迁移头，并能从空数据库完整安装。
 
 ---
 
@@ -50,7 +53,7 @@ center/backend/app/agents/runtime_invariants.py 在线跨事件不变量
 center/backend/app/agents/providers.py          Agent Provider 能力协商
 ```
 
-现有 `repository.py` 继续拥有持久状态，`worker.py` 继续拥有领取、心跳、完成和失败边界，`tool_registry.py` 逐步成为 `tool_pipeline.py` 的注册与持久适配层，不新增第二套事实来源。
+`repository.py` 或其拆分后的 Repository 模块继续拥有持久状态，`worker.py` 继续拥有领取、心跳、完成和失败边界。`tool_registry.py` 的有效能力迁入最终 `tool_pipeline.py` 后删除旧调用路径，不新增第二套事实来源。
 
 ### Task 1: 固定 DSH 研究基线和法律来源
 
@@ -414,13 +417,13 @@ git commit -m "docs: approve dsh runtime reference decisions"
 
 最低测试矩阵：重复 Provider、缺失依赖、部分启动回滚、逆序关闭、关闭异常隔离、任务取消、等待外部结果、失去租约和 Worker shutdown。
 
-- [ ] **Step 3: 只迁移 Diagnosis Agent 进入新 Invocation Scope**
+- [ ] **Step 3: 在测试装配中接入全部七个 Agent**
 
-其他 Agent 保持原路径；两条路径必须产生相同持久状态和错误分类。
+通过统一构造根为 Supervisor、Observation、Detection、Diagnosis、Approval、Execution Verification 和 Interaction 创建 Invocation Scope。生产入口尚不切换，但测试装配不得再由各 Agent 自行构造共享基础设施。
 
-- [ ] **Step 4: Shadow 对比并验证**
+- [ ] **Step 4: 使用固定数据集对比并验证**
 
-至少覆盖 100 个固定诊断 fixture，要求输出 Schema 通过率不下降、无新增秘密字段、任务恢复行为一致。
+至少覆盖 100 个固定诊断 fixture 和所有确定性 Agent 状态转移，要求输出 Schema 通过率不下降、无新增秘密字段、任务恢复和风险判断符合最终设计。对比适配器仅存在于测试代码。
 
 - [ ] **Step 5: 完成阶段验证和提交**
 
@@ -449,17 +452,17 @@ git diff --check
 
 设计必须证明任何扩展都不能把 Guard 拒绝改回允许，并固定审计事务与业务事务的提交顺序。
 
-- [ ] **Step 2: 按独立计划实现只读工具路径**
+- [ ] **Step 2: 按独立计划实现完整 Tool Pipeline**
 
-先迁移资产查询、事件查询和补充观测工具；写操作仍走旧路径。
+先接入资产查询、事件查询和补充观测验证策略顺序，再接入审批与执行工具。写操作始终由确定性业务 Guard 和 `agent-actions` 队列控制，不保留第二个生产调用入口。
 
 - [ ] **Step 3: 增加策略顺序和取消测试**
 
 覆盖无身份、错误角色、模式不足、许可证失效、超时、取消、非法输出、safe projection 失败和 observer 抛错。
 
-- [ ] **Step 4: 最后迁移审批与执行工具适配层**
+- [ ] **Step 4: 删除旧 Tool invoke 旁路**
 
-审批和执行的业务判断继续由现有确定性 Agent 与 Guard 拥有；Pipeline 只提供统一入口，不复制决策逻辑。
+审批和执行的业务判断继续由确定性 Agent 与 Guard 拥有；所有 Agent Tool 统一进入 Pipeline。删除旧调用分支，并增加仓库测试禁止 Agent 直接调用工具 Handler。
 
 - [ ] **Step 5: 完成阶段验证**
 
@@ -489,13 +492,13 @@ git diff --check
 
 固定 section ID、顺序、变量类型、覆盖规则、动态上下文边界和 Token 测量入口。
 
-- [ ] **Step 2: 先迁移 Diagnosis Prompt**
+- [ ] **Step 2: 建立三个模型 Agent 的最终 Prompt Preset**
 
-保留现有 `DiagnosisResult` 和最多两轮补充观测约束，使用固定 eval fixture 比较重构前后结果。
+为 Diagnosis、Interaction 和需要模型理解任务时的 Supervisor 建立独立 Preset；保留结构化输出、最多两轮补充观测和代码拥有状态转移的约束。使用固定 eval fixture 验证最终 Prompt，而不是保留旧拼装器。
 
-- [ ] **Step 3: 迁移 Interaction 和 Supervisor Prompt**
+- [ ] **Step 3: 删除 Agent 内部 Prompt 拼装**
 
-Interaction 保持每用户单聊隔离；Supervisor 的业务状态转移继续由确定性代码控制。
+Interaction 保持每用户单聊隔离；Supervisor 的业务状态转移继续由确定性代码控制。仓库测试禁止三个模型 Agent 绕过 Prompt Registry 自行构造系统 Prompt。
 
 - [ ] **Step 4: 完成阶段验证**
 
@@ -588,7 +591,7 @@ pytest -q tests/test_agent_runtime_invariants.py tests/test_agent_runtime_reposi
 git diff --check
 ```
 
-### Task 12: 建立 Agent Provider 能力协商并完成系统验收
+### Task 12: 建立 Agent Provider、切换最终 Runtime 并清理旧架构
 
 **Files:**
 - Create: `docs/superpowers/specs/2026-08-23-agent-provider-runtime-design.md`
@@ -597,13 +600,14 @@ git diff --check
 - Modify: `center/backend/app/agents/runtime.py`
 - Modify: `center/backend/app/agents/model_factory.py`
 - Modify: `center/backend/app/agents/worker.py`
+- Modify: `center/backend/alembic/versions/*.py`
 - Test: `tests/test_agent_provider_registry.py`
 - Test: `tests/test_agent_runtime_modes.py`
 - Test: `tests/test_repository_artifacts.py`
 
 **Interfaces:**
 - Consumes: Task 5、Task 6 和 Task 7-11 的新 Runtime 内核。
-- Produces: `smartops_native` Provider、调用前能力检查和未来外部 Provider 的封闭扩展点。
+- Produces: `smartops_native` Provider、唯一正式 Runtime 入口、清理后的迁移基线和未来外部 Provider 的封闭扩展点。
 
 - [ ] **Step 1: 完成阶段设计评审**
 
@@ -613,15 +617,19 @@ git diff --check
 
 不支持的能力在创建任务或调用前返回稳定错误，不能接受后忽略。Provider 不能获得 Repository、凭据服务或执行器的非受控引用。
 
-- [ ] **Step 3: 逐 Agent 接线**
+- [ ] **Step 3: 一次切换全部 Agent 到最终 Runtime**
 
-按 Diagnosis、Interaction、Supervisor、Observation、Detection、Approval、Execution Verification 顺序迁移；每迁移一个 Agent 都运行其目标测试和模式测试。
+在同一个受控变更中将七个 Agent 的生产构造切换到统一 Runtime。切换前所有 Handler 已在 Task 7-11 的测试装配中通过；切换提交不再保留按 Agent 回退到旧内核的生产分支。
 
-- [ ] **Step 4: 运行完整 Shadow 验收**
+- [ ] **Step 4: 删除旧实现并整理开发迁移**
 
-覆盖事件发现、自动诊断、补充观测、人工发起审批、角色决定、签名 Playbook 执行、验证、单聊回复、重启恢复、重复投递和模型故障。
+删除旧 Dispatcher 构造、旧 Tool 调用、旧 Prompt 拼装、过渡 Adapter、重复 Schema 和无引用代码。由于尚无生产用户，可压缩只服务于开发过程且尚未发布的迁移；随后验证空数据库安装、现有 Demo 数据导入 fixture 和单一 Alembic head。
 
-- [ ] **Step 5: 运行完整发布验证**
+- [ ] **Step 5: 运行最终产品验收**
+
+覆盖事件发现、自动诊断、补充观测、人工发起审批、角色决定、签名 Playbook 执行、验证、单聊回复、重启恢复、重复投递和模型故障。分别验证 `off`、`shadow`、`diagnosis`、`active`，这些模式只控制业务接管程度，全部使用同一个 Runtime 内核。
+
+- [ ] **Step 6: 运行完整发布验证**
 
 ```bash
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py
@@ -637,7 +645,7 @@ git status --short
 
 Expected: all commands succeed; no DSH npm package, Node sidecar, new unconsumed queue or secret-bearing artifact appears in release manifests.
 
-- [ ] **Step 6: 提交最终系统集成**
+- [ ] **Step 7: 提交最终系统集成**
 
 ```bash
 git add center/backend/app/agents center/backend/app/scheduler docs/superpowers tests .agents/skills/smartops-development
@@ -646,6 +654,6 @@ git commit -m "refactor: complete next generation agent runtime"
 
 ## Execution Gate
 
-先执行 Task 1-6，完成研究评审后暂停。只有 `decision-matrix.md` 被确认，才开始 Task 7 的设计；Task 7-12 不能并行修改共享 Runtime 文件。
+先执行 Task 1-6，完成研究评审后暂停。只有 `decision-matrix.md` 被确认，才开始 Task 7 的设计；Task 7-12 不能并行修改共享 Runtime 文件。由于尚未正式发布，重构阶段不按“旧系统持续兼容”拆分上线，而按“新内核在测试装配中完整成立后一次切换”执行。
 
 推荐使用 Subagent-Driven 方式逐项研究和实现，每项由新的执行者完成、主执行者复核证据和架构边界。若在当前任务内执行，则使用 executing-plans，并在 Task 6、Task 8、Task 10 和 Task 12 后设置人工检查点。
