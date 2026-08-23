@@ -66,44 +66,49 @@ center/backend/app/agents/providers.py          Agent Provider 能力协商
 - Consumes: DSH 官方 Git 仓库和 npm 根包信息。
 - Produces: 后续所有研究共同引用的 commit SHA、版本、许可证哈希和研究规则。
 
-- [ ] **Step 1: 写失败的仓库产物测试**
+- [x] **Step 1: 写失败的仓库产物测试**
 
 在 `tests/test_repository_artifacts.py` 增加测试，要求 `baseline.md` 存在以下字段且不存在分支名 `master` 作为唯一版本标识：
 
 ```python
 def test_dsh_research_baseline_is_pinned() -> None:
     text = (ROOT / "docs/research/dsh/baseline.md").read_text(encoding="utf-8")
-    assert "full_commit_sha:" in text
+    assert "release_ref: refs/tags/dsh-v0.1.1-rc.2" in text
+    assert "full_commit_sha: b150a551b8d465e31e418e1b2eaf5e79bbb7d28e" in text
     assert "root_version: 0.1.1-rc.2" in text
     assert "license: MIT" in text
-    assert "license_sha256:" in text
-    assert "third_party_notices_sha256:" in text
+    assert "license_sha256: ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be" in text
+    assert "third_party_notices_sha256: 50c0b03d591244cdceb61c3bcb0db224e998388af6cbad8fa9d1e980440e25b3" in text
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_repository_artifacts.py -k dsh_research_baseline_is_pinned`  
 Expected: FAIL because `docs/research/dsh/baseline.md` does not exist.
 
-- [ ] **Step 3: 获取并记录不可变基线**
+- [x] **Step 3: 获取并记录不可变基线**
 
 Run:
 
 ```bash
-git clone --filter=blob:none https://github.com/deepseek-ai/deepseek-harness.git /tmp/deepseek-harness
-git -C /tmp/deepseek-harness checkout 0.1.1-rc.2
-git -C /tmp/deepseek-harness rev-parse HEAD
-git -C /tmp/deepseek-harness show -s --format='%cI%n%s' HEAD
-sha256sum /tmp/deepseek-harness/LICENSE /tmp/deepseek-harness/THIRD_PARTY_NOTICES.md
+git clone --depth 1 --filter=blob:none --sparse \
+  --branch dsh-v0.1.1-rc.2 \
+  https://github.com/deepseek-ai/deepseek-harness.git \
+  /tmp/deepseek-harness-dsh-v0.1.1-rc.2
+git -C /tmp/deepseek-harness-dsh-v0.1.1-rc.2 rev-parse HEAD
+git -C /tmp/deepseek-harness-dsh-v0.1.1-rc.2 show -s --format='%cI%n%s' HEAD
+shasum -a 256 \
+  /tmp/deepseek-harness-dsh-v0.1.1-rc.2/LICENSE \
+  /tmp/deepseek-harness-dsh-v0.1.1-rc.2/THIRD_PARTY_NOTICES.md
 ```
 
-如果标签名不是 `0.1.1-rc.2`，使用官方 release 对应的完整 commit SHA checkout；不得改用当前 `master`。把命令输出、仓库 URL、研究日期、Node engine 和 pnpm 版本写入 `baseline.md`。
+官方标签 `dsh-v0.1.1-rc.2` 必须解析为 `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`；不一致时停止研究，不得改用当前 `master`。把命令输出、仓库 URL、研究日期、Node engine 和 pnpm 版本写入 `baseline.md`。
 
-- [ ] **Step 4: 在设计文档中引用固定 SHA**
+- [x] **Step 4: 在设计文档中引用固定 SHA**
 
 把第 2 节的可变版本描述补充为 `baseline.md` 中的完整 SHA，并明确任何升级都需要新建基线差异记录。
 
-- [ ] **Step 5: 验证并提交**
+- [x] **Step 5: 验证并提交**
 
 Run:
 

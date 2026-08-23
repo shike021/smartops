@@ -33,7 +33,7 @@ SmartOps 尚未正式发布，没有生产用户和必须兼容的历史生产�
 
 ## 2. 研究基线
 
-截至 2026-08-23，DSH 仓库根包显示版本为 `0.1.1-rc.2`，要求 Node.js `^22.19.0 || >=24.0.0`，采用 MIT 许可证。官方仍将其标记为 Developer Preview，并明确提示可能发生破坏性兼容变化。
+首轮研究固定在官方标签 `dsh-v0.1.1-rc.2`，完整 commit 为 `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`。该版本要求 Node.js `^22.19.0 || >=24.0.0`，根项目采用 MIT 许可证。官方仍将其标记为 Developer Preview，并明确提示可能发生破坏性兼容变化。完整哈希、获取命令和许可证边界记录在 [`docs/research/dsh/baseline.md`](../../research/dsh/baseline.md)。
 
 正式研究开始时必须记录以下不可变基线：
 

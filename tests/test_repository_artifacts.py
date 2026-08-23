@@ -11,6 +11,23 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_dsh_research_baseline_is_pinned() -> None:
+    text = (ROOT / "docs/research/dsh/baseline.md").read_text(encoding="utf-8")
+
+    assert "release_ref: refs/tags/dsh-v0.1.1-rc.2" in text
+    assert "full_commit_sha: b150a551b8d465e31e418e1b2eaf5e79bbb7d28e" in text
+    assert "root_version: 0.1.1-rc.2" in text
+    assert "license: MIT" in text
+    assert (
+        "license_sha256: "
+        "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be"
+    ) in text
+    assert (
+        "third_party_notices_sha256: "
+        "50c0b03d591244cdceb61c3bcb0db224e998388af6cbad8fa9d1e980440e25b3"
+    ) in text
+
+
 def _frontend_tsx_source(frontend: str) -> str:
     return "\n".join(path.read_text() for path in sorted((ROOT / frontend / "src").rglob("*.tsx")))
 
