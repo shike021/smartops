@@ -1,0 +1,63 @@
+# SmartOps 与 DSH Runtime 差距矩阵
+
+状态：Task 2 生命周期研究  
+固定基线：`b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`
+
+## 1. 评估原则
+
+本矩阵以 SmartOps 的最终架构为目标，不为尚未发布的内部实现保留长期兼容层。判断标准按优先级排序：执行安全、可恢复性、客户本地数据边界、架构清晰度、可测试性、扩展成本。
+
+`adopt` 表示可直接吸收设计；`adapt` 表示保留思想并按 SmartOps 控制面重建；`reject` 表示与产品约束冲突；`defer` 表示结论成立但由后续任务实现。
+
+## 2. 当前差距摘要
+
+| 优先级 | 差距 | 最终目标 |
+|---|---|---|
+| P0 | Handler 映射没有 Provider 生命周期 | 代码拥有的 Capability Registry，启动原子、关闭逆序、失败关闭 |
+| P0 | 会话取消未传播到正在运行的 Handler | 用户取消、租约丢失、截止时间和进程停机统一为 Invocation 取消令牌 |
+| P0 | Worker 停机没有调用级静默边界 | 停止接收、取消调用、等待关闭期限、未完成任务由租约恢复 |
+| P1 | 模型、Prompt 和工具按 Agent 分散构造 | 每个 attempt 只拥有一个冻结的 Invocation Scope |
+| P1 | Provider 缺失主要表现为 Handler 未注册或运行时返回空 | 启动前检查必需能力并产生稳定错误分类 |
+| P1 | Prompt 缺少统一 section 和严格变量层 | Scope 感知的有序 Prompt Registry |
+| P2 | 当前只有静态拓扑 invariant | Provider 生命周期、Scope 泄漏、租约与取消在线 invariant |
+
+## 3. 最终形态
+
+目标结构不是把 SmartOps 变成通用 Harness，而是把七个垂直 Agent 装配到同一套受控 Runtime：
+
+```text
+Dramatiq message
+  -> durable claim and Step
+  -> create AgentInvocationContext
+  -> start required CapabilityProviders as unpublished transaction
+  -> freeze capability view
+  -> construct Agent Handler
+  -> run with cancellation and budget
+  -> close handles in reverse order
+  -> commit waiting_external, success, retryable, failed or uncertain
+```
+
+能力集合由代码、许可证、有效模式、身份和风险策略求交集得到。Provider 只能实现这个集合，不能扩大它。数据库任务状态机是跨进程事实来源，Invocation Scope 只负责当前 attempt。
+
+## 4. 双侧证据矩阵
+
+<!-- evidence-matrix:start -->
+| dsh_source | smartops_source | decision | reason | risk | verification |
+|---|---|---|---|---|---|
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:docs/architecture.md,docs/cordis-primer.md` | `center/backend/app/agents/runtime.py,center/backend/app/agents/worker.py` | adapt | SmartOps 需要 seam 和 reversible effect，但实现应留在 Python Runtime | 引入 Cordis 或 Node Sidecar 会形成双 Runtime 和两套故障模型 | 架构测试断言生产镜像不依赖 DSH，Provider 契约由 Python 测试覆盖 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/agent/src/index.ts,packages/core/agent/tests/agent.spec.ts` | `center/backend/app/agents/runtime.py::AgentDispatcher,center/backend/app/agents/model_factory.py` | adapt | 分离稳定能力接口和具体 Handler，模型能力按许可证与模式注册 | 条件注册若静默会让任务长期等待或错误降级 | 能力计划测试在领取前报告缺失能力，并区分配置错误与瞬时不可用 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/agent-loop/src/index.ts,packages/core/agent-loop/tests/cancel.spec.ts` | `center/backend/app/agents/worker.py::_start_periodic_heartbeat,center/backend/app/agents/repository.py::cancel_session` | adapt | 把取消从数据库终态传播到当前执行和 Provider，而不是只清理记录 | 已取消 Handler 可能继续调用模型或工具，写操作可能变成未知结果 | 并发测试取消 running task，断言新调用停止、Handle 关闭、失租结果拒绝提交 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/agent-loop/src/index.ts,packages/core/agent-loop/tests/scope-lifecycle.spec.ts` | `center/backend/app/agents/worker.py::_stop_periodic_heartbeat,deploy/docker-compose/docker-compose.center.yaml` | adopt | 关闭需等待调用资源静默，并设置总期限 | 无界关闭会阻止容器退出，立即退出会遗留副作用 | Worker 停机集成测试发送终止信号并检查取消、关闭期限和租约恢复 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/scope/src/index.ts,packages/core/scope/tests/store.spec.ts` | `center/backend/app/agents/runtime.py::AgentDispatcher` | adopt | 注册可见性与资源所有权必须来自同一 Invocation | 分散 disposer 会造成测试污染和跨任务能力泄漏 | 重复运行与故障注入后 Registry 为空，所有 Handle 恰好关闭一次 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/scope/README.md` | `center/backend/app/agents/model_factory.py,center/backend/app/agents/tool_registry.py` | reject | 不把 Scope 或依赖注入容器当作授权机制 | 同进程受信代码仍可访问容器中的高权限服务 | 权限测试只认可不可变 Context 中的能力交集和 Tool Pipeline 决策 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/system-prompt/src/index.ts,packages/core/system-prompt/tests/system-prompt.spec.ts` | `center/backend/app/agents/diagnosis.py,center/backend/app/agents/interaction.py` | defer | Prompt Registry 在 Task 4 随 Context Budget 一并设计 | 单独迁移 Prompt 可能在工具 schema 和压缩契约确定后返工 | Task 4 产出严格 section、变量、工具 schema 和容量测试 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/agent-loop/README.md` | `center/backend/app/agents/repository.py,center/backend/app/scheduler/agents.py` | reject | DSH live Agent 和 session resume 不能替代数据库租约与等待外部状态 | 进程内权威状态无法承受 Worker 崩溃和多副本竞争 | PostgreSQL 集成测试覆盖多 Worker 领取、租约过期、幂等终结和次数耗尽 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:docs/capability-seams.md` | `.agents/skills/smartops-development/references/architecture-checklist.md` | reject | 不开放客户 Provider、动态 Agent 插件或通用执行能力 | 系统集成商配置可能绕过资产适配器、审批和审计 | 制品测试确认无动态插件入口，自定义资产平台仍保持仅纳管 |
+<!-- evidence-matrix:end -->
+
+## 5. Task 3-5 输入
+
+- Task 3 在 Invocation Scope 内定义 Tool Pipeline，但审批、租约和风险仍由耐久控制面提供。
+- Task 4 以 Provider 生命周期承载 Prompt、上下文预算、Compaction 和 Spill。
+- Task 5 把 Provider 注册、关闭、租约、取消和危险状态加入在线 invariant。
+- 后续生产重构应删除旧的每消息临时 Dispatcher 构造路径，只保留一个 Capability Registry 生产入口。

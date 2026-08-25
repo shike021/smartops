@@ -28,6 +28,34 @@ def test_dsh_research_baseline_is_pinned() -> None:
     ) in text
 
 
+def test_dsh_capability_research_has_two_sided_evidence() -> None:
+    allowed_decisions = {"adopt", "adapt", "reject", "defer"}
+    for relative_path in (
+        "docs/research/dsh/capability-seams.md",
+        "docs/research/dsh/smartops-gap-matrix.md",
+    ):
+        text = (ROOT / relative_path).read_text(encoding="utf-8")
+        evidence = text.split("<!-- evidence-matrix:start -->", 1)[1].split(
+            "<!-- evidence-matrix:end -->", 1
+        )[0]
+        rows = [
+            line
+            for line in evidence.splitlines()
+            if line.startswith("|")
+            and not set(line.replace("|", "").strip()) <= {"-", " ", ":"}
+        ]
+        assert rows[0].replace(" ", "") == (
+            "|dsh_source|smartops_source|decision|reason|risk|verification|"
+        )
+        assert len(rows) > 1
+        for row in rows[1:]:
+            cells = [cell.strip() for cell in row.strip("|").split("|")]
+            assert len(cells) == 6
+            assert all(cells)
+            assert cells[2] in allowed_decisions
+            assert "b150a551b8d465e31e418e1b2eaf5e79bbb7d28e" in cells[0]
+
+
 def _frontend_tsx_source(frontend: str) -> str:
     return "\n".join(path.read_text() for path in sorted((ROOT / frontend / "src").rglob("*.tsx")))
 

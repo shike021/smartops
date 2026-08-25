@@ -135,11 +135,11 @@ git commit -m "docs: pin dsh research baseline"
 - Consumes: Task 1 的固定 DSH checkout；SmartOps `runtime.py`、`worker.py`、`model_factory.py` 和 Compose Runtime 服务。
 - Produces: `CapabilityDescriptor`、Provider 生命周期和 Invocation Scope 的候选契约，不修改生产代码。
 
-- [ ] **Step 1: 增加研究证据格式测试**
+- [x] **Step 1: 增加研究证据格式测试**
 
 要求每个结论包含 `dsh_source`、`smartops_source`、`decision`、`reason`、`risk` 和 `verification`，其中 `decision` 只能为 `adopt|adapt|reject|defer`。
 
-- [ ] **Step 2: 阅读 DSH 的定义、Provider、Consumer 和测试**
+- [x] **Step 2: 阅读 DSH 的定义、Provider、Consumer 和测试**
 
 至少覆盖：
 
@@ -155,11 +155,11 @@ packages/core/system-prompt
 
 每个 package 至少引用一个实现文件和一个测试文件，所有路径附固定 commit。
 
-- [ ] **Step 3: 追踪 SmartOps 当前生产生命周期**
+- [x] **Step 3: 追踪 SmartOps 当前生产生命周期**
 
 从 Dramatiq 消息进入 `execute_agent_task_message()` 开始，记录任务领取、Handler 构造、模型能力注册、心跳、等待外部结果、完成、失败和 Worker 停机路径。
 
-- [ ] **Step 4: 输出候选接口**
+- [x] **Step 4: 输出候选接口**
 
 文档中给出以下 Python 签名及所有字段语义：
 
@@ -180,12 +180,12 @@ class CapabilityHandle(Protocol):
 
 明确注册失败、依赖消失、取消和关闭超时的行为。
 
-- [ ] **Step 5: 完成差距矩阵并验证**
+- [x] **Step 5: 完成差距矩阵并验证**
 
 Run: `pytest -q tests/test_repository_artifacts.py -k dsh_research`  
 Expected: PASS and every matrix row has two-sided source evidence.
 
-- [ ] **Step 6: 提交研究结果**
+- [x] **Step 6: 提交研究结果**
 
 ```bash
 git add docs/research/dsh/capability-seams.md docs/research/dsh/smartops-gap-matrix.md tests/test_repository_artifacts.py
