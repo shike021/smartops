@@ -203,7 +203,7 @@ git commit -m "docs: analyze dsh capability lifecycle"
 - Consumes: DSH tools、approval、sandbox、timeout 和 presentation packages；SmartOps `tools.py`、`tool_registry.py`、`command_gate.py`、`approval.py`、`execution.py`。
 - Produces: SmartOps Tool Pipeline 的阶段定义、单调安全规则和结果三视图契约。
 
-- [ ] **Step 1: 为工具研究文档增加必备阶段测试**
+- [x] **Step 1: 为工具研究文档增加必备阶段测试**
 
 测试要求文档按顺序包含：
 
@@ -219,23 +219,23 @@ safe_projection
 durable_result
 ```
 
-- [ ] **Step 2: 研究 DSH 完整工具调用路径**
+- [x] **Step 2: 研究 DSH 完整工具调用路径**
 
 覆盖输入冻结、Schema、工具可见性、allow/deny/ask、单调 Guard、timeout、取消、并发分类、post-execute、模型投影、UI 投影和最终结果事件。
 
-- [ ] **Step 3: 对照 SmartOps 安全边界**
+- [x] **Step 3: 对照 SmartOps 安全边界**
 
 逐项证明以下 SmartOps 规则不能被 DSH 模型替代：有效许可证、运行模式、Actor 身份、角色、审批快照、当前租约、Playbook 哈希、资产写租约和 uncertain 隔离。
 
-- [ ] **Step 4: 定义结果三视图**
+- [x] **Step 4: 定义结果三视图**
 
 在文档中定义 `canonical_value`、`model_projection`、`audit_projection` 的允许字段、生命周期、大小限制和秘密扫描要求，并说明只有后两者可进入持久层。
 
-- [ ] **Step 5: 定义并发规则**
+- [x] **Step 5: 定义并发规则**
 
 只有 `risk_level == "R0"`、`side_effect is False` 且工具显式声明 `concurrency_safe=True` 时允许并发；其他情况均串行且写操作继续由 `agent-actions` 独立队列处理。
 
-- [ ] **Step 6: 验证并提交**
+- [x] **Step 6: 验证并提交**
 
 Run:
 

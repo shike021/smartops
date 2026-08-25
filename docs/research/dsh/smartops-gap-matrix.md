@@ -53,11 +53,16 @@ Dramatiq message
 | `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/system-prompt/src/index.ts,packages/core/system-prompt/tests/system-prompt.spec.ts` | `center/backend/app/agents/diagnosis.py,center/backend/app/agents/interaction.py` | defer | Prompt Registry 在 Task 4 随 Context Budget 一并设计 | 单独迁移 Prompt 可能在工具 schema 和压缩契约确定后返工 | Task 4 产出严格 section、变量、工具 schema 和容量测试 |
 | `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/agent-loop/README.md` | `center/backend/app/agents/repository.py,center/backend/app/scheduler/agents.py` | reject | DSH live Agent 和 session resume 不能替代数据库租约与等待外部状态 | 进程内权威状态无法承受 Worker 崩溃和多副本竞争 | PostgreSQL 集成测试覆盖多 Worker 领取、租约过期、幂等终结和次数耗尽 |
 | `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:docs/capability-seams.md` | `.agents/skills/smartops-development/references/architecture-checklist.md` | reject | 不开放客户 Provider、动态 Agent 插件或通用执行能力 | 系统集成商配置可能绕过资产适配器、审批和审计 | 制品测试确认无动态插件入口，自定义资产平台仍保持仅纳管 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/tools/src/index.ts,packages/core/tools/tests/tools.spec.ts` | `center/backend/app/agents/tool_registry.py` | adapt | 将当前单一 invoke 拆成冻结输入、策略、单调 Guard、wrapper、执行、投影和持久结果阶段 | 普通扩展若能恢复拒绝会绕过 SmartOps 安全门 | 阶段契约和属性测试证明拒绝只能保持或收紧 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/tools/src/index.ts::executionMode,packages/core/tools/tests/execution-mode.spec.ts` | `center/backend/app/agents/tools.py,center/backend/app/worker/actions.py` | adapt | 并发资格收紧为 R0、无副作用和显式 concurrency safe，写操作保持独立队列 | 工具自报安全可能错误并发运维操作 | 任一条件缺失、异常、未知和写操作均验证为串行 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/interaction/user-approval/src/index.ts,packages/interaction/user-approval/tests/approval.spec.ts` | `center/backend/app/agents/approval.py,center/backend/app/agents/command_gate.py` | reject | 通用单次 ask 不能替代数据库审批状态机、角色和不可变执行快照 | 聊天确认可能被误当为生产执行授权 | 只有本地身份和 pending CAS 能产生审批决策 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:docs/subsystems/tools.md,packages/core/agent-tool-presentation/src/index.ts` | `center/backend/app/agents/tools.py::ToolResult,center/backend/app/agents/api.py` | adapt | 结果拆分为调用内规范值、模型投影和审计投影，UI 只做派生展示 | 共用摘要会泄露原始输出或形成第四权威状态 | 数据流与秘密扫描测试验证每个投影的字段和去向 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/sandbox/sandbox-policy/src/index.ts,packages/sandbox/sandbox-policy/tests/policy.spec.ts` | `center/backend/app/agents/execution.py,center/backend/app/worker/actions.py` | reject | Sandbox 不替代许可证、模式、Actor、审批、任务租约、Playbook 哈希、资产写租约和 uncertain | 技术隔离成功仍可能是业务越权执行 | 撤销任一业务安全门均不得发送远端命令 |
 <!-- evidence-matrix:end -->
 
 ## 5. Task 3-5 输入
 
-- Task 3 在 Invocation Scope 内定义 Tool Pipeline，但审批、租约和风险仍由耐久控制面提供。
+- Task 3 已在 Invocation Scope 内定义 Tool Pipeline，审批、租约和风险仍由耐久控制面提供。
 - Task 4 以 Provider 生命周期承载 Prompt、上下文预算、Compaction 和 Spill。
 - Task 5 把 Provider 注册、关闭、租约、取消和危险状态加入在线 invariant。
 - 后续生产重构应删除旧的每消息临时 Dispatcher 构造路径，只保留一个 Capability Registry 生产入口。

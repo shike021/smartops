@@ -28,11 +28,12 @@ def test_dsh_research_baseline_is_pinned() -> None:
     ) in text
 
 
-def test_dsh_capability_research_has_two_sided_evidence() -> None:
+def test_dsh_research_capability_has_two_sided_evidence() -> None:
     allowed_decisions = {"adopt", "adapt", "reject", "defer"}
     for relative_path in (
         "docs/research/dsh/capability-seams.md",
         "docs/research/dsh/smartops-gap-matrix.md",
+        "docs/research/dsh/tool-runtime.md",
     ):
         text = (ROOT / relative_path).read_text(encoding="utf-8")
         evidence = text.split("<!-- evidence-matrix:start -->", 1)[1].split(
@@ -54,6 +55,42 @@ def test_dsh_capability_research_has_two_sided_evidence() -> None:
             assert all(cells)
             assert cells[2] in allowed_decisions
             assert "b150a551b8d465e31e418e1b2eaf5e79bbb7d28e" in cells[0]
+
+
+def test_dsh_research_tool_runtime_defines_safe_pipeline_contract() -> None:
+    text = (ROOT / "docs/research/dsh/tool-runtime.md").read_text(encoding="utf-8")
+    stages = (
+        "resolve",
+        "freeze_validate",
+        "policy",
+        "monotonic_guard",
+        "wrapper",
+        "execute",
+        "output_validate",
+        "safe_projection",
+        "durable_result",
+    )
+    positions = [text.index(f"`{stage}`") for stage in stages]
+    assert positions == sorted(positions)
+
+    for required_contract in (
+        "canonical_value",
+        "model_projection",
+        "audit_projection",
+        'risk_level == "R0"',
+        "side_effect is False",
+        "concurrency_safe=True",
+        "有效许可证",
+        "运行模式",
+        "Actor 身份",
+        "角色",
+        "审批快照",
+        "当前租约",
+        "Playbook 哈希",
+        "资产写租约",
+        "uncertain 隔离",
+    ):
+        assert required_contract in text
 
 
 def _frontend_tsx_source(frontend: str) -> str:
