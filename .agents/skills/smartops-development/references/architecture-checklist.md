@@ -1,5 +1,9 @@
 # SmartOps Architecture Checklist
 
+## DSH Research Boundary
+
+Before changing Agent Runtime architecture, review `docs/research/dsh/decision-matrix.md`. DSH remains a research reference: it is not a SmartOps production dependency or alternate runtime. Any DSH dependency, Node sidecar, external Agent Provider, dynamic Skill/Preset, or general-purpose tool requires a new approved design and threat model; research decisions cannot enter production code directly.
+
 ## Service Boundary
 
 - **Center:** customer-local assets, credentials, collection, incidents, approvals, execution, reports, users, messages, and audit.

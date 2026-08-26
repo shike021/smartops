@@ -122,3 +122,13 @@ def test_repository_skill_is_discoverable_by_multiple_tools() -> None:
     assert agents.is_file()
     assert "smartops-development" in agents.read_text(encoding="utf-8")
     assert "smartops-development" in claude.read_text(encoding="utf-8")
+
+
+def test_development_skill_requires_dsh_decision_review() -> None:
+    checklist = (
+        ROOT
+        / ".agents/skills/smartops-development/references/architecture-checklist.md"
+    ).read_text(encoding="utf-8")
+
+    assert "docs/research/dsh/decision-matrix.md" in checklist
+    assert "DSH remains a research reference" in checklist

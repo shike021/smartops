@@ -1,6 +1,6 @@
 # SmartOps 与 DSH Runtime 差距矩阵
 
-状态：Task 5 Runtime Invariant 与 Provider 研究
+状态：Task 6 研究阶段准入通过
 固定基线：`b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`
 
 ## 1. 评估原则
@@ -79,3 +79,7 @@ Dramatiq message
 - Task 4 已固定八级 Prompt、代码版 Preset/Skill、PostgreSQL 权威 Session 投影、75% Compaction 和本地 Spill 边界。
 - Task 5 已固定九项在线不变量和 `smartops_native` 最小能力，明确拒绝外部 Subagent 的生产执行权。
 - 后续生产重构应删除旧的每消息临时 Dispatcher 构造路径，只保留一个 Capability Registry 生产入口。
+
+## 6. 研究阶段结论
+
+唯一采用决策已收敛到 `docs/research/dsh/decision-matrix.md`。后续 Task 7-12 只能实现该矩阵中已批准的目标；标记为 reject 的 DSH Runtime、Node Sidecar、外部 Provider、通用执行工具、JSONL/SQLite 权威存储和动态客户插件不得进入生产代码。

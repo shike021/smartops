@@ -357,7 +357,7 @@ git commit -m "docs: analyze dsh invariants and subagents"
 - Consumes: Task 1-5 的全部研究证据。
 - Produces: 唯一的 adopt/adapt/reject/defer 决策表和后续阶段设计的输入。
 
-- [ ] **Step 1: 写失败测试要求 Skill 引用 DSH 决策矩阵**
+- [x] **Step 1: 写失败测试要求 Skill 引用 DSH 决策矩阵**
 
 ```python
 def test_development_skill_requires_dsh_decision_review() -> None:
@@ -366,20 +366,20 @@ def test_development_skill_requires_dsh_decision_review() -> None:
     assert "DSH remains a research reference" in text
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_smartops_development_skill.py -k dsh_decision_review`  
 Expected: FAIL before checklist update.
 
-- [ ] **Step 3: 汇总所有结论**
+- [x] **Step 3: 汇总所有结论**
 
 每行包含：专题、DSH 路径和 commit、SmartOps 路径、决策、价值、风险、前置条件、验收、回滚和目标阶段。相互冲突的结论不得同时标记 `adopt` 或 `adapt`。
 
-- [ ] **Step 4: 更新 SmartOps 架构检查清单**
+- [x] **Step 4: 更新 SmartOps 架构检查清单**
 
 增加 DSH 参考规则：DSH remains a research reference；任何 DSH 依赖、Node sidecar、外部 Agent Provider 或通用工具都需要新的设计审批，不能从研究任务直接进入生产代码。
 
-- [ ] **Step 5: 完成研究阶段总验证**
+- [x] **Step 5: 完成研究阶段总验证**
 
 ```bash
 pytest -q tests/test_repository_artifacts.py tests/test_smartops_development_skill.py
@@ -390,7 +390,7 @@ git diff --check
 
 Expected: tests and invariant checker PASS; `rg` has no output.
 
-- [ ] **Step 6: 提交研究阶段**
+- [x] **Step 6: 提交研究阶段**
 
 ```bash
 git add docs/research/dsh .agents/skills/smartops-development/references/architecture-checklist.md tests/test_repository_artifacts.py tests/test_smartops_development_skill.py
