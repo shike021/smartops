@@ -302,19 +302,19 @@ git commit -m "docs: analyze dsh prompt and context runtime"
 - Consumes: DSH invariants、subagent、jobs 和 provider packages；SmartOps invariant checker、Agent Repository、Scheduler 和七个 Handler。
 - Produces: 在线不变量目录、Agent Provider 能力描述符和明确拒绝项。
 
-- [ ] **Step 1: 增加不变量目录测试**
+- [x] **Step 1: 增加不变量目录测试**
 
 要求文档覆盖设计规范第 5.7 节的九项在线不变量，每项包含观察来源、阻断点、安全错误分类和测试名称。
 
-- [ ] **Step 2: 研究 DSH package-owned invariant**
+- [x] **Step 2: 研究 DSH package-owned invariant**
 
 区分静态结构检查和跨时间运行检查；记录 invariant 的安装、生命周期、归属、失败传播及其自身发布检查。
 
-- [ ] **Step 3: 研究 Subagent Provider 契约**
+- [x] **Step 3: 研究 Subagent Provider 契约**
 
 覆盖 provider 命名、能力描述、结构化输出、深度限制、工具过滤、persona、continuation、取消和父子 lineage。
 
-- [ ] **Step 4: 定义 SmartOps Agent Provider 最小能力**
+- [x] **Step 4: 定义 SmartOps Agent Provider 最小能力**
 
 文档中固定以下能力字段：
 
@@ -331,11 +331,11 @@ class AgentProviderCapabilities:
 
 首期 `smartops_native` 必须支持前四项，`continuation=False`、`max_depth=0`；不支持的请求必须在调用前失败。
 
-- [ ] **Step 5: 明确拒绝边界**
+- [x] **Step 5: 明确拒绝边界**
 
 记录通用 Codex/Claude/DSH 子 Agent 不能取得生产 SSH、凭据、审批和执行工具，且本轮不实现任何外部 Provider。
 
-- [ ] **Step 6: 验证并提交**
+- [x] **Step 6: 验证并提交**
 
 ```bash
 pytest -q tests/test_repository_artifacts.py -k dsh_research
