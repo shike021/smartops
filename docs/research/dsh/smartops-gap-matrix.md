@@ -1,6 +1,6 @@
 # SmartOps 与 DSH Runtime 差距矩阵
 
-状态：Task 2 生命周期研究  
+状态：Task 4 Prompt 与上下文研究
 固定基线：`b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`
 
 ## 1. 评估原则
@@ -19,6 +19,9 @@
 | P1 | 模型、Prompt 和工具按 Agent 分散构造 | 每个 attempt 只拥有一个冻结的 Invocation Scope |
 | P1 | Provider 缺失主要表现为 Handler 未注册或运行时返回空 | 启动前检查必需能力并产生稳定错误分类 |
 | P1 | Prompt 缺少统一 section 和严格变量层 | Scope 感知的有序 Prompt Registry |
+| P1 | 模型上下文没有统一容量计量和可追溯压缩 | 75% 阈值、只压缩模型投影、完整工具配对和一次重测 |
+| P1 | 大型工具结果没有本地 Spill 契约 | 客户本地加密存储、opaque 引用、TTL、配额和秘密失败关闭 |
+| P1 | 模型可见 Session 与业务事实边界未显式建模 | PostgreSQL 权威事实加可重建的模型投影 generation |
 | P2 | 当前只有静态拓扑 invariant | Provider 生命周期、Scope 泄漏、租约与取消在线 invariant |
 
 ## 3. 最终形态
@@ -58,11 +61,16 @@ Dramatiq message
 | `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/interaction/user-approval/src/index.ts,packages/interaction/user-approval/tests/approval.spec.ts` | `center/backend/app/agents/approval.py,center/backend/app/agents/command_gate.py` | reject | 通用单次 ask 不能替代数据库审批状态机、角色和不可变执行快照 | 聊天确认可能被误当为生产执行授权 | 只有本地身份和 pending CAS 能产生审批决策 |
 | `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:docs/subsystems/tools.md,packages/core/agent-tool-presentation/src/index.ts` | `center/backend/app/agents/tools.py::ToolResult,center/backend/app/agents/api.py` | adapt | 结果拆分为调用内规范值、模型投影和审计投影，UI 只做派生展示 | 共用摘要会泄露原始输出或形成第四权威状态 | 数据流与秘密扫描测试验证每个投影的字段和去向 |
 | `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/sandbox/sandbox-policy/src/index.ts,packages/sandbox/sandbox-policy/tests/policy.spec.ts` | `center/backend/app/agents/execution.py,center/backend/app/worker/actions.py` | reject | Sandbox 不替代许可证、模式、Actor、审批、任务租约、Playbook 哈希、资产写租约和 uncertain | 技术隔离成功仍可能是业务越权执行 | 撤销任一业务安全门均不得发送远端命令 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/core/system-prompt/src/index.ts,packages/core/system-prompt/tests/system-prompt.spec.ts` | `center/backend/app/agents/diagnosis_context.py,center/backend/app/agents/interaction.py::InteractionContextBuilder` | adapt | 将分散 context builder 收敛为八级 Prompt Registry、严格变量和冻结工具 schema | Agent 自行拼接会遗漏安全 section、产生顺序漂移和不可测容量 | 最终 Prompt 快照固定 section、变量、工具清单、版本和哈希 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/preset/agent-presets/src/index.ts,packages/skill/skill/src/index.ts` | `.agents/skills,center/backend/app/agents/runtime.py` | adapt | 采用发布前验证、目录发现和正文按需加载，但只允许代码版 Preset 与签名制品 Skill | 客户可写 Preset 或 Skill 会注入指令并扩大工具能力 | 制品测试禁止用户目录、网络来源、动态插件和未列入 Agent 白名单的 Skill |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/session/session-persistence/src/index.ts,packages/session/session-persistence-jsonl/src/index.ts` | `center/backend/app/models.py::AgentEvent,center/backend/app/agents/repository.py` | adapt | 模型 Session 采用连续序号、revision 和 torn-tail 恢复，但只作为 PostgreSQL 权威事实的可重建投影 | 将模型摘要或本地日志作为事实会绕过业务状态机和多 Worker 租约 | 删除投影后可由业务事实重建，中部损坏隔离且不跳过 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/compaction/compaction-basic/src/config.ts,packages/compaction/compaction-basic/src/region.ts` | `center/backend/app/agents/model_client.py,center/backend/app/agents/memory.py` | adapt | 使用目标模型容量、完整配对和保留尾部，SmartOps 将默认阈值收紧为 75% 且原始事实不压缩 | 漏算 schema、摘要漂移或无限压缩会丢失因果并重复计费 | token fixture、generation hash、一次重测上限和源事实重建测试 |
+| `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e:packages/spill/spill-policy/src/index.ts,packages/spill/spill-local/src/store.ts` | `center/backend/app/collector/runner.py::FileRawLogStore,center/backend/app/agents/tool_registry.py` | adapt | 大结果进入客户本地加密 Spill，模型只见有界预览和 opaque 引用 | 路径泄露、磁盘耗尽、跨 Session 访问或秘密回退会暴露客户数据 | 权限、TTL、配额、秘密扫描、故障关闭和跨 Session 拒绝测试 |
 <!-- evidence-matrix:end -->
 
 ## 5. Task 3-5 输入
 
 - Task 3 已在 Invocation Scope 内定义 Tool Pipeline，审批、租约和风险仍由耐久控制面提供。
-- Task 4 以 Provider 生命周期承载 Prompt、上下文预算、Compaction 和 Spill。
+- Task 4 已固定八级 Prompt、代码版 Preset/Skill、PostgreSQL 权威 Session 投影、75% Compaction 和本地 Spill 边界。
 - Task 5 把 Provider 注册、关闭、租约、取消和危险状态加入在线 invariant。
 - 后续生产重构应删除旧的每消息临时 Dispatcher 构造路径，只保留一个 Capability Registry 生产入口。

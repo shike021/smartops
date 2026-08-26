@@ -34,6 +34,8 @@ def test_dsh_research_capability_has_two_sided_evidence() -> None:
         "docs/research/dsh/capability-seams.md",
         "docs/research/dsh/smartops-gap-matrix.md",
         "docs/research/dsh/tool-runtime.md",
+        "docs/research/dsh/prompt-context.md",
+        "docs/research/dsh/persistence-recovery.md",
     ):
         text = (ROOT / relative_path).read_text(encoding="utf-8")
         evidence = text.split("<!-- evidence-matrix:start -->", 1)[1].split(
@@ -91,6 +93,47 @@ def test_dsh_research_tool_runtime_defines_safe_pipeline_contract() -> None:
         "uncertain 隔离",
     ):
         assert required_contract in text
+
+
+def test_dsh_research_prompt_and_context_contract_is_complete() -> None:
+    prompt_text = (ROOT / "docs/research/dsh/prompt-context.md").read_text(
+        encoding="utf-8"
+    )
+    persistence_text = (ROOT / "docs/research/dsh/persistence-recovery.md").read_text(
+        encoding="utf-8"
+    )
+
+    for order in ("-100", "-80", "-60", "-40", "-20", "0", "20", "40"):
+        assert f"`{order}`" in prompt_text
+    for prompt_contract in (
+        "严格变量解析",
+        "工具 Schema 顺序",
+        "Skill discovery",
+        "运行时上下文注入",
+    ):
+        assert prompt_contract in prompt_text
+
+    for persistence_contract in (
+        "75%",
+        "原始事实不压缩",
+        "Spill 本地保存",
+        "PostgreSQL 仍是 SmartOps 权威存储",
+        "连续序号",
+        "异常尾部恢复",
+        "凭据禁止",
+    ):
+        assert persistence_contract in persistence_text
+    for data_class in (
+        "事件摘要",
+        "日志片段",
+        "原始日志",
+        "资产元数据",
+        "凭据",
+        "工具规范结果",
+        "执行 stdout/stderr",
+        "安全错误",
+    ):
+        assert data_class in persistence_text
 
 
 def _frontend_tsx_source(frontend: str) -> str:

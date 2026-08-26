@@ -262,27 +262,27 @@ git commit -m "docs: analyze dsh tool runtime"
 - Consumes: DSH system-prompt、agent-presets、skill、session-persistence、compaction 和 spill；SmartOps `diagnosis_context.py`、`memory.py`、`model_client.py` 和三个模型 Agent。
 - Produces: Prompt section 顺序、上下文预算、Spill 引用和持久投影边界。
 
-- [ ] **Step 1: 增加 Prompt 和上下文研究契约测试**
+- [x] **Step 1: 增加 Prompt 和上下文研究契约测试**
 
 要求文档包含设计规范中的八个 Prompt 顺序值、`75%` 压缩阈值、原始事实不压缩、Spill 本地保存和秘密禁止条款。
 
-- [ ] **Step 2: 研究 Prompt 装配和作用域覆盖**
+- [x] **Step 2: 研究 Prompt 装配和作用域覆盖**
 
 记录 DSH section 注册、变量解析、Agent persona、Preset、Tool 顺序、Skill discovery 和运行时上下文注入的执行顺序及失败方式。
 
-- [ ] **Step 3: 研究 Session 与恢复**
+- [x] **Step 3: 研究 Session 与恢复**
 
 区分 DSH 模型可见事件日志与 SmartOps 业务事实；分析 JSONL/SQLite 持久化、连续序号、checkpoint、resume 和异常尾部恢复，但明确 PostgreSQL 仍是 SmartOps 权威存储。
 
-- [ ] **Step 4: 研究 Compaction 和 Spill**
+- [x] **Step 4: 研究 Compaction 和 Spill**
 
 记录容量解析、压力阈值、保留尾部、工具调用/结果配对、溢出恢复、大结果外置和引用读取方式。
 
-- [ ] **Step 5: 形成 SmartOps 数据分类**
+- [x] **Step 5: 形成 SmartOps 数据分类**
 
 逐项分类以下内容是否允许进入模型、摘要、Spill、审计和云端：事件摘要、日志片段、原始日志、资产元数据、凭据、工具规范结果、执行 stdout/stderr、安全错误。
 
-- [ ] **Step 6: 验证并提交**
+- [x] **Step 6: 验证并提交**
 
 ```bash
 pytest -q tests/test_repository_artifacts.py -k dsh_research
