@@ -414,7 +414,7 @@ git commit -m "docs: approve dsh runtime reference decisions"
 - Consumes: Task 2 和 Task 6 已批准的接口。
 - Produces: `CapabilityDescriptor`、`CapabilityRegistry`、`AgentInvocationContext` 和确定性关闭语义。
 
-- [ ] **Step 1: 编码前完成独立设计和实施计划评审**
+- [x] **Step 1: 编码前完成独立设计和实施计划评审**
 
 设计必须固定注册冲突、依赖解析、启动失败、逆序关闭、关闭超时、取消传播和 Worker 停机行为；未评审不得创建生产模块。
 

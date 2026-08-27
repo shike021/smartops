@@ -1,6 +1,6 @@
 # SmartOps Agent Capability Runtime 设计
 
-状态：方案 A 已确认，待文档评审
+状态：方案 A 已评审通过
 日期：2026-08-27
 上游决策：`docs/research/dsh/decision-matrix.md`
 
