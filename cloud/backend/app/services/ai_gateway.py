@@ -129,9 +129,19 @@ class OpenAICompatibleCloudAIProvider:
 class CodexAppServerCloudAIProvider:
     """Structured-output provider backed by a ChatGPT-authenticated App Server."""
 
-    def __init__(self, runtime: Any, model: str, *, timeout_seconds: int = 90) -> None:
+    def __init__(
+        self,
+        runtime: Any,
+        model: str,
+        *,
+        reasoning_effort: str | None = None,
+        service_tier: str | None = None,
+        timeout_seconds: int = 90,
+    ) -> None:
         self.runtime = runtime
         self.model = model
+        self.reasoning_effort = reasoning_effort
+        self.service_tier = service_tier
         self.timeout_seconds = timeout_seconds
 
     def analyze(self, context: dict[str, Any], *, workload: AgentWorkload = "incident_diagnosis", skip_validation: bool = False) -> dict[str, Any]:
@@ -165,6 +175,8 @@ class CodexAppServerCloudAIProvider:
                 output_schema=response_schema,
                 instructions=_system_prompt(workload),
                 timeout_seconds=self.timeout_seconds,
+                reasoning_effort=self.reasoning_effort,
+                service_tier=self.service_tier,
             )
         except CodexAppServerError as exc:
             raise CloudAIProviderError(exc.detail, retryable=exc.retryable) from exc

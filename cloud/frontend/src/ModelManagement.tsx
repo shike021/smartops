@@ -27,6 +27,8 @@ type Model = {
   adapter_type: 'openai_compatible' | 'codex_app_server';
   api_key_configured: boolean;
   upstream_model_id: string;
+  reasoning_effort: string | null;
+  service_tier: string | null;
   display_name: string;
   capabilities: string[];
   enabled: boolean;
@@ -46,6 +48,17 @@ type ChatGPTAuthStatus = {
   user_code?: string;
 };
 
+type CodexModelOption = {
+  model_id: string;
+  display_name: string;
+  description: string;
+  is_default: boolean;
+  default_reasoning_effort: string | null;
+  reasoning_efforts: Array<{ value: string; label: string }>;
+  default_service_tier: string | null;
+  service_tiers: Array<{ value: string; label: string; description: string }>;
+};
+
 type LicenseRoute = {
   route_id: string;
   alias: string;
@@ -62,7 +75,7 @@ type Route = {
   targets: Array<{ model_id: string; model_name: string; provider_name: string; priority: number; available: boolean }>;
 };
 
-type ModelValues = { provider_name: string; auth_type: 'api_key' | 'chatgpt_device_code'; endpoint?: string; api_key?: string; upstream_model_id: string; display_name: string; capabilities: string[]; enabled: boolean; is_global_default?: boolean };
+type ModelValues = { provider_name: string; auth_type: 'api_key' | 'chatgpt_device_code'; endpoint?: string; api_key?: string; upstream_model_id: string; reasoning_effort?: string; service_tier?: string; display_name: string; capabilities: string[]; enabled: boolean; is_global_default?: boolean };
 
 const capabilityOptions = [
   { value: 'analysis', label: '分析' },
@@ -79,8 +92,15 @@ export function ModelManagement() {
   const [modelDrawer, setModelDrawer] = useState<Model | 'create' | null>(null);
   const [chatgptAuth, setChatgptAuth] = useState<ChatGPTAuthStatus | null>(null);
   const [deviceChallenge, setDeviceChallenge] = useState<ChatGPTAuthStatus | null>(null);
+  const [codexModels, setCodexModels] = useState<CodexModelOption[]>([]);
+  const [codexModelsLoading, setCodexModelsLoading] = useState(false);
   const [modelForm] = Form.useForm<ModelValues>();
   const authType = Form.useWatch('auth_type', modelForm) ?? 'api_key';
+  const upstreamModelId = Form.useWatch('upstream_model_id', modelForm);
+  const selectedCodexModel = useMemo(
+    () => codexModels.find((model) => model.model_id === upstreamModelId),
+    [codexModels, upstreamModelId],
+  );
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -100,6 +120,19 @@ export function ModelManagement() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (chatgptAuth?.status !== 'authenticated') {
+      setCodexModels([]);
+      return undefined;
+    }
+    let cancelled = false;
+    setCodexModelsLoading(true);
+    apiJson<{ items: CodexModelOption[] }>('/api/cloud/ai/chatgpt/models')
+      .then((result) => { if (!cancelled) setCodexModels(result.items); })
+      .catch((reason) => { if (!cancelled) setError(`获取 ChatGPT 模型目录失败：${errorMessage(reason)}`); })
+      .finally(() => { if (!cancelled) setCodexModelsLoading(false); });
+    return () => { cancelled = true; };
+  }, [chatgptAuth?.status]);
   useEffect(() => {
     if (chatgptAuth?.status !== 'pending') return undefined;
     const timer = window.setInterval(async () => {
@@ -126,6 +159,8 @@ export function ModelManagement() {
         auth_type: value.auth_type,
         endpoint: value.endpoint,
         upstream_model_id: value.upstream_model_id,
+        reasoning_effort: value.reasoning_effort ?? undefined,
+        service_tier: value.service_tier ?? undefined,
         display_name: value.display_name,
         capabilities: value.capabilities,
         enabled: value.enabled,
@@ -134,6 +169,17 @@ export function ModelManagement() {
     } else {
       modelForm.setFieldsValue({ auth_type: 'api_key', capabilities: ['analysis'], enabled: true });
     }
+  }
+
+  function selectCodexModel(modelId: string) {
+    const selected = codexModels.find((model) => model.model_id === modelId);
+    modelForm.setFieldsValue({
+      upstream_model_id: modelId,
+      provider_name: 'OpenAI',
+      display_name: selected?.display_name ?? modelId,
+      reasoning_effort: selected?.default_reasoning_effort ?? undefined,
+      service_tier: selected?.default_service_tier ?? undefined,
+    });
   }
 
   async function mutate(successMessage: string, action: () => Promise<unknown>) {
@@ -256,7 +302,7 @@ export function ModelManagement() {
             rowKey="model_id"
             size="small"
             pagination={false}
-            scroll={{ x: 1120 }}
+            scroll={{ x: 1360 }}
             dataSource={models}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无托管模型" /> }}
             columns={[
@@ -265,6 +311,8 @@ export function ModelManagement() {
               { title: '认证方式', width: 170, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? 'ChatGPT 网页验证' : 'API Key' },
               { title: '接口地址', dataIndex: 'endpoint', width: 190, ellipsis: true, render: (value: string, row: Model) => row.auth_type === 'chatgpt_device_code' ? '-' : value },
               { title: '上游模型 ID', dataIndex: 'upstream_model_id', width: 170, ellipsis: true },
+              { title: '推理强度', width: 112, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? reasoningEffortLabel(row.reasoning_effort) : '-' },
+              { title: '速度档位', width: 112, render: (_, row: Model) => row.auth_type === 'chatgpt_device_code' ? serviceTierLabel(row.service_tier) : '-' },
               { title: '能力', width: 190, render: (_, row: Model) => <Space size={4} wrap>{row.capabilities.length ? row.capabilities.map((capability) => <Tag key={capability}>{capabilityLabel(capability)}</Tag>) : '-'}</Space> },
               { title: '状态', width: 154, render: (_, row: Model) => <Space size={4} wrap><Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? '启用' : '停用'}</Tag>{row.is_global_default ? <Tag color="gold">全局默认</Tag> : null}</Space> },
               { title: '健康', width: 186, render: (_, row: Model) => <HealthSummary status={row.last_test_status} latency={row.last_test_latency_ms} errorCategory={row.last_test_error_category} /> },
@@ -304,8 +352,35 @@ export function ModelManagement() {
           {authType === 'api_key' ? <>
             <Form.Item name="endpoint" label="接口基础地址" rules={[{ required: true, type: 'url', message: '请输入有效的 HTTP(S) 地址' }]}><Input placeholder="https://api.example.com/v1" /></Form.Item>
             <Form.Item name="api_key" label={modelDrawer === 'create' ? 'API Key' : '轮换 API Key'} rules={modelDrawer === 'create' ? [{ required: true, message: '请输入 API Key' }] : undefined} extra={modelDrawer === 'create' ? '密钥只加密保存在该模型配置中。' : '留空保留当前密钥；输入新值后立即轮换。'}><Input.Password autoComplete="new-password" prefix={<KeyRound size={16} />} /></Form.Item>
-          </> : <Alert type="info" showIcon message="该模型使用上方 ChatGPT 网页验证会话，不需要接口地址或 API Key。" style={{ marginBottom: 16 }} />}
-          <Form.Item name="upstream_model_id" label="上游模型 ID" rules={[{ required: true, message: '请输入上游模型 ID' }]}><Input placeholder="例如 gpt-4.1-mini" /></Form.Item>
+            <Form.Item name="upstream_model_id" label="上游模型 ID" rules={[{ required: true, message: '请输入上游模型 ID' }]}><Input placeholder="例如 gpt-4.1-mini" /></Form.Item>
+          </> : <>
+            <Alert type="info" showIcon message="该模型使用上方 ChatGPT 网页验证会话，不需要接口地址或 API Key。" style={{ marginBottom: 16 }} />
+            <Form.Item name="upstream_model_id" label="上游模型 ID" rules={[{ required: true, message: '请选择上游模型' }]} extra={chatgptAuth?.status === 'authenticated' ? '模型目录由当前 ChatGPT 登录会话直接返回。' : '请先完成上方 ChatGPT 网页验证登录。'}>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                loading={codexModelsLoading}
+                disabled={chatgptAuth?.status !== 'authenticated'}
+                placeholder="选择当前账号可用的模型"
+                options={codexModelSelectOptions(codexModels, modelDrawer)}
+                onChange={selectCodexModel}
+              />
+            </Form.Item>
+            <Form.Item name="reasoning_effort" label="推理强度" extra="控制模型思考深度；这不是实测响应速度。">
+              <Select
+                allowClear
+                placeholder={selectedCodexModel?.default_reasoning_effort ? `使用模型默认值（${reasoningEffortLabel(selectedCodexModel.default_reasoning_effort)}）` : '使用模型默认值'}
+                options={reasoningEffortOptions(selectedCodexModel, modelDrawer)}
+              />
+            </Form.Item>
+            <Form.Item name="service_tier" label="服务速度档位" extra="由当前模型目录提供；留空使用服务默认档位。">
+              <Select
+                allowClear
+                placeholder={selectedCodexModel?.default_service_tier ? `使用服务默认值（${serviceTierLabel(selectedCodexModel.default_service_tier)}）` : '使用服务默认值'}
+                options={serviceTierOptions(selectedCodexModel, modelDrawer)}
+              />
+            </Form.Item>
+          </>}
           <Form.Item name="display_name" label="客户显示名称" rules={[{ required: true, message: '请输入客户显示名称' }]}><Input placeholder="例如 事件分析模型" /></Form.Item>
           <Form.Item name="capabilities" label="能力"><Checkbox.Group options={capabilityOptions} /></Form.Item>
           <Form.Item name="enabled" label="启用状态" valuePropName="checked"><Switch checkedChildren="启用" unCheckedChildren="停用" /></Form.Item>
@@ -441,6 +516,56 @@ function ChatGPTAuthTag({ status }: { status?: ChatGPTAuthStatus['status'] }) {
 
 function capabilityLabel(value: string) {
   return capabilityOptions.find((item) => item.value === value)?.label ?? value;
+}
+
+function codexModelSelectOptions(models: CodexModelOption[], drawer: Model | 'create' | null) {
+  const options = models.map((model) => ({
+    value: model.model_id,
+    label: `${model.display_name}（${model.model_id}）${model.is_default ? ' · 默认' : ''}`,
+  }));
+  if (drawer && drawer !== 'create' && drawer.auth_type === 'chatgpt_device_code' && !models.some((model) => model.model_id === drawer.upstream_model_id)) {
+    options.unshift({ value: drawer.upstream_model_id, label: `${drawer.display_name}（${drawer.upstream_model_id}） · 当前配置` });
+  }
+  return options;
+}
+
+function reasoningEffortOptions(model: CodexModelOption | undefined, drawer: Model | 'create' | null) {
+  const values = model?.reasoning_efforts.map((option) => option.value) ?? [];
+  if (drawer && drawer !== 'create' && drawer.reasoning_effort && !values.includes(drawer.reasoning_effort)) values.unshift(drawer.reasoning_effort);
+  return values.map((value) => ({ value, label: reasoningEffortLabel(value) }));
+}
+
+function serviceTierOptions(model: CodexModelOption | undefined, drawer: Model | 'create' | null) {
+  const values = model?.service_tiers.map((option) => option.value) ?? [];
+  if (drawer && drawer !== 'create' && drawer.service_tier && !values.includes(drawer.service_tier)) values.unshift(drawer.service_tier);
+  return values.map((value) => ({ value, label: serviceTierLabel(value) }));
+}
+
+function reasoningEffortLabel(value: string | null) {
+  if (!value) return '模型默认';
+  const labels: Record<string, string> = {
+    none: '不启用推理',
+    minimal: '极低',
+    low: '低',
+    medium: '中',
+    high: '高',
+    xhigh: '超高',
+    max: '最大',
+    ultra: '极致',
+  };
+  return labels[value] ? `${labels[value]}（${value}）` : value;
+}
+
+function serviceTierLabel(value: string | null) {
+  if (!value) return '服务默认';
+  const labels: Record<string, string> = {
+    default: '标准',
+    standard: '标准',
+    fast: '快速',
+    priority: '优先',
+    flex: '灵活',
+  };
+  return labels[value] ? `${labels[value]}（${value}）` : value;
 }
 
 async function fetchItems<T>(url: string): Promise<T[]> {

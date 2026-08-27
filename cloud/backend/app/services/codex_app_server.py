@@ -88,6 +88,38 @@ class CodexAppServerRuntime:
             self._plan_type = None
         return self._safe_status()
 
+    def list_models(self) -> list[dict[str, object]]:
+        account = self.status()
+        if account["status"] != "authenticated":
+            raise CodexAppServerError("ChatGPT 尚未完成网页验证登录")
+
+        models: list[dict[str, object]] = []
+        model_ids: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        for _ in range(10):
+            params: dict[str, object] = {"includeHidden": False, "limit": 100}
+            if cursor is not None:
+                params["cursor"] = cursor
+            result = self._request("model/list", params, timeout=20)
+            data = result.get("data")
+            if not isinstance(data, list):
+                raise CodexAppServerError("Codex 模型目录返回无效", retryable=True)
+            for item in data:
+                safe_model = _safe_model_catalog_entry(item)
+                if safe_model is None or safe_model["model_id"] in model_ids:
+                    continue
+                model_ids.add(str(safe_model["model_id"]))
+                models.append(safe_model)
+            next_cursor = result.get("nextCursor")
+            if next_cursor is None:
+                return models
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                raise CodexAppServerError("Codex 模型目录分页返回无效", retryable=True)
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise CodexAppServerError("Codex 模型目录分页过多", retryable=True)
+
     def analyze(
         self,
         *,
@@ -97,6 +129,8 @@ class CodexAppServerRuntime:
         output_schema: dict[str, Any],
         instructions: str,
         timeout_seconds: int,
+        reasoning_effort: str | None = None,
+        service_tier: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, int | None]]:
         account = self.status()
         if account["status"] != "authenticated":
@@ -121,26 +155,27 @@ class CodexAppServerRuntime:
         if not isinstance(thread_id, str):
             raise CodexAppServerError("Codex 分析会话创建失败", retryable=True)
 
-        turn_result = self._request(
-            "turn/start",
-            {
-                "threadId": thread_id,
-                "model": model,
-                "input": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {"workload": workload, "context": context},
-                            ensure_ascii=False,
-                            sort_keys=True,
-                            separators=(",", ":"),
-                        ),
-                    }
-                ],
-                "outputSchema": output_schema,
-            },
-            timeout=20,
-        )
+        turn_params: dict[str, Any] = {
+            "threadId": thread_id,
+            "model": model,
+            "input": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {"workload": workload, "context": context},
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                }
+            ],
+            "outputSchema": output_schema,
+        }
+        if reasoning_effort:
+            turn_params["effort"] = reasoning_effort
+        if service_tier:
+            turn_params["serviceTier"] = service_tier
+        turn_result = self._request("turn/start", turn_params, timeout=20)
         turn = turn_result.get("turn")
         turn_id = turn.get("id") if isinstance(turn, dict) else None
         if not isinstance(turn_id, str):
@@ -343,6 +378,89 @@ class CodexAppServerRuntime:
 
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) else None
+
+
+def _safe_model_catalog_entry(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict) or value.get("hidden") is True:
+        return None
+    model_id = _nonempty_string(value.get("model"))
+    if model_id is None:
+        return None
+    display_name = _nonempty_string(value.get("displayName")) or model_id
+    description = _nonempty_string(value.get("description")) or ""
+    reasoning_efforts = _safe_reasoning_efforts(value.get("supportedReasoningEfforts"))
+    service_tiers = _safe_service_tiers(value.get("serviceTiers"))
+    if not service_tiers:
+        service_tiers = [
+            {"value": tier, "label": tier, "description": ""}
+            for tier in _safe_string_list(value.get("additionalSpeedTiers"))
+        ]
+    return {
+        "model_id": model_id,
+        "display_name": display_name,
+        "description": description,
+        "is_default": value.get("isDefault") is True,
+        "default_reasoning_effort": _nonempty_string(value.get("defaultReasoningEffort")),
+        "reasoning_efforts": reasoning_efforts,
+        "default_service_tier": _nonempty_string(value.get("defaultServiceTier")),
+        "service_tiers": service_tiers,
+    }
+
+
+def _safe_reasoning_efforts(value: object) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        effort = _nonempty_string(item.get("reasoningEffort"))
+        if effort is None or effort in seen:
+            continue
+        seen.add(effort)
+        result.append({"value": effort, "label": _nonempty_string(item.get("description")) or effort})
+    return result
+
+
+def _safe_service_tiers(value: object) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        tier_id = _nonempty_string(item.get("id"))
+        if tier_id is None or tier_id in seen:
+            continue
+        seen.add(tier_id)
+        result.append(
+            {
+                "value": tier_id,
+                "label": _nonempty_string(item.get("name")) or tier_id,
+                "description": _nonempty_string(item.get("description")) or "",
+            }
+        )
+    return result
+
+
+def _safe_string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        safe = _nonempty_string(item)
+        if safe is not None and safe not in result:
+            result.append(safe)
+    return result
+
+
+def _nonempty_string(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
 
 
 default_codex_app_server_runtime = CodexAppServerRuntime()

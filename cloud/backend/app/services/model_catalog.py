@@ -148,6 +148,8 @@ class ModelCatalog:
             auth_type=payload.auth_type,
             adapter_type=payload.adapter_type,
             upstream_model_id=payload.upstream_model_id.strip(),
+            reasoning_effort=payload.reasoning_effort.strip() if payload.reasoning_effort else None,
+            service_tier=payload.service_tier.strip() if payload.service_tier else None,
             display_name=payload.display_name.strip(),
             capabilities=list(payload.capabilities),
             enabled=payload.enabled,
@@ -361,6 +363,14 @@ class ModelCatalog:
             model.adapter_type = payload.adapter_type
         if "upstream_model_id" in fields and payload.upstream_model_id is not None:
             model.upstream_model_id = payload.upstream_model_id.strip()
+        if "reasoning_effort" in fields:
+            if model.auth_type != "chatgpt_device_code":
+                raise ModelCatalogError("API Key 认证模型不使用 ChatGPT 推理强度")
+            model.reasoning_effort = payload.reasoning_effort.strip() if payload.reasoning_effort else None
+        if "service_tier" in fields:
+            if model.auth_type != "chatgpt_device_code":
+                raise ModelCatalogError("API Key 认证模型不使用 ChatGPT 服务速度档位")
+            model.service_tier = payload.service_tier.strip() if payload.service_tier else None
         if "capabilities" in fields and payload.capabilities is not None:
             model.capabilities = list(payload.capabilities)
         if "structured_output_mode" in fields and payload.structured_output_mode is not None:
@@ -705,7 +715,12 @@ class ModelCatalog:
         if model.auth_type == "chatgpt_device_code":
             if model.adapter_type != "codex_app_server" or self.codex_runtime is None:
                 raise CloudAIProviderError("ChatGPT 网页验证运行时不可用", retryable=False)
-            return CodexAppServerCloudAIProvider(self.codex_runtime, model.upstream_model_id)
+            return CodexAppServerCloudAIProvider(
+                self.codex_runtime,
+                model.upstream_model_id,
+                reasoning_effort=model.reasoning_effort,
+                service_tier=model.service_tier,
+            )
         try:
             api_key = decrypt_api_key(model.encrypted_api_key)
         except ModelCatalogError as exc:
@@ -799,6 +814,8 @@ def model_to_dict(model: AIModel) -> dict[str, object]:
         "adapter_type": model.adapter_type,
         "api_key_configured": bool(model.encrypted_api_key),
         "upstream_model_id": model.upstream_model_id,
+        "reasoning_effort": model.reasoning_effort,
+        "service_tier": model.service_tier,
         "display_name": model.display_name,
         "capabilities": model.capabilities or [],
         "enabled": model.enabled,

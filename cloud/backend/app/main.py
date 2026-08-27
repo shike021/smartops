@@ -155,6 +155,16 @@ def logout_chatgpt(
     return result
 
 
+@app.get("/api/cloud/ai/chatgpt/models")
+def list_chatgpt_models(
+    runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
+) -> dict[str, list[dict[str, object]]]:
+    try:
+        return {"items": runtime.list_models()}
+    except CodexAppServerError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.detail) from exc
+
+
 @app.post("/api/cloud/ai/models", status_code=status.HTTP_201_CREATED)
 def create_ai_model(payload: AIModelCreate, session: Session = Depends(get_session)) -> dict[str, object]:
     try:

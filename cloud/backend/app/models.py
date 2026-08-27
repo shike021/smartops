@@ -81,6 +81,8 @@ class AIModel(Base):
     auth_type: Mapped[str] = mapped_column(String(32), default="api_key", nullable=False)
     adapter_type: Mapped[str] = mapped_column(String(64), default="openai_compatible", nullable=False)
     upstream_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(32))
+    service_tier: Mapped[str | None] = mapped_column(String(64))
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     capabilities: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

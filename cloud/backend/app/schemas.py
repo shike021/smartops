@@ -43,6 +43,8 @@ class AIModelCreate(BaseModel):
     auth_type: Literal["api_key", "chatgpt_device_code"] = "api_key"
     adapter_type: Literal["openai_compatible", "codex_app_server"] = "openai_compatible"
     upstream_model_id: str = Field(min_length=1, max_length=255)
+    reasoning_effort: str | None = Field(default=None, min_length=1, max_length=32)
+    service_tier: str | None = Field(default=None, min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=255)
     capabilities: list[str] = Field(default_factory=list)
     enabled: bool = True
@@ -57,6 +59,8 @@ class AIModelCreate(BaseModel):
                 raise ValueError("API Key 认证必须提供接口基础地址")
             if self.adapter_type != "openai_compatible":
                 raise ValueError("API Key 认证仅支持 OpenAI 兼容适配器")
+            if self.reasoning_effort or self.service_tier:
+                raise ValueError("API Key 认证不使用 ChatGPT 推理强度或服务速度档位")
         elif self.adapter_type != "codex_app_server":
             raise ValueError("ChatGPT 网页验证必须使用 Codex App Server 适配器")
         return self
@@ -69,6 +73,8 @@ class AIModelUpdate(BaseModel):
     auth_type: Literal["api_key", "chatgpt_device_code"] | None = None
     adapter_type: Literal["openai_compatible", "codex_app_server"] | None = None
     upstream_model_id: str | None = Field(default=None, min_length=1, max_length=255)
+    reasoning_effort: str | None = Field(default=None, min_length=1, max_length=32)
+    service_tier: str | None = Field(default=None, min_length=1, max_length=64)
     display_name: str | None = Field(default=None, min_length=1, max_length=255)
     capabilities: list[str] | None = None
     enabled: bool | None = None

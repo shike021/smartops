@@ -14,6 +14,7 @@ from cloud.backend.app import main as cloud_main
 from cloud.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from cloud.backend.app.main import app
 from cloud.backend.app.models import AIModel, CloudAuditLog
+from cloud.backend.app.services.codex_app_server import CodexAppServerRuntime
 
 
 class FakeCodexRuntime:
@@ -41,6 +42,26 @@ class FakeCodexRuntime:
         self.state = "signed_out"
         return self.status()
 
+    def list_models(self) -> list[dict[str, object]]:
+        return [
+            {
+                "model_id": "gpt-5.6-terra",
+                "display_name": "GPT-5.6 Terra",
+                "description": "平衡能力与速度",
+                "is_default": True,
+                "default_reasoning_effort": "medium",
+                "reasoning_efforts": [
+                    {"value": "low", "label": "更快响应"},
+                    {"value": "medium", "label": "平衡"},
+                    {"value": "high", "label": "深入推理"},
+                ],
+                "default_service_tier": "fast",
+                "service_tiers": [
+                    {"value": "fast", "label": "快速", "description": "更低延迟"},
+                ],
+            }
+        ]
+
     def analyze(
         self,
         *,
@@ -50,6 +71,8 @@ class FakeCodexRuntime:
         output_schema: dict[str, Any],
         instructions: str,
         timeout_seconds: int,
+        reasoning_effort: str | None = None,
+        service_tier: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, int | None]]:
         self.calls.append(
             {
@@ -59,6 +82,8 @@ class FakeCodexRuntime:
                 "output_schema": output_schema,
                 "instructions": instructions,
                 "timeout_seconds": timeout_seconds,
+                "reasoning_effort": reasoning_effort,
+                "service_tier": service_tier,
             }
         )
         if context.get("provider_test"):
@@ -129,6 +154,8 @@ def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monk
                 "adapter_type": "codex_app_server",
                 "upstream_model_id": "gpt-5.6-terra",
                 "display_name": "ChatGPT 事件分析模型",
+                "reasoning_effort": "high",
+                "service_tier": "fast",
                 "capabilities": ["analysis"],
             },
         )
@@ -138,6 +165,8 @@ def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monk
         assert model["adapter_type"] == "codex_app_server"
         assert model["endpoint"] == "codex://app-server"
         assert model["api_key_configured"] is False
+        assert model["reasoning_effort"] == "high"
+        assert model["service_tier"] == "fast"
         assert "token" not in created.text.lower()
 
         tested = client.post(f"/api/cloud/ai/models/{model['model_id']}/test")
@@ -145,6 +174,8 @@ def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monk
         assert tested.json()["model"]["last_test_status"] == "healthy"
         assert runtime.calls[-1]["model"] == "gpt-5.6-terra"
         assert runtime.calls[-1]["context"] == {"provider_test": True}
+        assert runtime.calls[-1]["reasoning_effort"] == "high"
+        assert runtime.calls[-1]["service_tier"] == "fast"
 
         with session_factory() as session:
             stored = session.get(AIModel, model["model_id"])
@@ -153,6 +184,133 @@ def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monk
             assert stored.encrypted_api_key == ""
     finally:
         app.dependency_overrides.clear()
+
+
+def test_authenticated_chatgpt_model_catalog_is_returned_without_runtime_secrets(monkeypatch) -> None:
+    runtime = FakeCodexRuntime()
+    runtime.state = "authenticated"
+    client, _ = _client(monkeypatch, runtime)
+    try:
+        response = client.get("/api/cloud/ai/chatgpt/models")
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"items": runtime.list_models()}
+        assert "token" not in response.text.lower()
+        assert "credential" not in response.text.lower()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_codex_runtime_model_catalog_whitelists_supported_options(monkeypatch) -> None:
+    runtime = CodexAppServerRuntime()
+    monkeypatch.setattr(
+        runtime,
+        "status",
+        lambda: {
+            "status": "authenticated",
+            "runtime_available": True,
+            "plan_type": "plus",
+            "restart_requires_login": True,
+        },
+    )
+    responses = iter(
+        [
+            {
+                "data": [
+                    {
+                        "id": "internal-model-id",
+                        "model": "gpt-5.6-terra",
+                        "displayName": "GPT-5.6 Terra",
+                        "description": "平衡能力与速度",
+                        "isDefault": True,
+                        "hidden": False,
+                        "defaultReasoningEffort": "medium",
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": "low", "description": "更快响应"},
+                            {"reasoningEffort": "medium", "description": "平衡"},
+                        ],
+                        "defaultServiceTier": "fast",
+                        "serviceTiers": [
+                            {"id": "fast", "name": "快速", "description": "更低延迟"},
+                        ],
+                        "accessToken": "must-not-leak",
+                    }
+                ],
+                "nextCursor": None,
+            }
+        ]
+    )
+
+    def request(method: str, params: dict[str, object], *, timeout: int) -> dict[str, object]:
+        assert method == "model/list"
+        assert params == {"includeHidden": False, "limit": 100}
+        assert timeout == 20
+        return next(responses)
+
+    monkeypatch.setattr(runtime, "_request", request)
+
+    assert runtime.list_models() == [
+        {
+            "model_id": "gpt-5.6-terra",
+            "display_name": "GPT-5.6 Terra",
+            "description": "平衡能力与速度",
+            "is_default": True,
+            "default_reasoning_effort": "medium",
+            "reasoning_efforts": [
+                {"value": "low", "label": "更快响应"},
+                {"value": "medium", "label": "平衡"},
+            ],
+            "default_service_tier": "fast",
+            "service_tiers": [
+                {"value": "fast", "label": "快速", "description": "更低延迟"},
+            ],
+        }
+    ]
+
+
+def test_codex_runtime_applies_reasoning_effort_and_service_tier_to_turn(monkeypatch, tmp_path: Path) -> None:
+    runtime = CodexAppServerRuntime()
+    monkeypatch.setenv("SMARTOPS_CLOUD_CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setattr(
+        runtime,
+        "status",
+        lambda: {
+            "status": "authenticated",
+            "runtime_available": True,
+            "plan_type": "plus",
+            "restart_requires_login": True,
+        },
+    )
+    captured_turn: dict[str, object] = {}
+
+    def request(method: str, params: dict[str, object], *, timeout: int) -> dict[str, object]:
+        assert timeout == 20
+        if method == "thread/start":
+            return {"thread": {"id": "thread-options"}}
+        assert method == "turn/start"
+        captured_turn.update(params)
+        state = runtime._turn_state("turn-options")
+        state.messages.append('{"summary":"ok"}')
+        state.status = "completed"
+        state.completed.set()
+        return {"turn": {"id": "turn-options"}}
+
+    monkeypatch.setattr(runtime, "_request", request)
+
+    payload, _ = runtime.analyze(
+        model="gpt-5.6-terra",
+        context={"provider_test": True},
+        workload="incident_diagnosis",
+        output_schema={"type": "object"},
+        instructions="只返回 JSON",
+        timeout_seconds=5,
+        reasoning_effort="high",
+        service_tier="fast",
+    )
+
+    assert payload == {"summary": "ok"}
+    assert captured_turn["effort"] == "high"
+    assert captured_turn["serviceTier"] == "fast"
 
 
 def test_api_key_auth_still_requires_api_key(monkeypatch) -> None:
@@ -258,8 +416,12 @@ def test_device_auth_migration_preserves_existing_models(tmp_path: Path) -> None
     command.upgrade(config, "head")
 
     assert any(column["name"] == "auth_type" for column in inspect(engine).get_columns("ai_models"))
+    assert any(column["name"] == "reasoning_effort" for column in inspect(engine).get_columns("ai_models"))
+    assert any(column["name"] == "service_tier" for column in inspect(engine).get_columns("ai_models"))
     with engine.connect() as connection:
         assert connection.execute(text("SELECT auth_type FROM ai_models WHERE model_id = 'existing'" )).scalar_one() == "api_key"
+        assert connection.execute(text("SELECT reasoning_effort FROM ai_models WHERE model_id = 'existing'" )).scalar_one() is None
+        assert connection.execute(text("SELECT service_tier FROM ai_models WHERE model_id = 'existing'" )).scalar_one() is None
 
 
 def test_cloud_ui_and_container_expose_device_login_without_persistent_credentials() -> None:
@@ -271,6 +433,9 @@ def test_cloud_ui_and_container_expose_device_login_without_persistent_credentia
     assert "ChatGPT 网页验证（设备码）" in ui
     assert "/api/cloud/ai/chatgpt/device-login" in ui
     assert "/api/cloud/ai/chatgpt/status" in ui
+    assert "/api/cloud/ai/chatgpt/models" in ui
+    assert "推理强度" in ui
+    assert "服务速度档位" in ui
     assert "@openai/codex@" in dockerfile
     assert "SMARTOPS_CLOUD_CODEX_HOME" in cloud_compose
     assert "/run/smartops-codex" in cloud_compose
