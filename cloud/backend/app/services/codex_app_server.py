@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import queue
@@ -12,11 +13,21 @@ import threading
 from typing import Any
 
 
+logger = logging.getLogger(__name__)
+
+
 class CodexAppServerError(Exception):
-    def __init__(self, detail: str, *, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        detail: str,
+        *,
+        retryable: bool = False,
+        category: str = "codex_runtime_error",
+    ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.retryable = retryable
+        self.category = category
 
 
 class _TurnState:
@@ -146,7 +157,6 @@ class CodexAppServerRuntime:
                 "approvalPolicy": "never",
                 "baseInstructions": instructions,
                 "ephemeral": True,
-                "multiAgentMode": "explicitRequestOnly",
             },
             timeout=20,
         )
@@ -276,7 +286,20 @@ class CodexAppServerRuntime:
                 self._pending.pop(request_id, None)
         error = response.get("error")
         if error is not None:
-            raise CodexAppServerError("Codex App Server 请求失败")
+            code = error.get("code") if isinstance(error, dict) and isinstance(error.get("code"), int) else None
+            if code in {-32600, -32601, -32602}:
+                detail = "Codex App Server 协议不兼容"
+                category = "codex_protocol_error"
+            else:
+                detail = "Codex App Server 请求失败"
+                category = "codex_request_failed"
+            logger.warning(
+                "Codex App Server request failed method=%s code=%s category=%s",
+                method,
+                code if code is not None else "unknown",
+                category,
+            )
+            raise CodexAppServerError(detail, category=category)
         result = response.get("result")
         return result if isinstance(result, dict) else {}
 

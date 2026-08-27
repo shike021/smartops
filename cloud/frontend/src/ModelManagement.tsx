@@ -102,7 +102,7 @@ export function ModelManagement() {
     [codexModels, upstreamModelId],
   );
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options: { preserveError?: boolean } = {}) => {
     setLoading(true);
     try {
       const [modelItems, authStatus] = await Promise.all([
@@ -111,7 +111,7 @@ export function ModelManagement() {
       ]);
       setModels(modelItems);
       setChatgptAuth(authStatus);
-      setError(null);
+      if (!options.preserveError) setError(null);
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -182,7 +182,11 @@ export function ModelManagement() {
     });
   }
 
-  async function mutate(successMessage: string, action: () => Promise<unknown>) {
+  async function mutate(
+    successMessage: string,
+    action: () => Promise<unknown>,
+    options: { refreshOnFailure?: boolean } = {},
+  ) {
     setWorking(true);
     setError(null);
     try {
@@ -191,7 +195,9 @@ export function ModelManagement() {
       await refresh();
       return true;
     } catch (reason) {
-      setError(errorMessage(reason));
+      const message = errorMessage(reason);
+      if (options.refreshOnFailure) await refresh({ preserveError: true });
+      setError(message);
       return false;
     } finally {
       setWorking(false);
@@ -252,7 +258,11 @@ export function ModelManagement() {
   }
 
   async function testModel(model: Model) {
-    await mutate('模型连通性测试已完成', () => apiJson(`/api/cloud/ai/models/${model.model_id}/test`, { method: 'POST' }));
+    await mutate(
+      '模型连通性测试已完成',
+      () => apiJson(`/api/cloud/ai/models/${model.model_id}/test`, { method: 'POST' }),
+      { refreshOnFailure: true },
+    );
   }
 
   return (
@@ -502,8 +512,18 @@ export function LicenseModelAccess({ licenseId }: { licenseId: string }) {
 
 function HealthSummary({ status, latency, errorCategory }: { status: string | null; latency: number | null; errorCategory: string | null }) {
   if (status === 'healthy') return <span className="health-summary health-ok"><CheckCircle2 size={15} />正常{latency !== null ? ` ${latency}ms` : ''}</span>;
-  if (status === 'failed') return <span className="health-summary health-failed"><XCircle size={15} />失败{errorCategory ? `：${errorCategory}` : ''}</span>;
+  if (status === 'failed') return <span className="health-summary health-failed"><XCircle size={15} />失败：{testErrorLabel(errorCategory)}</span>;
   return <span className="health-summary health-unknown"><CircleAlert size={15} />未测试</span>;
+}
+
+function testErrorLabel(value: string | null) {
+  const labels: Record<string, string> = {
+    codex_protocol_error: 'Codex 协议不兼容',
+    codex_request_failed: 'Codex 运行时请求失败',
+    codex_runtime_error: 'Codex 运行时错误',
+    provider_request_failed: '上游模型请求失败',
+  };
+  return value ? labels[value] ?? '模型调用失败' : '模型调用失败';
 }
 
 function ChatGPTAuthTag({ status }: { status?: ChatGPTAuthStatus['status'] }) {

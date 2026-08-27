@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
@@ -11,10 +12,11 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session
 
 from cloud.backend.app import main as cloud_main
+from cloud.backend.app.services import codex_app_server as codex_app_server_service
 from cloud.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from cloud.backend.app.main import app
 from cloud.backend.app.models import AIModel, CloudAuditLog
-from cloud.backend.app.services.codex_app_server import CodexAppServerRuntime
+from cloud.backend.app.services.codex_app_server import CodexAppServerError, CodexAppServerRuntime
 
 
 class FakeCodexRuntime:
@@ -281,11 +283,13 @@ def test_codex_runtime_applies_reasoning_effort_and_service_tier_to_turn(monkeyp
             "restart_requires_login": True,
         },
     )
+    captured_thread: dict[str, object] = {}
     captured_turn: dict[str, object] = {}
 
     def request(method: str, params: dict[str, object], *, timeout: int) -> dict[str, object]:
         assert timeout == 20
         if method == "thread/start":
+            captured_thread.update(params)
             return {"thread": {"id": "thread-options"}}
         assert method == "turn/start"
         captured_turn.update(params)
@@ -309,8 +313,87 @@ def test_codex_runtime_applies_reasoning_effort_and_service_tier_to_turn(monkeyp
     )
 
     assert payload == {"summary": "ok"}
+    assert "multiAgentMode" not in captured_thread
     assert captured_turn["effort"] == "high"
     assert captured_turn["serviceTier"] == "fast"
+
+
+def test_codex_runtime_projects_protocol_errors_without_upstream_message(monkeypatch) -> None:
+    runtime = CodexAppServerRuntime()
+    logged: list[tuple[object, ...]] = []
+
+    def write(payload: dict[str, object]) -> None:
+        request_id = payload["id"]
+        runtime._pending[request_id].put(
+            {
+                "id": request_id,
+                "error": {
+                    "code": -32600,
+                    "message": "request contains sk-sensitive-upstream-message",
+                },
+            }
+        )
+
+    monkeypatch.setattr(runtime, "_ensure_started", lambda: None)
+    monkeypatch.setattr(runtime, "_write", write)
+    monkeypatch.setattr(
+        codex_app_server_service.logger,
+        "warning",
+        lambda *values: logged.append(values),
+    )
+
+    with pytest.raises(CodexAppServerError) as captured:
+        runtime._request("thread/start", {"model": "gpt-5.6-sol"}, timeout=1)
+
+    assert captured.value.detail == "Codex App Server 协议不兼容"
+    assert captured.value.category == "codex_protocol_error"
+    assert logged == [
+        (
+            "Codex App Server request failed method=%s code=%s category=%s",
+            "thread/start",
+            -32600,
+            "codex_protocol_error",
+        )
+    ]
+    assert "sk-sensitive-upstream-message" not in str(logged)
+
+
+def test_device_model_test_records_safe_codex_failure_category(monkeypatch) -> None:
+    runtime = FakeCodexRuntime()
+    runtime.state = "authenticated"
+
+    def fail_analysis(**_kwargs):
+        raise CodexAppServerError(
+            "Codex App Server 协议不兼容",
+            category="codex_protocol_error",
+        )
+
+    monkeypatch.setattr(runtime, "analyze", fail_analysis)
+    client, session_factory = _client(monkeypatch, runtime)
+    try:
+        created = client.post(
+            "/api/cloud/ai/models",
+            json={
+                "provider_name": "OpenAI ChatGPT",
+                "auth_type": "chatgpt_device_code",
+                "adapter_type": "codex_app_server",
+                "upstream_model_id": "gpt-5.6-sol",
+                "display_name": "ChatGPT 测试模型",
+                "capabilities": ["analysis"],
+            },
+        )
+        model_id = created.json()["model_id"]
+
+        tested = client.post(f"/api/cloud/ai/models/{model_id}/test")
+
+        assert tested.status_code == 502
+        assert tested.json() == {"detail": "模型连通性测试失败"}
+        with session_factory() as session:
+            stored = session.get(AIModel, model_id)
+            assert stored is not None
+            assert stored.last_test_error_category == "codex_protocol_error"
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_api_key_auth_still_requires_api_key(monkeypatch) -> None:
@@ -436,6 +519,8 @@ def test_cloud_ui_and_container_expose_device_login_without_persistent_credentia
     assert "/api/cloud/ai/chatgpt/models" in ui
     assert "推理强度" in ui
     assert "服务速度档位" in ui
+    assert "refreshOnFailure: true" in ui
+    assert "Codex 协议不兼容" in ui
     assert "@openai/codex@" in dockerfile
     assert "SMARTOPS_CLOUD_CODEX_HOME" in cloud_compose
     assert "/run/smartops-codex" in cloud_compose

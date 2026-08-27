@@ -28,14 +28,24 @@ _WORKLOAD_RESPONSE_TYPE: dict[AgentWorkload, type[SupervisorDecision | Diagnosis
 
 
 class CloudAIProviderError(Exception):
-    def __init__(self, detail: str, *, status_code: int | None = None, retryable: bool | None = None) -> None:
+    def __init__(
+        self,
+        detail: str,
+        *,
+        status_code: int | None = None,
+        retryable: bool | None = None,
+        category: str | None = None,
+    ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
         self.retryable = retryable if retryable is not None else status_code in {408, 429, 500, 502, 503, 504}
+        self._category = category
 
     @property
     def category(self) -> str:
+        if self._category is not None:
+            return self._category
         if self.status_code == 429:
             return "upstream_rate_limited"
         if self.status_code == 402:
@@ -179,7 +189,11 @@ class CodexAppServerCloudAIProvider:
                 service_tier=self.service_tier,
             )
         except CodexAppServerError as exc:
-            raise CloudAIProviderError(exc.detail, retryable=exc.retryable) from exc
+            raise CloudAIProviderError(
+                exc.detail,
+                retryable=exc.retryable,
+                category=exc.category,
+            ) from exc
         if skip_validation:
             return normalize_cloud_ai_analysis(payload), usage
         return (

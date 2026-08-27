@@ -402,8 +402,9 @@ class ModelCatalog:
         started = perf_counter()
         try:
             self._model_client(model, transport).analyze_with_usage({"provider_test": True}, skip_validation=True)
-        except CloudAIProviderError:
-            self._record_test_result(model, "failed", started, "provider_request_failed")
+        except CloudAIProviderError as exc:
+            error_category = exc.category if model.auth_type == "chatgpt_device_code" else "provider_request_failed"
+            self._record_test_result(model, "failed", started, error_category)
             raise ModelCatalogError("模型连通性测试失败", status_code=502)
         self._record_test_result(model, "healthy", started, None)
         return model
