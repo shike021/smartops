@@ -418,19 +418,19 @@ git commit -m "docs: approve dsh runtime reference decisions"
 
 设计必须固定注册冲突、依赖解析、启动失败、逆序关闭、关闭超时、取消传播和 Worker 停机行为；未评审不得创建生产模块。
 
-- [ ] **Step 2: 按独立计划以失败测试驱动实现**
+- [x] **Step 2: 按独立计划以失败测试驱动实现**
 
 最低测试矩阵：重复 Provider、缺失依赖、部分启动回滚、逆序关闭、关闭异常隔离、任务取消、等待外部结果、失去租约和 Worker shutdown。
 
-- [ ] **Step 3: 在测试装配中接入全部七个 Agent**
+- [x] **Step 3: 在测试装配中接入全部七个 Agent**
 
 通过统一构造根为 Supervisor、Observation、Detection、Diagnosis、Approval、Execution Verification 和 Interaction 创建 Invocation Scope。生产入口尚不切换，但测试装配不得再由各 Agent 自行构造共享基础设施。
 
-- [ ] **Step 4: 使用固定数据集对比并验证**
+- [x] **Step 4: 使用固定数据集对比并验证**
 
 至少覆盖 100 个固定诊断 fixture 和所有确定性 Agent 状态转移，要求输出 Schema 通过率不下降、无新增秘密字段、任务恢复和风险判断符合最终设计。对比适配器仅存在于测试代码。
 
-- [ ] **Step 5: 完成阶段验证和提交**
+- [x] **Step 5: 完成阶段验证和提交**
 
 ```bash
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py

@@ -32,12 +32,20 @@ class _HeartbeatMonitor:
     stop: threading.Event = field(default_factory=threading.Event)
     error_category: str | None = None
     thread: threading.Thread | None = None
+    on_failure: Callable[[str], None] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def mark_failed(self, error_category: str) -> None:
         with self._lock:
-            if self.error_category is None:
-                self.error_category = error_category
+            if self.error_category is not None:
+                return
+            self.error_category = error_category
+        if self.on_failure is not None:
+            try:
+                self.on_failure(error_category)
+            except Exception:
+                # The stable heartbeat category remains authoritative.
+                return
 
 
 def configure_agent_broker(
@@ -74,12 +82,20 @@ def run_agent_task_worker(
     claimed = repository.claim_task(task_id)
     if claimed is None:
         return {"task_id": task_id, "status": "ignored"}
+    prepare_task = getattr(dispatcher, "prepare_task", None)
+    if callable(prepare_task):
+        prepare_task(task_id)
     heartbeat_monitor = _start_periodic_heartbeat(
         task_id,
         claimed.lease_token,
         heartbeat,
         heartbeat_interval_seconds,
         heartbeat_call_timeout_seconds,
+        on_failure=(
+            lambda _category: dispatcher.cancel_active(task_id, "lease_lost")
+            if callable(getattr(dispatcher, "cancel_active", None))
+            else None
+        ),
     )
     try:
         dispatch_result = dispatcher.dispatch(claimed)
@@ -259,13 +275,14 @@ def _start_periodic_heartbeat(
     heartbeat: HeartbeatCallback | None,
     interval_seconds: float,
     call_timeout_seconds: float,
+    on_failure: Callable[[str], None] | None = None,
 ) -> _HeartbeatMonitor | None:
     if heartbeat is None:
         return None
     if interval_seconds <= 0:
         raise ValueError("heartbeat interval must be greater than zero")
 
-    monitor = _HeartbeatMonitor()
+    monitor = _HeartbeatMonitor(on_failure=on_failure)
 
     def send_heartbeats() -> None:
         while not monitor.stop.wait(interval_seconds):

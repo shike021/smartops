@@ -29,7 +29,7 @@
 - Produces: `CapabilityDescriptor`、`CapabilityProvider`、`CapabilityHandle`、`CapabilityRegistry.register()`、`freeze()`、`resolve()`。
 - Consumes: Invocation 类型仅通过 `TYPE_CHECKING` 前向引用，不在运行时导入 `invocation.py`。
 
-- [ ] **Step 1: 写失败测试覆盖描述符和 Registry**
+- [x] **Step 1: 写失败测试覆盖描述符和 Registry**
 
 ```python
 def test_registry_rejects_duplicate_provider_before_freeze() -> None:
@@ -50,12 +50,12 @@ def test_resolve_is_dependency_first_and_deterministic() -> None:
 
 同时覆盖非法名称、空版本、freeze 后注册、required 缺失、dependency 缺失、自依赖、多节点环、输入顺序不影响结果和 provider 只出现一次。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_agent_capability_registry.py`  
 Expected: FAIL because `capabilities.py` does not exist.
 
-- [ ] **Step 3: 实现不可变描述符和 Registry**
+- [x] **Step 3: 实现不可变描述符和 Registry**
 
 实现以下稳定错误：
 
@@ -69,12 +69,12 @@ class CapabilityResolutionError(CapabilityError): ...
 
 `resolve()` 使用 DFS 三色标记检测环，依赖名称排序后访问，最后返回 `tuple[CapabilityProvider, ...]`。错误只能包含能力名和分类。
 
-- [ ] **Step 4: 运行 Registry 测试**
+- [x] **Step 4: 运行 Registry 测试**
 
 Run: `pytest -q tests/test_agent_capability_registry.py`  
 Expected: PASS.
 
-- [ ] **Step 5: 检查格式**
+- [x] **Step 5: 检查格式**
 
 Run: `python -m compileall -q center/backend/app/agents/capabilities.py && git diff --check`  
 Expected: exit 0.
@@ -90,7 +90,7 @@ Expected: exit 0.
 - Consumes: `CapabilityRegistry.resolve(required)` 与 Provider 的 `start(context, dependencies)`。
 - Produces: `CancellationToken`、`AgentInvocationContext`、`AgentInvocationScope`、`AgentInvocationHost.open()`、`cancel()`、`shutdown()`。
 
-- [ ] **Step 1: 写失败测试覆盖启动事务和关闭**
+- [x] **Step 1: 写失败测试覆盖启动事务和关闭**
 
 ```python
 def test_partial_start_failure_rolls_back_in_reverse_order() -> None:
@@ -109,23 +109,23 @@ def test_close_requests_all_before_waiting_in_reverse_order() -> None:
 
 同时覆盖 first-reason-wins、allowed capability 交集、依赖值映射、关闭异常隔离、总期限、幂等 close、关闭后 get、重复活动 task、shutdown 后拒绝 open、shutdown 取消全部 Scope 和错误文本不含 lease token。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_agent_invocation_lifecycle.py`  
 Expected: FAIL because `invocation.py` does not exist.
 
-- [ ] **Step 3: 实现 Invocation 生命周期**
+- [x] **Step 3: 实现 Invocation 生命周期**
 
 `CancellationToken.cancel(reason)` 只接受设计中的固定原因并返回是否首次设置。`AgentInvocationScope.close()` 先取消、再逆序 request、再按 monotonic 剩余总期限逆序 wait；聚合错误为不含 Provider 配置的 `CapabilityCloseError`。
 
 `AgentInvocationHost` 使用锁保护 accepting 和 `task_id -> scope`。open 在发布 Scope 前再次检查 accepting，shutdown 与 open 竞态时关闭未发布 Scope并返回 `invocation_cancelled`。
 
-- [ ] **Step 4: 运行生命周期和 Registry 测试**
+- [x] **Step 4: 运行生命周期和 Registry 测试**
 
 Run: `pytest -q tests/test_agent_capability_registry.py tests/test_agent_invocation_lifecycle.py`  
 Expected: PASS.
 
-- [ ] **Step 5: 运行秘密边界测试**
+- [x] **Step 5: 运行秘密边界测试**
 
 Run: `pytest -q tests/test_secret_envelope.py tests/test_agent_invocation_lifecycle.py`  
 Expected: PASS and no lease token appears in failures.
@@ -142,7 +142,7 @@ Expected: PASS and no lease token appears in failures.
 - Consumes: `AgentInvocationHost`、`CapabilityRegistry`、`AgentInvocationContext`。
 - Produces: `AgentAssemblyPlan`、`CapabilityAgentDispatcher.dispatch()`、`cancel_active()`、`shutdown()`；Worker heartbeat 可选调用 `cancel_active()`。
 
-- [ ] **Step 1: 写失败测试覆盖 Dispatcher 生命周期**
+- [x] **Step 1: 写失败测试覆盖 Dispatcher 生命周期**
 
 ```python
 def test_capability_dispatcher_closes_scope_after_waiting_result() -> None:
@@ -160,20 +160,20 @@ def test_heartbeat_rejection_cancels_active_capability_invocation() -> None:
 
 同时覆盖 Handler 异常仍关闭、关闭失败覆盖普通成功、未知 Agent、Context factory 失败不启动能力、旧 Dispatcher heartbeat 行为不变和 Host shutdown 拒绝新调用。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_agent_capability_dispatcher.py tests/test_agent_runtime_worker.py`  
 Expected: FAIL because Capability Dispatcher and cancellation callback are absent.
 
-- [ ] **Step 3: 实现显式 Capability Dispatcher**
+- [x] **Step 3: 实现显式 Capability Dispatcher**
 
 `AgentAssemblyPlan` 固定 `agent_type`、`handler_capability` 和 `required_capabilities`。Dispatcher 为每次调用打开 Scope，从 handler capability 取得具有 `run()` 的对象，在 `finally` 中关闭 Scope。当前 `AgentDispatcher` 和 `get_agent_dispatcher()` 不改默认行为。
 
-- [ ] **Step 4: 扩展 heartbeat monitor**
+- [x] **Step 4: 扩展 heartbeat monitor**
 
 `_HeartbeatMonitor.mark_failed()` 在首次失败时调用可选 `on_failure(category)`；`run_agent_task_worker()` 若 Dispatcher 有 `cancel_active`，将 heartbeat 拒绝映射为 `lease_lost`，heartbeat 异常映射为 `lease_lost`。callback 异常只记录稳定 monitor 分类，不能让 heartbeat thread 静默退出。
 
-- [ ] **Step 5: 运行 Dispatcher 与 Worker 测试**
+- [x] **Step 5: 运行 Dispatcher 与 Worker 测试**
 
 Run: `pytest -q tests/test_agent_capability_dispatcher.py tests/test_agent_runtime_worker.py`  
 Expected: PASS.
@@ -195,7 +195,7 @@ Expected: PASS.
 - Consumes: 新 Capability Runtime 和现有七个 Handler 构造函数。
 - Produces: 仅测试使用的 `build_capability_agent_dispatcher(session, overrides)`；不得从生产包导入测试 helper。
 
-- [ ] **Step 1: 写失败测试要求七个 Agent 都有装配计划**
+- [x] **Step 1: 写失败测试要求七个 Agent 都有装配计划**
 
 ```python
 @pytest.mark.parametrize("agent_type", AGENT_TYPES)
@@ -207,16 +207,16 @@ def test_all_seven_agents_are_created_from_capability_scope(agent_type: str, ses
 
 额外断言 Diagnosis 缺模型能力时调用前失败，Approval/Execution 非 active 模式由现有 Handler 阻断，Handler Provider 只消费显式依赖。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_agent_capability_dispatcher.py -k seven_agents`  
 Expected: FAIL because test assembly helper does not exist.
 
-- [ ] **Step 3: 实现测试构造根**
+- [x] **Step 3: 实现测试构造根**
 
 注册 `db_session`、`agent_availability`、`collection_enqueuer`、两个 model factory、`channel_outbox` 和七个 handler capability。所有 Handle 为测试拥有且可观察关闭；不增加生产全局 Registry。
 
-- [ ] **Step 4: 运行七 Agent 现有测试**
+- [x] **Step 4: 运行七 Agent 现有测试**
 
 Run:
 
@@ -241,7 +241,7 @@ Expected: PASS.
 - Consumes: 旧 `AgentDispatcher`、新 `CapabilityAgentDispatcher` 和同一个 deterministic diagnosis fixture handler。
 - Produces: 100 个静态、无秘密案例的结构、风险和结果一致性证明。
 
-- [ ] **Step 1: 写失败测试固定数据契约**
+- [x] **Step 1: 写失败测试固定数据契约**
 
 ```python
 def test_diagnosis_parity_fixture_has_exactly_100_safe_cases() -> None:
@@ -255,20 +255,20 @@ def test_legacy_and_capability_dispatchers_preserve_diagnosis_contract(case) -> 
     assert _normalized(_legacy(case)) == _normalized(_capability(case))
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `pytest -q tests/test_agent_capability_runtime_parity.py`  
 Expected: FAIL because fixture and test adapter are absent.
 
-- [ ] **Step 3: 创建固定案例**
+- [x] **Step 3: 创建固定案例**
 
 提交 96 个完整组合案例和 4 个多 Playbook 边界案例。每项只包含 `case_id`、`runtime_mode`、`evidence_revision_state`、`severity`、`actionability`、`playbook_ids` 和 `expected`；不得包含地址、凭据、命令或原始日志。
 
-- [ ] **Step 4: 实现仅测试对比适配器**
+- [x] **Step 4: 实现仅测试对比适配器**
 
 同一个 deterministic handler 根据 case 返回 `AgentDispatchResult`。旧新 Dispatcher 分别运行，归一化时只排除时间和随机 ID，比较 state、schema keys、severity、needs_action、requested_observation、playbook IDs 和安全字段集合。
 
-- [ ] **Step 5: 运行固定数据和 Prompt eval**
+- [x] **Step 5: 运行固定数据和 Prompt eval**
 
 Run: `pytest -q tests/test_agent_capability_runtime_parity.py tests/test_diagnosis_prompt_evals.py`  
 Expected: PASS.
@@ -283,7 +283,7 @@ Expected: PASS.
 - Consumes: Task 1-5 的代码与测试。
 - Produces: 已验证的 Task 7 提交；生产默认入口保持旧路径。
 
-- [ ] **Step 1: 运行目标测试**
+- [x] **Step 1: 运行目标测试**
 
 ```bash
 pytest -q \
@@ -295,7 +295,7 @@ pytest -q \
   tests/test_diagnosis_agent.py
 ```
 
-- [ ] **Step 2: 运行现有七 Agent 回归**
+- [x] **Step 2: 运行现有七 Agent 回归**
 
 ```bash
 pytest -q \
@@ -305,7 +305,7 @@ pytest -q \
   tests/test_interaction_agent.py
 ```
 
-- [ ] **Step 3: 运行架构和静态验证**
+- [x] **Step 3: 运行架构和静态验证**
 
 ```bash
 python .agents/skills/smartops-development/scripts/check_agent_invariants.py
@@ -314,11 +314,11 @@ pytest -q tests/test_repository_artifacts.py tests/test_smartops_development_ski
 git diff --check
 ```
 
-- [ ] **Step 4: 验证生产入口未切换**
+- [x] **Step 4: 验证生产入口未切换**
 
 增加或保留测试断言 `get_agent_dispatcher(session)` 的返回类型仍为 `AgentDispatcher`，且发布依赖中无 DSH、Cordis 和 Node Runtime。
 
-- [ ] **Step 5: 回写计划并提交**
+- [x] **Step 5: 回写计划并提交**
 
 将本计划 Task 1-6 和总计划 Task 7 Step 1-5 标记完成，然后提交：
 

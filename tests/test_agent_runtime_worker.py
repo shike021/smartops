@@ -10,7 +10,12 @@ from sqlalchemy.orm import sessionmaker
 
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.agents.runtime import AgentDispatcher
-from center.backend.app.agents.worker import execute_agent_task_message, enqueue_agent_task, run_agent_task_worker
+from center.backend.app.agents.worker import (
+    execute_agent_task_message,
+    enqueue_agent_task,
+    get_agent_dispatcher,
+    run_agent_task_worker,
+)
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import AgentTask
 
@@ -45,6 +50,23 @@ class _SleepingHandler:
     def run(self, task) -> dict[str, object]:
         sleep(0.05)
         return {"output_ref": f"agent-output:{task.task_id}"}
+
+
+class _CancellationAwareDispatcher:
+    def __init__(self, heartbeat_seen: Event) -> None:
+        self.heartbeat_seen = heartbeat_seen
+        self.cancelled = Event()
+        self.cancel_calls: list[tuple[str, str]] = []
+
+    def dispatch(self, task) -> dict[str, object]:
+        assert self.heartbeat_seen.wait(timeout=1)
+        assert self.cancelled.wait(timeout=1)
+        return {"output_ref": f"agent-output:{task.task_id}"}
+
+    def cancel_active(self, task_id: str, reason: str) -> bool:
+        self.cancel_calls.append((task_id, reason))
+        self.cancelled.set()
+        return True
 
 
 def _reject_heartbeat(_task_id: str, _lease_token: str, _timeout_seconds: float) -> bool:
@@ -90,6 +112,16 @@ def test_duplicate_delivery_executes_dispatcher_once() -> None:
         assert duplicate == {"task_id": task.task_id, "status": "ignored"}
         assert handler.calls == [task.task_id]
         assert session.get(AgentTask, task.task_id).status == "succeeded"
+
+
+def test_production_factory_keeps_legacy_dispatcher_until_runtime_cutover() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    with session_factory() as session:
+        dispatcher = get_agent_dispatcher(session, collection_enqueuer=lambda _run_id: None)
+
+    assert type(dispatcher) is AgentDispatcher
 
 
 def test_enqueue_agent_task_sends_only_task_id(monkeypatch) -> None:
@@ -194,6 +226,31 @@ def test_heartbeat_failure_prevents_successful_completion(heartbeat, error_categ
         assert failed is not None
         assert failed.status == "retryable"
         assert failed.error_category == error_category
+
+
+def test_heartbeat_rejection_notifies_cancellation_aware_dispatcher() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    heartbeat_seen = Event()
+    dispatcher = _CancellationAwareDispatcher(heartbeat_seen)
+
+    def reject_heartbeat(_task_id: str, _lease_token: str, _timeout_seconds: float) -> bool:
+        heartbeat_seen.set()
+        return False
+
+    with session_factory() as session:
+        task = _enqueue_task(session)
+
+        with pytest.raises(RuntimeError, match="heartbeat"):
+            run_agent_task_worker(
+                session,
+                task.task_id,
+                dispatcher,  # type: ignore[arg-type]
+                heartbeat=reject_heartbeat,
+                heartbeat_interval_seconds=0.01,
+            )
+
+        assert dispatcher.cancel_calls == [(task.task_id, "lease_lost")]
 
 
 def test_slow_heartbeat_finishes_within_callback_deadline() -> None:

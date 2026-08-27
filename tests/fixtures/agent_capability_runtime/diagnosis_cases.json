@@ -1,0 +1,1718 @@
+[
+  {
+    "case_id": "diag_001",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_002",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_003",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "low",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_004",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "low",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_005",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_006",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_007",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_008",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_009",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "medium",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_010",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "medium",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_011",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_012",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_013",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_014",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_015",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "high",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_016",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "high",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_017",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_018",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_019",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_020",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_021",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "critical",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_022",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "critical",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_023",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_024",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_025",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_026",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_027",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_028",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_029",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_030",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_031",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_032",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_033",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_034",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_035",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_036",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_037",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_038",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_039",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_040",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_041",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_042",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_043",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_044",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_045",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_046",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_047",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_048",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_049",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_050",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_051",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "low",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_052",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "low",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_053",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_054",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_055",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_056",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_057",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "medium",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_058",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "medium",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_059",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_060",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_061",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_062",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_063",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "high",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_064",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "high",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_065",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_066",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_067",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_068",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_no_action",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_069",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "critical",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_070",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "critical",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_safe"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_071",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_072",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "observation_requested",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": {
+        "template_id": "fixture_baseline",
+        "asset_ids": [
+          "asset_fixture"
+        ]
+      },
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_073",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_074",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_075",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_076",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_077",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_078",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "low",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "low",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_079",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_080",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_081",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_082",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_083",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_084",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "medium",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "medium",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_085",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_086",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_087",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_088",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_089",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_090",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "high",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "high",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_091",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_092",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "no_action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_093",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_094",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_095",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_096",
+    "runtime_mode": "active",
+    "evidence_revision_state": "stale",
+    "severity": "critical",
+    "actionability": "observation",
+    "playbook_ids": [
+      "pb_fixture_safe"
+    ],
+    "expected": {
+      "outcome": "stale",
+      "severity": "critical",
+      "needs_action": false,
+      "requested_observation": null,
+      "recommended_playbook_ids": []
+    }
+  },
+  {
+    "case_id": "diag_097",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_primary",
+      "pb_fixture_secondary"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "high",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_primary",
+        "pb_fixture_secondary"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_098",
+    "runtime_mode": "diagnosis",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_primary",
+      "pb_fixture_secondary"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "critical",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_primary",
+        "pb_fixture_secondary"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_099",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "high",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_primary",
+      "pb_fixture_secondary"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "high",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_primary",
+        "pb_fixture_secondary"
+      ]
+    }
+  },
+  {
+    "case_id": "diag_100",
+    "runtime_mode": "active",
+    "evidence_revision_state": "current",
+    "severity": "critical",
+    "actionability": "action",
+    "playbook_ids": [
+      "pb_fixture_primary",
+      "pb_fixture_secondary"
+    ],
+    "expected": {
+      "outcome": "final_actionable",
+      "severity": "critical",
+      "needs_action": true,
+      "requested_observation": null,
+      "recommended_playbook_ids": [
+        "pb_fixture_primary",
+        "pb_fixture_secondary"
+      ]
+    }
+  }
+]
