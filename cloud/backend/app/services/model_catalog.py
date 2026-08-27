@@ -38,7 +38,13 @@ from cloud.backend.app.schemas import (
     LicenseAIModelsUpdate,
     LicenseAIModelRoutesUpdate,
 )
-from cloud.backend.app.services.ai_gateway import CloudAIProviderError, CloudAITransport, OpenAICompatibleCloudAIConfig, OpenAICompatibleCloudAIProvider
+from cloud.backend.app.services.ai_gateway import (
+    CloudAIProviderError,
+    CloudAITransport,
+    CodexAppServerCloudAIProvider,
+    OpenAICompatibleCloudAIConfig,
+    OpenAICompatibleCloudAIProvider,
+)
 
 
 class ModelCatalogError(Exception):
@@ -128,15 +134,18 @@ def normalize_provider_endpoint(value: str) -> str:
 
 
 class ModelCatalog:
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, codex_runtime: Any | None = None) -> None:
         self.session = session
+        self.codex_runtime = codex_runtime
 
     def create_model(self, payload: AIModelCreate) -> AIModel:
+        device_auth = payload.auth_type == "chatgpt_device_code"
         model = AIModel(
             model_id=f"model_{uuid.uuid4().hex}",
             provider_name=payload.provider_name.strip(),
-            endpoint=normalize_provider_endpoint(payload.endpoint),
-            encrypted_api_key=encrypt_api_key(payload.api_key),
+            endpoint="codex://app-server" if device_auth else normalize_provider_endpoint(payload.endpoint or ""),
+            encrypted_api_key="" if device_auth else encrypt_api_key(payload.api_key or ""),
+            auth_type=payload.auth_type,
             adapter_type=payload.adapter_type,
             upstream_model_id=payload.upstream_model_id.strip(),
             display_name=payload.display_name.strip(),
@@ -321,6 +330,10 @@ class ModelCatalog:
     def update_model(self, model_id: str, payload: AIModelUpdate) -> AIModel:
         model = self.get_model(model_id)
         fields = payload.model_fields_set
+        if "auth_type" in fields and payload.auth_type != model.auth_type:
+            raise ModelCatalogError("认证方式不能直接变更，请新建模型")
+        if "adapter_type" in fields and payload.adapter_type != model.adapter_type:
+            raise ModelCatalogError("模型适配器不能直接变更，请新建模型")
         if "enabled" in fields and not payload.enabled and self._model_is_referenced(model_id):
             raise ModelCatalogError("模型仍被默认设置或许可证授权引用，不能停用", status_code=409)
         if "is_global_default" in fields and payload.is_global_default:
@@ -335,8 +348,12 @@ class ModelCatalog:
         if "provider_name" in fields and payload.provider_name is not None:
             model.provider_name = payload.provider_name.strip()
         if "endpoint" in fields and payload.endpoint is not None:
+            if model.auth_type == "chatgpt_device_code":
+                raise ModelCatalogError("ChatGPT 网页验证模型不使用接口基础地址")
             model.endpoint = normalize_provider_endpoint(payload.endpoint)
         if "api_key" in fields:
+            if model.auth_type == "chatgpt_device_code":
+                raise ModelCatalogError("ChatGPT 网页验证模型不使用 API Key")
             if not payload.api_key and model.enabled:
                 raise ModelCatalogError("启用中的模型不能清除 API Key")
             model.encrypted_api_key = encrypt_api_key(payload.api_key) if payload.api_key else ""
@@ -684,7 +701,11 @@ class ModelCatalog:
             statement = statement.where(AIUsageRecord.installation_id == installation_id)
         return list(self.session.scalars(statement))
 
-    def _model_client(self, model: AIModel, transport: CloudAITransport) -> OpenAICompatibleCloudAIProvider:
+    def _model_client(self, model: AIModel, transport: CloudAITransport) -> Any:
+        if model.auth_type == "chatgpt_device_code":
+            if model.adapter_type != "codex_app_server" or self.codex_runtime is None:
+                raise CloudAIProviderError("ChatGPT 网页验证运行时不可用", retryable=False)
+            return CodexAppServerCloudAIProvider(self.codex_runtime, model.upstream_model_id)
         try:
             api_key = decrypt_api_key(model.encrypted_api_key)
         except ModelCatalogError as exc:
@@ -774,6 +795,7 @@ def model_to_dict(model: AIModel) -> dict[str, object]:
         "model_id": model.model_id,
         "provider_name": model.provider_name,
         "endpoint": model.endpoint,
+        "auth_type": model.auth_type,
         "adapter_type": model.adapter_type,
         "api_key_configured": bool(model.encrypted_api_key),
         "upstream_model_id": model.upstream_model_id,

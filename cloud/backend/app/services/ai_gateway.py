@@ -126,6 +126,64 @@ class OpenAICompatibleCloudAIProvider:
         return req
 
 
+class CodexAppServerCloudAIProvider:
+    """Structured-output provider backed by a ChatGPT-authenticated App Server."""
+
+    def __init__(self, runtime: Any, model: str, *, timeout_seconds: int = 90) -> None:
+        self.runtime = runtime
+        self.model = model
+        self.timeout_seconds = timeout_seconds
+
+    def analyze(self, context: dict[str, Any], *, workload: AgentWorkload = "incident_diagnosis", skip_validation: bool = False) -> dict[str, Any]:
+        return self.analyze_with_usage(context, workload=workload, skip_validation=skip_validation)[0]
+
+    def analyze_with_usage(
+        self,
+        context: dict[str, Any],
+        *,
+        workload: AgentWorkload = "incident_diagnosis",
+        skip_validation: bool = False,
+        strict_validation: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, int | None]]:
+        from cloud.backend.app.services.codex_app_server import CodexAppServerError
+
+        response_schema = (
+            {
+                "type": "object",
+                "properties": {"summary": {"type": "string"}},
+                "required": ["summary"],
+                "additionalProperties": False,
+            }
+            if skip_validation
+            else _WORKLOAD_RESPONSE_TYPE[workload].model_json_schema()
+        )
+        try:
+            payload, usage = self.runtime.analyze(
+                model=self.model,
+                context=context,
+                workload=workload,
+                output_schema=response_schema,
+                instructions=_system_prompt(workload),
+                timeout_seconds=self.timeout_seconds,
+            )
+        except CodexAppServerError as exc:
+            raise CloudAIProviderError(exc.detail, retryable=exc.retryable) from exc
+        if skip_validation:
+            return normalize_cloud_ai_analysis(payload), usage
+        return (
+            _parse_and_validate(
+                payload,
+                workload,
+                strict_validation=strict_validation,
+                context=context,
+            ),
+            usage,
+        )
+
+    def audit_metadata(self) -> dict[str, str]:
+        return {"provider": "codex_app_server", "model_alias": self.model}
+
+
 # ---------------------------------------------------------------------------
 # Per-workload system prompts
 # ---------------------------------------------------------------------------

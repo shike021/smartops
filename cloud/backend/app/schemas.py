@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from aiops_common.agent_contracts import AgentWorkload
 
@@ -38,21 +38,36 @@ class CloudAIAnalyzeRequest(BaseModel):
 
 class AIModelCreate(BaseModel):
     provider_name: str = Field(min_length=1, max_length=255)
-    endpoint: str = Field(min_length=1, max_length=1024)
-    api_key: str = Field(min_length=1, max_length=2048)
-    adapter_type: Literal["openai_compatible"] = "openai_compatible"
+    endpoint: str | None = Field(default=None, min_length=1, max_length=1024)
+    api_key: str | None = Field(default=None, min_length=1, max_length=2048)
+    auth_type: Literal["api_key", "chatgpt_device_code"] = "api_key"
+    adapter_type: Literal["openai_compatible", "codex_app_server"] = "openai_compatible"
     upstream_model_id: str = Field(min_length=1, max_length=255)
     display_name: str = Field(min_length=1, max_length=255)
     capabilities: list[str] = Field(default_factory=list)
     enabled: bool = True
     structured_output_mode: Literal["json_schema", "json_object"] = "json_object"
 
+    @model_validator(mode="after")
+    def validate_authentication(self) -> "AIModelCreate":
+        if self.auth_type == "api_key":
+            if not self.api_key:
+                raise ValueError("API Key 认证必须提供 API Key")
+            if not self.endpoint:
+                raise ValueError("API Key 认证必须提供接口基础地址")
+            if self.adapter_type != "openai_compatible":
+                raise ValueError("API Key 认证仅支持 OpenAI 兼容适配器")
+        elif self.adapter_type != "codex_app_server":
+            raise ValueError("ChatGPT 网页验证必须使用 Codex App Server 适配器")
+        return self
+
 
 class AIModelUpdate(BaseModel):
     provider_name: str | None = Field(default=None, min_length=1, max_length=255)
     endpoint: str | None = Field(default=None, min_length=1, max_length=1024)
     api_key: str | None = Field(default=None, max_length=2048)
-    adapter_type: Literal["openai_compatible"] | None = None
+    auth_type: Literal["api_key", "chatgpt_device_code"] | None = None
+    adapter_type: Literal["openai_compatible", "codex_app_server"] | None = None
     upstream_model_id: str | None = Field(default=None, min_length=1, max_length=255)
     display_name: str | None = Field(default=None, min_length=1, max_length=255)
     capabilities: list[str] | None = None

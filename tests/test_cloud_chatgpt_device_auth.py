@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.orm import Session
+
+from cloud.backend.app import main as cloud_main
+from cloud.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
+from cloud.backend.app.main import app
+from cloud.backend.app.models import AIModel, CloudAuditLog
+
+
+class FakeCodexRuntime:
+    def __init__(self) -> None:
+        self.state = "signed_out"
+        self.calls: list[dict[str, Any]] = []
+
+    def status(self) -> dict[str, object]:
+        return {
+            "status": self.state,
+            "runtime_available": True,
+            "plan_type": "plus" if self.state == "authenticated" else None,
+            "restart_requires_login": True,
+        }
+
+    def start_device_login(self) -> dict[str, object]:
+        self.state = "pending"
+        return {
+            **self.status(),
+            "verification_url": "https://auth.openai.com/codex/device",
+            "user_code": "SAFE-CODE",
+        }
+
+    def logout(self) -> dict[str, object]:
+        self.state = "signed_out"
+        return self.status()
+
+    def analyze(
+        self,
+        *,
+        model: str,
+        context: dict[str, Any],
+        workload: str,
+        output_schema: dict[str, Any],
+        instructions: str,
+        timeout_seconds: int,
+    ) -> tuple[dict[str, Any], dict[str, int | None]]:
+        self.calls.append(
+            {
+                "model": model,
+                "context": context,
+                "workload": workload,
+                "output_schema": output_schema,
+                "instructions": instructions,
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+        if context.get("provider_test"):
+            return {"summary": "设备登录模型可用"}, {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
+        return (
+            {"summary": "网页验证模型分析完成", "severity": "medium", "confidence": 0.8},
+            {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+        )
+
+
+def _client(monkeypatch, runtime: FakeCodexRuntime):
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+
+    def override_session() -> Iterator[Session]:
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[cloud_main.get_codex_app_server_runtime] = lambda: runtime
+    monkeypatch.delenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", raising=False)
+    return TestClient(app), session_factory
+
+
+def test_device_login_returns_only_browser_challenge_and_keeps_audit_safe(monkeypatch) -> None:
+    runtime = FakeCodexRuntime()
+    client, session_factory = _client(monkeypatch, runtime)
+    try:
+        started = client.post("/api/cloud/ai/chatgpt/device-login")
+        assert started.status_code == 200, started.text
+        assert started.json() == {
+            "status": "pending",
+            "runtime_available": True,
+            "plan_type": None,
+            "restart_requires_login": True,
+            "verification_url": "https://auth.openai.com/codex/device",
+            "user_code": "SAFE-CODE",
+        }
+        assert "login_id" not in started.text
+        assert "token" not in started.text.lower()
+
+        status = client.get("/api/cloud/ai/chatgpt/status")
+        assert status.status_code == 200
+        assert status.json()["status"] == "pending"
+
+        with session_factory() as session:
+            audit = session.scalar(
+                select(CloudAuditLog).where(CloudAuditLog.event_type == "chatgpt_device_login_started")
+            )
+            assert audit is not None
+            assert audit.payload == {"status": "pending"}
+            assert "SAFE-CODE" not in str(audit.payload)
+            assert "auth.openai.com" not in str(audit.payload)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monkeypatch) -> None:
+    runtime = FakeCodexRuntime()
+    runtime.state = "authenticated"
+    client, session_factory = _client(monkeypatch, runtime)
+    try:
+        created = client.post(
+            "/api/cloud/ai/models",
+            json={
+                "provider_name": "OpenAI ChatGPT",
+                "auth_type": "chatgpt_device_code",
+                "adapter_type": "codex_app_server",
+                "upstream_model_id": "gpt-5.6-terra",
+                "display_name": "ChatGPT 事件分析模型",
+                "capabilities": ["analysis"],
+            },
+        )
+        assert created.status_code == 201, created.text
+        model = created.json()
+        assert model["auth_type"] == "chatgpt_device_code"
+        assert model["adapter_type"] == "codex_app_server"
+        assert model["endpoint"] == "codex://app-server"
+        assert model["api_key_configured"] is False
+        assert "token" not in created.text.lower()
+
+        tested = client.post(f"/api/cloud/ai/models/{model['model_id']}/test")
+        assert tested.status_code == 200, tested.text
+        assert tested.json()["model"]["last_test_status"] == "healthy"
+        assert runtime.calls[-1]["model"] == "gpt-5.6-terra"
+        assert runtime.calls[-1]["context"] == {"provider_test": True}
+
+        with session_factory() as session:
+            stored = session.get(AIModel, model["model_id"])
+            assert stored is not None
+            assert stored.auth_type == "chatgpt_device_code"
+            assert stored.encrypted_api_key == ""
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_api_key_auth_still_requires_api_key(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, FakeCodexRuntime())
+    try:
+        response = client.post(
+            "/api/cloud/ai/models",
+            json={
+                "provider_name": "OpenAI 兼容服务",
+                "endpoint": "https://provider.example/v1",
+                "upstream_model_id": "ops-model",
+                "display_name": "运维模型",
+            },
+        )
+        assert response.status_code == 422
+        assert "API Key" in response.text
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_center_managed_ai_contract_routes_through_device_authenticated_model(monkeypatch) -> None:
+    runtime = FakeCodexRuntime()
+    runtime.state = "authenticated"
+    client, _ = _client(monkeypatch, runtime)
+    try:
+        model = client.post(
+            "/api/cloud/ai/models",
+            json={
+                "provider_name": "OpenAI ChatGPT",
+                "auth_type": "chatgpt_device_code",
+                "adapter_type": "codex_app_server",
+                "upstream_model_id": "gpt-5.6-terra",
+                "display_name": "ChatGPT 事件分析模型",
+            },
+        ).json()
+        assert client.post(f"/api/cloud/ai/models/{model['model_id']}/test").status_code == 200
+        route = client.post("/api/cloud/ai/routes", json={"name": "ChatGPT 分析路由"}).json()
+        assert client.put(
+            f"/api/cloud/ai/routes/{route['route_id']}/targets",
+            json={"targets": [{"model_id": model["model_id"], "priority": 1}]},
+        ).status_code == 200
+        license_record = client.post(
+            "/api/cloud/licenses",
+            json={
+                "customer_id": "cust-device",
+                "partner_id": "partner-device",
+                "max_assets": 10,
+                "enabled_features": ["ai_analysis"],
+                "allowed_modes": ["playbook"],
+                "expires_in_days": 30,
+            },
+        ).json()
+        assert client.put(
+            f"/api/cloud/licenses/{license_record['license_id']}/ai-routes",
+            json={"route_ids": [route["route_id"]], "default_route_id": route["route_id"]},
+        ).status_code == 200
+        activated = client.post(
+            "/api/cloud/installations/activate",
+            json={
+                "license_key": license_record["license_key"],
+                "machine_fingerprint_hash": "device-center",
+                "center_version": "0.1.0",
+                "asset_count": 1,
+            },
+        ).json()
+
+        analyzed = client.post(
+            "/api/cloud/ai/analyze",
+            headers={"Authorization": f"Bearer {activated['signed_license_token']}"},
+            json={"context": {"incident_id": "inc-device", "raw_log_snippets": []}},
+        )
+
+        assert analyzed.status_code == 200, analyzed.text
+        assert analyzed.json()["summary"] == "网页验证模型分析完成"
+        assert runtime.calls[-1]["context"]["incident_id"] == "inc-device"
+        assert runtime.calls[-1]["model"] == "gpt-5.6-terra"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_device_auth_migration_preserves_existing_models(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'device-auth.db'}"
+    config = Config(str(root / "cloud/backend/alembic.ini"))
+    config.set_main_option("script_location", str(root / "cloud/backend/alembic"))
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    command.upgrade(config, "a4f8c1d6e9b2")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO ai_models "
+                "(model_id, provider_name, endpoint, encrypted_api_key, adapter_type, upstream_model_id, "
+                "display_name, capabilities, enabled, is_global_default, created_at, updated_at, "
+                "last_test_status, consecutive_retryable_failures, structured_output_mode) "
+                "VALUES ('existing', '兼容服务', 'https://provider.example/v1', 'encrypted', "
+                "'openai_compatible', 'ops', '原有模型', '[]', 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
+                "'unknown', 0, 'json_object')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    assert any(column["name"] == "auth_type" for column in inspect(engine).get_columns("ai_models"))
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT auth_type FROM ai_models WHERE model_id = 'existing'" )).scalar_one() == "api_key"
+
+
+def test_cloud_ui_and_container_expose_device_login_without_persistent_credentials() -> None:
+    root = Path(__file__).resolve().parents[1]
+    ui = (root / "cloud/frontend/src/ModelManagement.tsx").read_text()
+    dockerfile = (root / "cloud/backend/Dockerfile").read_text()
+    cloud_compose = (root / "deploy/docker-compose/docker-compose.cloud.yaml").read_text()
+
+    assert "ChatGPT 网页验证（设备码）" in ui
+    assert "/api/cloud/ai/chatgpt/device-login" in ui
+    assert "/api/cloud/ai/chatgpt/status" in ui
+    assert "@openai/codex@" in dockerfile
+    assert "SMARTOPS_CLOUD_CODEX_HOME" in cloud_compose
+    assert "/run/smartops-codex" in cloud_compose
+    assert "tmpfs:" in cloud_compose

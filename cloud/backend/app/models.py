@@ -78,6 +78,7 @@ class AIModel(Base):
     provider_name: Mapped[str] = mapped_column(String(255), nullable=False)
     endpoint: Mapped[str] = mapped_column(String(1024), nullable=False)
     encrypted_api_key: Mapped[str] = mapped_column(String(4096), nullable=False)
+    auth_type: Mapped[str] = mapped_column(String(32), default="api_key", nullable=False)
     adapter_type: Mapped[str] = mapped_column(String(64), default="openai_compatible", nullable=False)
     upstream_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)

@@ -39,6 +39,11 @@ from cloud.backend.app.services.ai_gateway import (
     CloudAITransport,
     default_cloud_ai_transport,
 )
+from cloud.backend.app.services.codex_app_server import (
+    CodexAppServerError,
+    CodexAppServerRuntime,
+    default_codex_app_server_runtime,
+)
 from cloud.backend.app.services.dashboard import build_cloud_dashboard
 from cloud.backend.app.services.licenses import InstallationRepository, LicenseRepository, installation_to_dict, license_to_dict
 from cloud.backend.app.services.model_catalog import (
@@ -106,9 +111,48 @@ def get_cloud_ai_transport() -> CloudAITransport:
     return default_cloud_ai_transport
 
 
+def get_codex_app_server_runtime() -> CodexAppServerRuntime:
+    return default_codex_app_server_runtime
+
+
 def get_startup_cloud_ai_transport() -> CloudAITransport:
     factory = app.dependency_overrides.get(get_cloud_ai_transport, get_cloud_ai_transport)
     return factory()
+
+
+@app.get("/api/cloud/ai/chatgpt/status")
+def chatgpt_auth_status(
+    runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
+) -> dict[str, object]:
+    return runtime.status()
+
+
+@app.post("/api/cloud/ai/chatgpt/device-login")
+def start_chatgpt_device_login(
+    session: Session = Depends(get_session),
+    runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
+) -> dict[str, object]:
+    try:
+        result = runtime.start_device_login()
+    except CodexAppServerError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.detail) from exc
+    session.add(CloudAuditLog(event_type="chatgpt_device_login_started", payload={"status": "pending"}))
+    session.commit()
+    return result
+
+
+@app.post("/api/cloud/ai/chatgpt/logout")
+def logout_chatgpt(
+    session: Session = Depends(get_session),
+    runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
+) -> dict[str, object]:
+    try:
+        result = runtime.logout()
+    except CodexAppServerError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.detail) from exc
+    session.add(CloudAuditLog(event_type="chatgpt_device_logout", payload={"status": "signed_out"}))
+    session.commit()
+    return result
 
 
 @app.post("/api/cloud/ai/models", status_code=status.HTTP_201_CREATED)
@@ -154,9 +198,10 @@ def test_ai_model(
     model_id: str,
     session: Session = Depends(get_session),
     transport: CloudAITransport = Depends(get_cloud_ai_transport),
+    codex_runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
 ) -> dict[str, object]:
     try:
-        model = ModelCatalog(session).test_model(model_id, transport)
+        model = ModelCatalog(session, codex_runtime).test_model(model_id, transport)
         return {"status": "healthy", "model": model_to_dict(model)}
     except ModelCatalogError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -334,6 +379,7 @@ def analyze_with_managed_ai(
     authorization: str | None = Header(default=None),
     session: Session = Depends(get_session),
     transport: CloudAITransport = Depends(get_cloud_ai_transport),
+    codex_runtime: CodexAppServerRuntime = Depends(get_codex_app_server_runtime),
 ) -> dict[str, object]:
     claims = _claims_from_authorization(authorization)
     installation = InstallationRepository(session).get(claims.installation_id)
@@ -361,7 +407,7 @@ def analyze_with_managed_ai(
     workload = payload.workload
     agent_request = payload.request_id is not None
     context_hash = analysis_context_hash(workload, context)
-    catalog = ModelCatalog(session)
+    catalog = ModelCatalog(session, codex_runtime)
     try:
         routed = catalog.analyze_for_license(
             license_record.license_id,
