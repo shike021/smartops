@@ -26,6 +26,20 @@ _WORKLOAD_RESPONSE_TYPE: dict[AgentWorkload, type[SupervisorDecision | Diagnosis
     "operator_interaction": InteractionDecision,
 }
 
+_CODEX_PAYLOAD_FIELD = "payload_json"
+_CODEX_OUTPUT_ENVELOPE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {_CODEX_PAYLOAD_FIELD: {"type": "string"}},
+    "required": [_CODEX_PAYLOAD_FIELD],
+    "additionalProperties": False,
+}
+_CODEX_OUTPUT_ENVELOPE_INSTRUCTIONS = (
+    "\n\nCODEX APP SERVER OUTPUT ENVELOPE\n"
+    "The transport schema is a compatibility envelope. Do not return the workload object directly. "
+    "Serialize the complete workload JSON object described above as the string value of payload_json. "
+    "The outer response must contain only payload_json, without Markdown or surrounding prose."
+)
+
 
 class CloudAIProviderError(Exception):
     def __init__(
@@ -167,23 +181,29 @@ class CodexAppServerCloudAIProvider:
     ) -> tuple[dict[str, Any], dict[str, int | None]]:
         from cloud.backend.app.services.codex_app_server import CodexAppServerError
 
-        response_schema = (
-            {
+        if skip_validation:
+            response_schema = {
                 "type": "object",
                 "properties": {"summary": {"type": "string"}},
                 "required": ["summary"],
                 "additionalProperties": False,
             }
-            if skip_validation
-            else _WORKLOAD_RESPONSE_TYPE[workload].model_json_schema()
-        )
+            instructions = _system_prompt(workload)
+        else:
+            # Codex App Server currently rejects the nested Pydantic schema used
+            # by DiagnosisResult (refs, nullable branches and bounded mappings).
+            # Keep transport structured with a minimal envelope, then apply the
+            # unchanged workload Pydantic contract below so validation remains
+            # fail-closed before any response reaches Center.
+            response_schema = _CODEX_OUTPUT_ENVELOPE_SCHEMA
+            instructions = _system_prompt(workload) + _CODEX_OUTPUT_ENVELOPE_INSTRUCTIONS
         try:
             payload, usage = self.runtime.analyze(
                 model=self.model,
                 context=context,
                 workload=workload,
                 output_schema=response_schema,
-                instructions=_system_prompt(workload),
+                instructions=instructions,
                 timeout_seconds=self.timeout_seconds,
                 reasoning_effort=self.reasoning_effort,
                 service_tier=self.service_tier,
@@ -196,6 +216,7 @@ class CodexAppServerCloudAIProvider:
             ) from exc
         if skip_validation:
             return normalize_cloud_ai_analysis(payload), usage
+        payload = _unwrap_codex_output_envelope(payload)
         return (
             _parse_and_validate(
                 payload,
@@ -208,6 +229,31 @@ class CodexAppServerCloudAIProvider:
 
     def audit_metadata(self) -> dict[str, str]:
         return {"provider": "codex_app_server", "model_alias": self.model}
+
+
+def _unwrap_codex_output_envelope(payload: dict[str, Any]) -> dict[str, Any]:
+    serialized = payload.get(_CODEX_PAYLOAD_FIELD)
+    if not isinstance(serialized, str) or not serialized or len(serialized) > 1_000_000:
+        raise CloudAIProviderError(
+            "managed AI structured response envelope invalid",
+            retryable=False,
+            category="upstream_response_invalid",
+        )
+    try:
+        decoded = json.loads(serialized)
+    except json.JSONDecodeError as exc:
+        raise CloudAIProviderError(
+            "managed AI structured response envelope invalid",
+            retryable=False,
+            category="upstream_response_invalid",
+        ) from exc
+    if not isinstance(decoded, dict):
+        raise CloudAIProviderError(
+            "managed AI structured response envelope invalid",
+            retryable=False,
+            category="upstream_response_invalid",
+        )
+    return decoded
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from cloud.backend.app.services import codex_app_server as codex_app_server_serv
 from cloud.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
 from cloud.backend.app.main import app
 from cloud.backend.app.models import AIModel, CloudAuditLog
+from cloud.backend.app.services.ai_gateway import CloudAIProviderError, CodexAppServerCloudAIProvider
 from cloud.backend.app.services.codex_app_server import CodexAppServerError, CodexAppServerRuntime
 
 
@@ -90,6 +92,23 @@ class FakeCodexRuntime:
         )
         if context.get("provider_test"):
             return {"summary": "设备登录模型可用"}, {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
+        if "payload_json" in output_schema.get("properties", {}):
+            decision = {
+                "summary": "网页验证模型分析完成",
+                "severity": "medium",
+                "confidence": 0.8,
+                "possible_causes": [],
+                "evidence": [],
+                "suggested_actions": [],
+                "recommended_playbooks": [],
+                "needs_action": False,
+                "requested_observation": None,
+            }
+            return {"payload_json": json.dumps(decision, ensure_ascii=False)}, {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "total_tokens": 18,
+            }
         return (
             {"summary": "网页验证模型分析完成", "severity": "medium", "confidence": 0.8},
             {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
@@ -186,6 +205,76 @@ def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monk
             assert stored.encrypted_api_key == ""
     finally:
         app.dependency_overrides.clear()
+
+
+def test_codex_provider_uses_compatible_json_envelope_and_keeps_strict_validation() -> None:
+    class EnvelopeRuntime(FakeCodexRuntime):
+        def analyze(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, int | None]]:
+            self.calls.append(kwargs)
+            decision = {
+                "summary": "未提供真实证据，仅完成托管模型链路验收。",
+                "severity": "low",
+                "confidence": 0.1,
+                "possible_causes": [],
+                "evidence": [],
+                "suggested_actions": [],
+                "recommended_playbooks": [],
+                "needs_action": False,
+                "requested_observation": None,
+            }
+            return {"payload_json": json.dumps(decision, ensure_ascii=False)}, {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "total_tokens": 18,
+            }
+
+    runtime = EnvelopeRuntime()
+    provider = CodexAppServerCloudAIProvider(runtime, "gpt-5.6-terra")
+
+    result, usage = provider.analyze_with_usage(
+        {"incident_id": "incident-envelope", "data_policy": "summary_only"},
+        workload="incident_diagnosis",
+        strict_validation=True,
+    )
+
+    assert runtime.calls[-1]["output_schema"] == {
+        "type": "object",
+        "properties": {"payload_json": {"type": "string"}},
+        "required": ["payload_json"],
+        "additionalProperties": False,
+    }
+    assert "payload_json" in runtime.calls[-1]["instructions"]
+    assert result["summary"] == "未提供真实证据，仅完成托管模型链路验收。"
+    assert result["requested_observation"] is None
+    assert usage["total_tokens"] == 18
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"payload_json": "not-json"},
+        {"payload_json": "[]"},
+    ],
+)
+def test_codex_provider_rejects_invalid_compatibility_envelope(payload: dict[str, Any]) -> None:
+    class InvalidEnvelopeRuntime(FakeCodexRuntime):
+        def analyze(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, int | None]]:
+            self.calls.append(kwargs)
+            return payload, {"prompt_tokens": None, "completion_tokens": None, "total_tokens": None}
+
+    provider = CodexAppServerCloudAIProvider(InvalidEnvelopeRuntime(), "gpt-5.6-terra")
+
+    with pytest.raises(CloudAIProviderError) as captured:
+        provider.analyze_with_usage(
+            {"incident_id": "incident-invalid-envelope"},
+            workload="incident_diagnosis",
+            strict_validation=True,
+        )
+
+    assert captured.value.detail == "managed AI structured response envelope invalid"
+    assert captured.value.category == "upstream_response_invalid"
+    assert captured.value.retryable is False
 
 
 def test_device_model_allows_distinct_reasoning_and_service_tier_variants(monkeypatch) -> None:
