@@ -6,27 +6,27 @@
 
 - 公司侧使用 `docker-compose.cloud.yaml`，只运行 PostgreSQL、云后端和云前端。
 - 客户侧使用 `docker-compose.center.yaml`，只运行本地 PostgreSQL、Redis、Guard、中心后端、Worker、独立 Agent Runtime、Scheduler、消息网关和中心前端。
-- 客户中心的 `SMARTOPS_CLOUD_URL` 指向公司云后端的内网地址或专用网络地址。
+- 客户中心的 `SMARTOPS_CLOUD_URL` 指向公司托管的 HTTPS 云授权地址。
 - AI 供应商 API Key 只配置在公司侧 `.env.cloud`，绝不配置到客户侧。
 
 ## 网络边界
 
-建议只允许客户中心访问公司云 API 端口，不将云 API 暴露到公网。例如：
+客户中心通过 Caddy 发布的 HTTPS 域名访问云授权 API，云后端端口仍只在公司侧内网开放：
 
 ```text
-公司云 API：192.168.88.97:8001
+公司云授权地址：https://ops-cs.jswangsu.com
+公司云内部 API：192.168.88.97:8001
 客户本地中心：192.168.88.98:3000
-SMARTOPS_CLOUD_URL=http://192.168.88.97:8001
+SMARTOPS_CLOUD_URL=https://ops-cs.jswangsu.com
 ```
 
-通过公网跳板机访问页面时，只转发两个前端端口：
+公网只通过 Caddy 发布 HTTPS 入口，不直接转发后端端口：
 
 ```text
-公网云后台端口 -> 公司机器:3001
-公网本地中心端口 -> 客户机器:3000
+ops-cs.jswangsu.com:443 -> Caddy -> 公司云前端:3001 -> 云 API:8001
 ```
 
-不要向公网转发 PostgreSQL、Redis、中心 API `8000` 或云 API `8001`。客户侧 `SMARTOPS_PUBLIC_BASE_URL` 应填写最终可被审批人访问的公网转发地址；它只影响审批链接，不影响中心到云端的内网通信。
+不要向公网直接转发 PostgreSQL、Redis、中心 API `8000` 或云 API `8001`。客户侧 `SMARTOPS_PUBLIC_BASE_URL` 应填写最终可被审批人访问的地址；它只影响审批链接，不影响中心到云端的授权通信。
 
 ## 公司侧启动
 
@@ -57,7 +57,7 @@ docker compose --env-file .env.cloud -f docker-compose.cloud.yaml up -d --no-bui
 
 ```bash
 POSTGRES_PASSWORD=随机强密码
-SMARTOPS_CLOUD_URL=http://192.168.88.97:8001
+SMARTOPS_CLOUD_URL=https://ops-cs.jswangsu.com
 SMARTOPS_PUBLIC_BASE_URL=http://最终可访问地址
 SMARTOPS_LICENSE_KEY=云端创建的许可证密钥
 SMARTOPS_CENTER_ENCRYPTION_KEY=持久随机密钥
@@ -72,7 +72,7 @@ CENTER_FRONTEND_PORT=3000
 
 ## 验收
 
-1. 客户机器执行 `curl http://公司云内网IP:8001/health` 返回云端健康状态。
+1. 客户机器访问 `https://ops-cs.jswangsu.com/api/auth/me`，确认 TLS 校验通过且云 API 返回预期认证响应。
 2. 云授权后台显示客户安装实例和活跃心跳。
 3. 本地中心许可证状态为`有效`，AI 服务状态为`已就绪`。
 4. 公司侧容器不包含中心服务，客户侧容器不包含云服务。

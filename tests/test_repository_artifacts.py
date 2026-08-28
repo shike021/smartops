@@ -788,6 +788,16 @@ def test_automatic_inspection_compose_has_durable_queue_and_worker_only_raw_logs
         assert variable in env_example
 
 
+def test_center_release_targets_managed_cloud_authorization_endpoint() -> None:
+    expected_cloud_url = "https://ops-cs.jswangsu.com"
+    center_env = (ROOT / "deploy/release/center.env.example").read_text()
+    split_guide = (ROOT / "docs/split_deployment_guide.md").read_text()
+
+    assert f"SMARTOPS_CLOUD_URL={expected_cloud_url}" in center_env
+    assert f"SMARTOPS_CLOUD_URL={expected_cloud_url}" in split_guide
+    assert "SMARTOPS_CLOUD_URL=http://192.168.88.97:8001" not in split_guide
+
+
 def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -> None:
     install_script = (ROOT / "scripts/install.sh").read_text()
     migrate_script = (ROOT / "scripts/migrate.sh").read_text()
