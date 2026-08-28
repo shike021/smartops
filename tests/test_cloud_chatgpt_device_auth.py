@@ -188,6 +188,62 @@ def test_device_authenticated_model_needs_no_api_key_and_uses_codex_runtime(monk
         app.dependency_overrides.clear()
 
 
+def test_device_model_allows_distinct_reasoning_and_service_tier_variants(monkeypatch) -> None:
+    runtime = FakeCodexRuntime()
+    runtime.state = "authenticated"
+    client, _ = _client(monkeypatch, runtime)
+    common = {
+        "provider_name": "OpenAI ChatGPT",
+        "auth_type": "chatgpt_device_code",
+        "adapter_type": "codex_app_server",
+        "upstream_model_id": "gpt-5.6-sol",
+        "capabilities": ["analysis"],
+    }
+    try:
+        high = client.post(
+            "/api/cloud/ai/models",
+            json={**common, "display_name": "GPT-5.6-Sol 高", "reasoning_effort": "high"},
+        )
+        maximum = client.post(
+            "/api/cloud/ai/models",
+            json={**common, "display_name": "GPT-5.6-Sol 最大", "reasoning_effort": "max"},
+        )
+        priority = client.post(
+            "/api/cloud/ai/models",
+            json={
+                **common,
+                "display_name": "GPT-5.6-Sol 最大优先",
+                "reasoning_effort": "max",
+                "service_tier": "priority",
+            },
+        )
+
+        assert high.status_code == 201, high.text
+        assert maximum.status_code == 201, maximum.text
+        assert priority.status_code == 201, priority.text
+
+        duplicate = client.post(
+            "/api/cloud/ai/models",
+            json={
+                **common,
+                "display_name": "重复配置",
+                "reasoning_effort": "max",
+                "service_tier": "priority",
+            },
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"] == "同一接口地址下，相同上游模型、推理强度和服务速度档位的配置已存在"
+
+        update_collision = client.patch(
+            f"/api/cloud/ai/models/{priority.json()['model_id']}",
+            json={"reasoning_effort": "high", "service_tier": None},
+        )
+        assert update_collision.status_code == 409
+        assert update_collision.json()["detail"] == "同一接口地址下，相同上游模型、推理强度和服务速度档位的配置已存在"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_authenticated_chatgpt_model_catalog_is_returned_without_runtime_secrets(monkeypatch) -> None:
     runtime = FakeCodexRuntime()
     runtime.state = "authenticated"

@@ -8,6 +8,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine, inspect, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from cloud.backend.app import main as cloud_main
@@ -133,7 +134,52 @@ def test_model_catalog_migration_removes_provider_table(tmp_path: Path) -> None:
 
     command.upgrade(config, "head")
 
-    inspector = inspect(create_engine(database_url))
+    engine = create_engine(database_url)
+    inspector = inspect(engine)
     assert "ai_providers" not in inspector.get_table_names()
-    assert any(index["name"] == "uq_ai_models_one_global_default" and index["unique"] for index in inspector.get_indexes("ai_models"))
-    assert any(constraint["name"] == "uq_ai_models_endpoint_upstream" for constraint in inspector.get_unique_constraints("ai_models"))
+    with engine.connect() as connection:
+        global_default_index_sql = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'uq_ai_models_one_global_default'"
+        ).scalar_one()
+        variant_index_sql = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'uq_ai_models_endpoint_upstream_options'"
+        ).scalar_one()
+        model_table_sql = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_models'"
+        ).scalar_one()
+    assert "UNIQUE" in global_default_index_sql.upper()
+    assert "uq_ai_models_endpoint_upstream" not in model_table_sql
+    assert "coalesce(reasoning_effort, '')" in variant_index_sql
+    assert "coalesce(service_tier, '')" in variant_index_sql
+
+    insert_sql = """
+        INSERT INTO ai_models (
+            model_id, provider_name, endpoint, encrypted_api_key, auth_type, adapter_type,
+            upstream_model_id, reasoning_effort, service_tier, display_name, capabilities,
+            enabled, is_global_default, created_at, updated_at, last_test_status,
+            consecutive_retryable_failures, structured_output_mode
+        ) VALUES (
+            :model_id, 'OpenAI', 'codex://app-server', '', 'chatgpt_device_code',
+            'codex_app_server', 'gpt-5.6-sol', :reasoning_effort, :service_tier,
+            :display_name, '[]', 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'unknown', 0,
+            'json_object'
+        )
+    """
+
+    def insert_variant(model_id: str, reasoning_effort: str | None, service_tier: str | None) -> None:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                insert_sql,
+                {
+                    "model_id": model_id,
+                    "reasoning_effort": reasoning_effort,
+                    "service_tier": service_tier,
+                    "display_name": model_id,
+                },
+            )
+
+    insert_variant("variant_high", "high", None)
+    insert_variant("variant_max", "max", None)
+    insert_variant("variant_priority", "max", "priority")
+    with pytest.raises(IntegrityError):
+        insert_variant("variant_duplicate", "max", "priority")

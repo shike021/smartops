@@ -47,6 +47,9 @@ from cloud.backend.app.services.ai_gateway import (
 )
 
 
+MODEL_CONFIGURATION_CONFLICT = "同一接口地址下，相同上游模型、推理强度和服务速度档位的配置已存在"
+
+
 class ModelCatalogError(Exception):
     def __init__(
         self,
@@ -163,7 +166,7 @@ class ModelCatalog:
             self.session.commit()
         except IntegrityError as exc:
             self.session.rollback()
-            raise ModelCatalogError("同一接口地址下的上游模型 ID 已存在", status_code=409) from exc
+            raise ModelCatalogError(MODEL_CONFIGURATION_CONFLICT, status_code=409) from exc
         self.session.refresh(model)
         return model
 
@@ -383,7 +386,7 @@ class ModelCatalog:
             self.session.commit()
         except IntegrityError as exc:
             self.session.rollback()
-            raise ModelCatalogError("同一接口地址下的上游模型 ID 已存在", status_code=409) from exc
+            raise ModelCatalogError(MODEL_CONFIGURATION_CONFLICT, status_code=409) from exc
         self.session.refresh(model)
         return model
 

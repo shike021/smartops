@@ -64,7 +64,14 @@ class License(Base):
 class AIModel(Base):
     __tablename__ = "ai_models"
     __table_args__ = (
-        UniqueConstraint("endpoint", "upstream_model_id", name="uq_ai_models_endpoint_upstream"),
+        Index(
+            "uq_ai_models_endpoint_upstream_options",
+            "endpoint",
+            "upstream_model_id",
+            text("coalesce(reasoning_effort, '')"),
+            text("coalesce(service_tier, '')"),
+            unique=True,
+        ),
         Index(
             "uq_ai_models_one_global_default",
             "is_global_default",
