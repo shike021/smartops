@@ -87,6 +87,7 @@ export function ModelManagement() {
   const [models, setModels] = useState<Model[]>([]);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
+  const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [modelDrawer, setModelDrawer] = useState<Model | 'create' | null>(null);
@@ -258,11 +259,16 @@ export function ModelManagement() {
   }
 
   async function testModel(model: Model) {
-    await mutate(
-      '模型连通性测试已完成',
-      () => apiJson(`/api/cloud/ai/models/${model.model_id}/test`, { method: 'POST' }),
-      { refreshOnFailure: true },
-    );
+    setTestingModelId(model.model_id);
+    try {
+      await mutate(
+        '模型连通性测试已完成',
+        () => apiJson(`/api/cloud/ai/models/${model.model_id}/test`, { method: 'POST' }),
+        { refreshOnFailure: true },
+      );
+    } finally {
+      setTestingModelId(null);
+    }
   }
 
   return (
@@ -330,7 +336,7 @@ export function ModelManagement() {
                 title: '操作', fixed: 'right', width: 142,
                 render: (_, row: Model) => (
                   <Space size={2}>
-                    <Tooltip title="测试模型连通性"><Button aria-label="测试模型连通性" size="small" type="text" icon={<ShieldCheck size={16} />} loading={working} disabled={!row.enabled} onClick={() => void testModel(row)} /></Tooltip>
+                    <Tooltip title="测试模型连通性"><Button aria-label="测试模型连通性" size="small" type="text" icon={<ShieldCheck size={16} />} loading={testingModelId === row.model_id} disabled={!row.enabled || (working && testingModelId !== row.model_id)} onClick={() => void testModel(row)} /></Tooltip>
                     <Tooltip title="编辑模型"><Button aria-label="编辑模型" size="small" type="text" icon={<Pencil size={16} />} onClick={() => openModel(row)} /></Tooltip>
                     <Tooltip title="删除模型"><Button aria-label="删除模型" size="small" type="text" danger icon={<Trash2 size={16} />} onClick={() => confirmDelete(row.model_id, row.display_name)} /></Tooltip>
                   </Space>

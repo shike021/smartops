@@ -521,6 +521,11 @@ def test_cloud_ui_and_container_expose_device_login_without_persistent_credentia
     assert "服务速度档位" in ui
     assert "refreshOnFailure: true" in ui
     assert "Codex 协议不兼容" in ui
+    assert "const [testingModelId, setTestingModelId] = useState<string | null>(null);" in ui
+    assert "setTestingModelId(model.model_id);" in ui
+    assert "loading={testingModelId === row.model_id}" in ui
+    assert "working && testingModelId !== row.model_id" in ui
+    assert "loading={working} disabled={!row.enabled}" not in ui
     assert "@openai/codex@" in dockerfile
     assert "SMARTOPS_CLOUD_CODEX_HOME" in cloud_compose
     assert "/run/smartops-codex" in cloud_compose
