@@ -244,6 +244,9 @@ def test_codex_provider_uses_compatible_json_envelope_and_keeps_strict_validatio
         "additionalProperties": False,
     }
     assert "payload_json" in runtime.calls[-1]["instructions"]
+    assert '"additionalProperties":false' in runtime.calls[-1]["instructions"]
+    assert '"requested_observation"' in runtime.calls[-1]["instructions"]
+    assert '"incident_id"' not in runtime.calls[-1]["instructions"]
     assert result["summary"] == "未提供真实证据，仅完成托管模型链路验收。"
     assert result["requested_observation"] is None
     assert usage["total_tokens"] == 18

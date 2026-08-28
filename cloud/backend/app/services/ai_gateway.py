@@ -196,7 +196,19 @@ class CodexAppServerCloudAIProvider:
             # unchanged workload Pydantic contract below so validation remains
             # fail-closed before any response reaches Center.
             response_schema = _CODEX_OUTPUT_ENVELOPE_SCHEMA
-            instructions = _system_prompt(workload) + _CODEX_OUTPUT_ENVELOPE_INSTRUCTIONS
+            workload_schema = json.dumps(
+                _WORKLOAD_RESPONSE_TYPE[workload].model_json_schema(),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            instructions = (
+                _system_prompt(workload)
+                + _CODEX_OUTPUT_ENVELOPE_INSTRUCTIONS
+                + "\nThe decoded payload_json must validate exactly against this JSON Schema; "
+                + "do not add fields that are not declared by the schema:\n"
+                + workload_schema
+            )
         try:
             payload, usage = self.runtime.analyze(
                 model=self.model,
