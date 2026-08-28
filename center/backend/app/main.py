@@ -79,6 +79,7 @@ from center.backend.app.schemas import (
     DirectIMConnectionCreate,
     DirectIMConnectionUpdate,
     DirectIMInboundMessage,
+    ExecutionTaskCreate,
     IMChannelCreate,
     IMCommandRequest,
     LicenseActivateRequest,
@@ -122,6 +123,14 @@ from center.backend.app.services.credentials import (
     CredentialServiceError,
     binding_to_dict,
     credential_to_dict,
+)
+from center.backend.app.services.execution_tasks import (
+    ExecutionTaskError,
+    ExecutionTaskPlanner,
+    ExecutionTaskService,
+    ManagedExecutionTaskPlanner,
+    execution_task_to_dict,
+    list_execution_tasks as load_execution_tasks,
 )
 from center.backend.app.services.incidents import (
     ApprovalEligibilityError,
@@ -241,6 +250,25 @@ def get_ai_provider(
             cloud_url=os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"),
             installation_token=installation_token,
         ),
+        transport=transport,
+    )
+
+
+def get_execution_task_planner(
+    session: Session = Depends(get_session),
+    transport: AITransport = Depends(get_ai_gateway_transport),
+) -> ExecutionTaskPlanner:
+    _restore_license_state_from_database(session)
+    if state.license_claims is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="托管 AI 授权未就绪")
+    installation_token = LicenseStatusRepository(session).get_signed_license_token(
+        state.license_claims.installation_id
+    )
+    if not installation_token:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="托管 AI 授权令牌不可用")
+    return ManagedExecutionTaskPlanner(
+        cloud_url=os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"),
+        installation_token=installation_token,
         transport=transport,
     )
 
@@ -1052,6 +1080,40 @@ def list_collection_templates() -> dict[str, list[dict[str, object]]]:
 @app.get("/api/playbooks")
 def list_playbooks() -> dict[str, list[dict[str, object]]]:
     return {"items": list_playbook_metadata()}
+
+
+@app.get("/api/execution-tasks")
+def list_execution_tasks(
+    session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, Any]]]:
+    return {
+        "items": [
+            execution_task_to_dict(item)
+            for item in load_execution_tasks(session)
+        ]
+    }
+
+
+@app.post("/api/execution-tasks", status_code=status.HTTP_201_CREATED)
+def create_execution_task(
+    payload: ExecutionTaskCreate,
+    response: Response,
+    session: Session = Depends(get_session),
+    planner: ExecutionTaskPlanner = Depends(get_execution_task_planner),
+    runtime_mode: str = Depends(get_agent_runtime_mode),
+) -> dict[str, Any]:
+    _require_capability("ai_analysis", session)
+    _require_capability("playbook_execution", session)
+    try:
+        task, created = ExecutionTaskService(
+            session,
+            planner,
+            runtime_mode=runtime_mode,
+        ).create(payload)
+    except ExecutionTaskError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return execution_task_to_dict(task)
 
 
 @app.post("/api/collection/jobs", status_code=status.HTTP_201_CREATED)

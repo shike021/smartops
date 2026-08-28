@@ -61,6 +61,27 @@ def test_registered_playbook_loader_returns_validated_playbook() -> None:
     assert playbook.risk_level == "R1"
 
 
+def test_ping_playbook_accepts_only_network_targets() -> None:
+    playbook = load_registered_playbook("host_ping_check")
+
+    assert playbook.render_commands({"target": "8.8.8.8"}) == [
+        "command -v ping",
+        "ping -n -c 4 -W 3 -- 8.8.8.8",
+    ]
+    assert playbook.render_commands({"target": "dns.google"})[-1].endswith(" -- dns.google")
+
+    for target in (
+        "8.8.8.8; id",
+        "-c 100 example.com",
+        "example.com && id",
+        "bad host",
+        "fe80::1%eth0",
+        "fe80::1%$(id)",
+    ):
+        with pytest.raises(PlaybookError):
+            playbook.render_commands({"target": target})
+
+
 def test_playbook_loader_accepts_signed_r1_caddy_reload_with_fixed_params() -> None:
     raw = yaml.safe_load(
         """

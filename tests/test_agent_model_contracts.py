@@ -23,12 +23,62 @@ from aiops_common.agent_contracts import (
     DiagnosisCause,
     DiagnosisEvidenceRef,
     DiagnosisResult,
+    ExecutionTaskPlan,
     InteractionDecision,
     RecommendedPlaybook,
     RequestedObservation,
     SuggestedAction,
     SupervisorDecision,
 )
+
+
+class TestExecutionTaskPlan:
+    def test_accepts_safe_planning_result(self) -> None:
+        result = ExecutionTaskPlan(
+            outcome="planned",
+            asset_id="asset_000001",
+            objective="验证生产区 Nginx 主站配置是否正确",
+            details=["读取当前配置状态", "运行受控配置检测", "记录检查结果"],
+            playbook_id="nginx_config_test",
+        )
+
+        assert result.asset_id == "asset_000001"
+        assert result.playbook_id == "nginx_config_test"
+
+    def test_accepts_unsupported_result_without_playbook(self) -> None:
+        result = ExecutionTaskPlan(
+            outcome="unsupported",
+            objective="当前没有可执行的受控能力",
+            details=["未找到与任务语义匹配的已注册 Playbook"],
+            reason="当前能力目录不支持该任务",
+        )
+
+        assert result.asset_id is None
+        assert result.playbook_id is None
+
+    def test_rejects_unsupported_result_with_playbook(self) -> None:
+        with pytest.raises(ValidationError):
+            ExecutionTaskPlan(
+                outcome="unsupported",
+                asset_id="asset_000001",
+                objective="不应执行",
+                details=["不应生成审批"],
+                playbook_id="nginx_reload",
+                reason="没有匹配能力",
+            )
+
+    def test_rejects_model_supplied_command(self) -> None:
+        with pytest.raises(ValidationError):
+            ExecutionTaskPlan.model_validate(
+                {
+                    "outcome": "planned",
+                    "asset_id": "asset_000001",
+                    "objective": "检查配置",
+                    "details": ["检查 Nginx 配置"],
+                    "playbook_id": "nginx_config_test",
+                    "command": "nginx -t",
+                }
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -554,12 +604,17 @@ class TestJsonSchemaGeneration:
 
 class TestAgentWorkload:
     def test_workload_values(self) -> None:
-        """验证三个 workload 值正确。"""
+        """验证受支持的 workload 值正确。"""
         from aiops_common.agent_contracts import AgentWorkload
         from typing import get_args
 
         workloads = set(get_args(AgentWorkload))
-        assert workloads == {"ops_supervisor", "incident_diagnosis", "operator_interaction"}
+        assert workloads == {
+            "ops_supervisor",
+            "incident_diagnosis",
+            "operator_interaction",
+            "execution_task_planning",
+        }
 
 
 # ---------------------------------------------------------------------------

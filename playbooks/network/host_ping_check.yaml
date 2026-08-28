@@ -1,0 +1,22 @@
+id: host_ping_check
+name: Check Host Network Latency
+asset_types:
+  - host_linux
+  - nginx
+  - caddy
+risk_level: R1
+requires_approval: true
+params:
+  target:
+    type: network_target
+    allowed: []
+precheck:
+  - id: check_ping_exists
+    command: command -v ping
+    timeout: 5
+execute:
+  - id: ping_target
+    command: ping -n -c 4 -W 3 -- {{target}}
+    timeout: 20
+postcheck: []
+signature: dev-release-signature

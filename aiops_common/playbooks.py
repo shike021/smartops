@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -52,6 +53,10 @@ class Playbook:
                 raise PlaybookError(f"missing required playbook param: {name}")
             if schema.type == "enum" and value not in schema.allowed:
                 raise PlaybookError(f"invalid value for {name}")
+            if schema.type == "network_target":
+                value = validate_network_target(value)
+            elif schema.type != "enum":
+                raise PlaybookError(f"unsupported playbook param type: {schema.type}")
             resolved[name] = value
         return resolved
 
@@ -89,7 +94,11 @@ def load_playbook(raw: dict[str, Any], verify_signature: Callable[[dict[str, Any
         postcheck=_load_steps(raw.get("postcheck") or []),
     )
 
-    for command in playbook.render_commands({name: schema.default or "" for name, schema in params.items()}):
+    validation_params = {
+        name: schema.default or ("example.com" if schema.type == "network_target" else "")
+        for name, schema in params.items()
+    }
+    for command in playbook.render_commands(validation_params):
         _reject_dangerous_command(command)
 
     return playbook
@@ -105,6 +114,31 @@ def verify_payload_signature(payload: dict[str, Any], signature: str, secret: st
     from aiops_common.crypto import constant_time_equal
 
     return constant_time_equal(signature, payload_signature(payload, secret))
+
+
+def validate_network_target(value: str) -> str:
+    """Return a shell-safe IP/FQDN or reject the value before template rendering."""
+
+    candidate = str(value).strip()
+    if not candidate or len(candidate) > 253 or candidate != value or candidate.startswith("-"):
+        raise PlaybookError("invalid network target")
+    if re.fullmatch(r"[0-9A-Fa-f:.]+", candidate):
+        try:
+            ipaddress.ip_address(candidate)
+            return candidate
+        except ValueError:
+            pass
+    if candidate.endswith("."):
+        candidate = candidate[:-1]
+    labels = candidate.split(".")
+    if len(labels) < 2 or any(
+        not label
+        or len(label) > 63
+        or re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label) is None
+        for label in labels
+    ):
+        raise PlaybookError("invalid network target")
+    return candidate.lower()
 
 
 def _load_steps(raw_steps: list[dict[str, Any]]) -> list[PlaybookStep]:
@@ -142,4 +176,3 @@ def _reject_dangerous_command(command: str) -> None:
     ]
     if any(re.search(pattern, command) for pattern in forbidden):
         raise PlaybookError(f"dangerous command is not allowed: {command}")
-

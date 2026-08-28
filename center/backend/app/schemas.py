@@ -465,6 +465,12 @@ class ApprovalRequestCreate(BaseModel):
     action_snapshot: dict[str, Any] | None = None
 
 
+class ExecutionTaskCreate(BaseModel):
+    idempotency_key: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]+$")
+    description: str = Field(min_length=1, max_length=2000)
+    asset_ref: str | None = Field(default=None, max_length=255)
+
+
 class PublicApprovalDecision(BaseModel):
     action: Literal["approve", "reject"]
 

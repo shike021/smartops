@@ -602,6 +602,39 @@ class AgentSession(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ExecutionTask(Base):
+    """Operator-created task planned by managed AI and gated by approval."""
+
+    __tablename__ = "execution_tasks"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_execution_tasks_idempotency_key"),
+        Index("ix_execution_tasks_status_created", "status", "created_at"),
+    )
+
+    execution_task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    asset_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("assets.asset_id"))
+    asset_resolution: Mapped[str | None] = mapped_column(String(32))
+    objective: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    playbook_id: Mapped[str | None] = mapped_column(String(128))
+    risk_level: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="planning")
+    approval_request_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("approval_requests.approval_request_id")
+    )
+    agent_session_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("agent_sessions.session_id")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow, onupdate=_agent_utcnow
+    )
+
+
 class AgentSupervisorState(Base):
     __tablename__ = "agent_supervisor_states"
     __table_args__ = (

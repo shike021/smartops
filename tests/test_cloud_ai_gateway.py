@@ -9,6 +9,43 @@ from cloud.backend.app.services.ai_gateway import (
 )
 
 
+def test_cloud_ai_prompt_plans_execution_task_without_commands() -> None:
+    captured: dict[str, object] = {}
+
+    def transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
+        captured["payload"] = payload
+        return {
+            "outcome": "planned",
+            "asset_id": "asset_nginx_1",
+            "objective": "验证生产区 Nginx 主站配置完整性",
+            "details": ["读取配置状态", "运行受控配置检测", "记录验证结果"],
+            "playbook_id": "nginx_config_test",
+        }
+
+    provider = OpenAICompatibleCloudAIProvider(
+        OpenAICompatibleCloudAIConfig(endpoint="https://provider.example/v1", api_key="secret", model="ops-model"),
+        transport=transport,
+    )
+    result = provider.analyze(
+        {
+            "task_description": "检查生产区 Nginx 主站配置",
+            "resolved_asset_id": None,
+            "asset_catalog": [{"asset_id": "asset_nginx_1", "asset_type": "nginx"}],
+            "playbook_catalog": [{"playbook_id": "nginx_config_test", "asset_types": ["nginx"]}],
+        },
+        workload="execution_task_planning",
+    )
+
+    payload = captured["payload"]
+    assert isinstance(payload, dict)
+    messages = payload["messages"]
+    assert isinstance(messages, list)
+    assert "registered Playbook" in messages[0]["content"]
+    assert "Never return shell commands" in messages[0]["content"]
+    assert "unsupported" in messages[0]["content"]
+    assert result["asset_id"] == "asset_nginx_1"
+
+
 @pytest.mark.parametrize(
     ("confidence", "expected"),
     [

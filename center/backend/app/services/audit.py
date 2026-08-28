@@ -170,6 +170,7 @@ def _infer_object(payload: dict[str, Any]) -> tuple[str | None, Any | None]:
         ("job_id", "collection_job"),
         ("report_id", "weekly_report"),
         ("incident_id", "incident"),
+        ("execution_task_id", "execution_task"),
         ("channel_id", "im_channel"),
         ("license_id", "license"),
     ):

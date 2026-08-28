@@ -65,7 +65,12 @@ def list_playbook_metadata(playbook_root: Path | None = None) -> list[dict[str, 
             playbook = load_playbook(raw, verify_signature=_verify_dev_signature)
         except PlaybookError:
             continue
-        rendered_commands = playbook.render_commands({name: schema.default or "" for name, schema in playbook.params.items()})
+        rendered_commands = playbook.render_commands(
+            {
+                name: schema.default or ("example.com" if schema.type == "network_target" else "")
+                for name, schema in playbook.params.items()
+            }
+        )
         is_read_only = all(_is_read_only_command(command) for command in rendered_commands)
         items.append(
             {
@@ -120,7 +125,7 @@ def _verify_dev_signature(payload: dict[str, object], signature: str) -> bool:
 
 def _is_read_only_command(command: str) -> bool:
     normalized = command.strip()
-    read_only_prefixes = ("command -v ", "tail ", "journalctl ", "cat ", "grep ")
+    read_only_prefixes = ("command -v ", "tail ", "journalctl ", "cat ", "grep ", "ping ")
     read_only_exact = {"nginx -t"}
     read_only_contains = (" validate ", " is-active ", " status ")
     if normalized in read_only_exact:

@@ -54,6 +54,31 @@ def test_each_component_has_exactly_one_alembic_head(component: str) -> None:
     assert len(heads) == 1, f"{component} Alembic migration graph has multiple heads: {heads}"
 
 
+def test_execution_tasks_migration_creates_durable_task_table(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'execution-tasks.db'}"
+
+    _upgrade("center", database_url)
+
+    inspector = inspect(create_engine(database_url))
+    assert "execution_tasks" in inspector.get_table_names()
+    assert {
+        "execution_task_id",
+        "idempotency_key",
+        "description",
+        "asset_id",
+        "asset_resolution",
+        "objective",
+        "details",
+        "playbook_id",
+        "risk_level",
+        "status",
+        "approval_request_id",
+        "agent_session_id",
+        "created_at",
+        "updated_at",
+    } == {item["name"] for item in inspector.get_columns("execution_tasks")}
+
+
 def test_diagnosis_supervisor_migration_upgrades_and_downgrades(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'diagnosis-supervisor.db'}"
     _upgrade_center_revision(database_url, "a6c2e7f9d401")

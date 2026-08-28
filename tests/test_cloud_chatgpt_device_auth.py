@@ -280,6 +280,47 @@ def test_codex_provider_rejects_invalid_compatibility_envelope(payload: dict[str
     assert captured.value.retryable is False
 
 
+def test_codex_provider_retries_one_invalid_structured_response_and_counts_usage() -> None:
+    class RetryRuntime(FakeCodexRuntime):
+        def analyze(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, int | None]]:
+            self.calls.append(kwargs)
+            if len(self.calls) == 1:
+                return {"payload_json": "not-json"}, {
+                    "prompt_tokens": 3,
+                    "completion_tokens": 2,
+                    "total_tokens": 5,
+                }
+            decision = {
+                "summary": "重试后返回有效结构",
+                "severity": "medium",
+                "confidence": 0.8,
+                "possible_causes": [],
+                "evidence": [],
+                "suggested_actions": [],
+                "recommended_playbooks": [],
+                "needs_action": False,
+                "requested_observation": None,
+            }
+            return {"payload_json": json.dumps(decision, ensure_ascii=False)}, {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "total_tokens": 18,
+            }
+
+    runtime = RetryRuntime()
+    provider = CodexAppServerCloudAIProvider(runtime, "gpt-5.6-terra")
+
+    result, usage = provider.analyze_with_usage(
+        {"incident_id": "incident-retry"},
+        workload="incident_diagnosis",
+        strict_validation=True,
+    )
+
+    assert len(runtime.calls) == 2
+    assert result["summary"] == "重试后返回有效结构"
+    assert usage == {"prompt_tokens": 14, "completion_tokens": 9, "total_tokens": 23}
+
+
 def test_device_model_allows_distinct_reasoning_and_service_tier_variants(monkeypatch) -> None:
     runtime = FakeCodexRuntime()
     runtime.state = "authenticated"

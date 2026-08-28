@@ -1,9 +1,10 @@
 """Stage 3 模型输出合同 —— 云端和本地双重 Pydantic 校验。
 
-这三个 workload 对应后续的总控、诊断和交互 Agent：
+这些 workload 对应总控、诊断、交互和执行任务规划：
 - ops_supervisor: SupervisorDecision（委派/完成/阻断）
 - incident_diagnosis: DiagnosisResult（根因分析、建议操作、推荐 Playbook）
 - operator_interaction: InteractionDecision（回复/升级/澄清）
+- execution_task_planning: ExecutionTaskPlan（选择资产和已注册 Playbook，生成任务草稿）
 
 关键约束：
 - 模型不能输出命令文本、审批结论或用户角色。
@@ -14,7 +15,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -28,6 +29,7 @@ AgentWorkload = Literal[
     "ops_supervisor",
     "incident_diagnosis",
     "operator_interaction",
+    "execution_task_planning",
 ]
 
 # ---------------------------------------------------------------------------
@@ -182,6 +184,45 @@ class InteractionDecision(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# execution_task_planning workload: ExecutionTaskPlan
+# ---------------------------------------------------------------------------
+
+
+TaskDetail = Annotated[str, Field(min_length=1, max_length=500)]
+
+
+class ExecutionTaskPlan(BaseModel):
+    """AI 生成的只读任务草稿。
+
+    模型只能从 Center 提供的资产和 Playbook 目录中选择标识，不能输出命令、
+    参数、审批结论或凭据；Center 会再次验证目录归属和资产类型兼容性。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["planned", "unsupported"]
+    asset_id: str | None = Field(default=None, min_length=1, max_length=128)
+    objective: str = Field(min_length=1, max_length=1000)
+    details: list[TaskDetail] = Field(min_length=1, max_length=10)
+    playbook_id: str | None = Field(default=None, min_length=1, max_length=128)
+    reason: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_outcome(self) -> "ExecutionTaskPlan":
+        if self.outcome == "planned":
+            if not self.asset_id or not self.playbook_id:
+                raise ValueError("planned execution task requires asset_id and playbook_id")
+            if self.reason:
+                raise ValueError("planned execution task must not include reason")
+            return self
+        if self.playbook_id is not None:
+            raise ValueError("unsupported execution task must not select a Playbook")
+        if not self.reason:
+            raise ValueError("unsupported execution task requires reason")
+        return self
+
+
+# ---------------------------------------------------------------------------
 # AgentModelRequest / AgentModelResponse 包装
 # ---------------------------------------------------------------------------
 
@@ -212,7 +253,7 @@ class AgentModelResponse(BaseModel):
 
     workload: AgentWorkload
     request_id: str = Field(max_length=64)
-    decision: SupervisorDecision | DiagnosisResult | InteractionDecision
+    decision: SupervisorDecision | DiagnosisResult | InteractionDecision | ExecutionTaskPlan
     usage: dict[str, int] = Field(default_factory=dict)
 
     @field_validator("usage")

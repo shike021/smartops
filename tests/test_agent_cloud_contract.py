@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from aiops_common.agent_contracts import AgentModelResponse, DiagnosisResult
+from aiops_common.agent_contracts import AgentModelResponse, DiagnosisResult, ExecutionTaskPlan
 from center.backend.app.agents.model_client import ManagedAgentModelClient
 from cloud.backend.app import main as cloud_main
 from cloud.backend.app.db.session import (
@@ -50,7 +50,16 @@ def _cloud_client(monkeypatch, *, invalid_agent_response: bool = False):
         if "provider_test" in context:
             return {"summary": "测试成功", "severity": "low", "confidence": 0.9}
         calls.append(payload)
-        decision = {"summary": "缺少必要字段"} if invalid_agent_response else _diagnosis_decision()
+        if "You plan one controlled SmartOps execution task" in payload["messages"][0]["content"]:
+            decision = {
+                "outcome": "planned",
+                "asset_id": "asset_caddy",
+                "objective": "验证 Caddy 配置完整性",
+                "details": ["运行受控配置检测", "记录验证结果"],
+                "playbook_id": "caddy_config_test",
+            }
+        else:
+            decision = {"summary": "缺少必要字段"} if invalid_agent_response else _diagnosis_decision()
         return {
             "choices": [{"message": {"content": decision}}],
             "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
@@ -150,6 +159,31 @@ def test_agent_request_round_trips_through_cloud_typed_contract(monkeypatch) -> 
         response_type=DiagnosisResult,
     )
     assert decision.summary == "Nginx 配置存在异常"
+
+
+def test_execution_task_plan_round_trips_through_cloud_typed_contract(monkeypatch) -> None:
+    client, token, _calls = _cloud_client(monkeypatch)
+    response = client.post(
+        "/api/cloud/ai/analyze",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "workload": "execution_task_planning",
+            "request_id": "req_execution_plan_1",
+            "schema_version": "v1",
+            "context": {
+                "task_description": "检查 Caddy 配置",
+                "resolved_asset_id": "asset_caddy",
+                "asset_catalog": [{"asset_id": "asset_caddy", "asset_type": "caddy"}],
+                "playbook_catalog": [{"playbook_id": "caddy_config_test", "asset_types": ["caddy"]}],
+            },
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    envelope = AgentModelResponse.model_validate(response.json())
+    plan = ExecutionTaskPlan.model_validate(envelope.decision.model_dump(mode="python"))
+    assert plan.asset_id == "asset_caddy"
+    assert plan.playbook_id == "caddy_config_test"
 
 
 def test_agent_request_id_cannot_be_replayed_with_different_context(monkeypatch) -> None:

@@ -27,6 +27,7 @@ _WORKLOAD_RESPONSE_MAP: dict[str, str] = {
     "ops_supervisor": "SupervisorDecision",
     "incident_diagnosis": "DiagnosisResult",
     "operator_interaction": "InteractionDecision",
+    "execution_task_planning": "ExecutionTaskPlan",
 }
 
 

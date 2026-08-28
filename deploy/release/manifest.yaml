@@ -24,6 +24,7 @@ include:
   - playbooks/nginx/nginx_reload.yaml
   - playbooks/caddy/caddy_config_test.yaml
   - playbooks/caddy/caddy_reload.yaml
+  - playbooks/network/host_ping_check.yaml
   - deploy/release/README.md
   - deploy/release/manifest.yaml
   - deploy/release/license_public_key.pem

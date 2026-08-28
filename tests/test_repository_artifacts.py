@@ -500,6 +500,7 @@ def test_online_release_manifest_declares_all_commercial_v1_artifacts() -> None:
         "playbooks/nginx/nginx_reload.yaml",
         "playbooks/caddy/caddy_config_test.yaml",
         "playbooks/caddy/caddy_reload.yaml",
+        "playbooks/network/host_ping_check.yaml",
         "deploy/release/README.md",
         "deploy/release/manifest.yaml",
         "deploy/release/license_public_key.pem",
@@ -547,6 +548,7 @@ def test_online_release_packaging_script_builds_expected_tarball(tmp_path) -> No
         "smartops-commercial-v1/playbooks/nginx/nginx_reload.yaml",
         "smartops-commercial-v1/playbooks/caddy/caddy_config_test.yaml",
         "smartops-commercial-v1/playbooks/caddy/caddy_reload.yaml",
+        "smartops-commercial-v1/playbooks/network/host_ping_check.yaml",
         "smartops-commercial-v1/deploy/release/README.md",
         "smartops-commercial-v1/deploy/release/manifest.yaml",
         "smartops-commercial-v1/deploy/release/license_public_key.pem",
@@ -1095,6 +1097,40 @@ def test_center_navigation_matches_product_information_architecture() -> None:
     assert (ROOT / "center/frontend/src/settings/SystemSettings.tsx").exists()
 
 
+def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
+    main = (ROOT / "center/frontend/src/main.tsx").read_text()
+    page_path = ROOT / "center/frontend/src/execution/ExecutionCenter.tsx"
+
+    assert "label: '执行中心'" in main
+    assert page_path.exists()
+    source = page_path.read_text()
+    for required in (
+        "/api/execution-tasks",
+        "/api/approvals",
+        "/api/action-runs",
+        "AutoComplete",
+        "asset_ref",
+        "目标资产（可选）",
+        "任务描述",
+        "提交任务",
+        "批准并执行",
+        "拒绝任务",
+        "execution-chat-shell",
+        "execution-chat-history",
+        "execution-chat-thread",
+        "execution-chat-composer",
+        "execution-message-user",
+        "execution-message-assistant",
+        "标准输出",
+        "验证结果",
+        "window.setTimeout",
+    ):
+        assert required in source
+
+    assert "提交后由 AI 生成任务目标和任务详情" not in source
+    assert "title={generatedTask ? '任务已生成' : '新建任务'}" not in source
+
+
 def test_center_user_management_is_a_real_role_aware_feature_page() -> None:
     main = (ROOT / "center/frontend/src/main.tsx").read_text()
     page_path = ROOT / "center/frontend/src/users/UserManagement.tsx"
@@ -1382,11 +1418,12 @@ def test_center_initial_load_failures_identify_the_affected_module_and_endpoint(
 
 def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
     source = (ROOT / "center/frontend/src/main.tsx").read_text()
+    execution_source = (ROOT / "center/frontend/src/execution/ExecutionCenter.tsx").read_text()
 
     for required in (
-        "故障类别：网关连接异常",
-        "可能原因：反向代理无法连接本地中心后端服务",
-        "建议处理：检查中心后端服务状态",
+        "故障类别：上游服务异常",
+        "可能原因：本地中心连接的 Cloud 或其他上游服务返回异常",
+        "建议处理：检查具体操作提示及中心后端日志",
         "故障类别：服务内部异常",
         "建议处理：检查本地中心后端日志",
         "网络连接失败：浏览器无法连接本地中心服务",
@@ -1396,6 +1433,9 @@ def test_center_error_tips_include_a_safe_diagnostic_summary() -> None:
         "资产仍关联巡检日志",
     ):
         assert required in source
+
+    assert "Cloud 托管 AI 任务规划" in source
+    assert "setIdempotencyKey(newIdempotencyKey())" in execution_source
 
 
 def test_center_frontend_optimizes_hashed_assets_for_remote_delivery() -> None:

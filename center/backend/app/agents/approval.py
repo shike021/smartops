@@ -292,6 +292,12 @@ def _build_approval_snapshot(request: ApprovalAgentRequest) -> ApprovalSnapshot:
     )
 
 
+def build_approval_snapshot(request: ApprovalAgentRequest) -> ApprovalSnapshot:
+    """Public snapshot builder for non-Agent approval producers."""
+
+    return _build_approval_snapshot(request)
+
+
 def _resolve_playbook_path(playbook_id: str) -> Path:
     """查找 Playbook 文件路径，供快照哈希计算使用。"""
     root = Path(__file__).resolve().parents[4] / "playbooks"

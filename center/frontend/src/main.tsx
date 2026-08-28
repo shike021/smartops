@@ -42,6 +42,7 @@ import {
   RefreshCcw,
   Server,
   Settings2,
+  SquareTerminal,
   LogOut,
   ShieldCheck,
   UsersRound,
@@ -59,12 +60,13 @@ import { ApprovalCenter, EventCenter } from './events/EventApprovalManagement';
 import type { ActionRunRow, ApprovalRow, IncidentRow } from './events/EventApprovalManagement';
 import { UserManagement } from './users/UserManagement';
 import { MessageIntegration } from './im/MessageIntegration';
+import { ExecutionCenter } from './execution/ExecutionCenter';
 import { CommandHero, MetricCard } from './overview/OverviewSummary';
 import { formatChinaTime } from './time';
 import './styles.css';
 
 type CountMap = Record<string, number>;
-type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
+type CenterSection = 'overview' | 'assets' | 'credentials' | 'collection' | 'execution' | 'incidents' | 'approvals' | 'audit' | 'reports' | 'im' | 'notifications' | 'license' | 'users' | 'settings';
 type ModalKey = 'asset' | 'collection' | 'approval' | 'im' | 'directIm' | 'directBinding' | 'license' | null;
 type AuthUser = { username: string; role: 'system_admin' | 'operations_user'; role_label: string };
 type LoginValues = { username: string; password: string };
@@ -286,6 +288,7 @@ const centerSectionText: Record<CenterSection, string> = {
   assets: '资产管理',
   credentials: '账号凭据',
   collection: '巡检任务',
+  execution: '执行中心',
   incidents: '事件中心',
   approvals: '工单审批',
   audit: '操作历史',
@@ -529,6 +532,7 @@ function App() {
               { key: 'assets', icon: <Server size={17} />, label: '资产管理' },
               { key: 'credentials', icon: <KeyRound size={17} />, label: '账号凭据' },
               { key: 'collection', icon: <Database size={17} />, label: '巡检任务' },
+              { key: 'execution', icon: <SquareTerminal size={17} />, label: '执行中心' },
               { key: 'incidents', icon: <Bell size={17} />, label: '事件中心' },
               { key: 'approvals', icon: <CheckCircle2 size={17} />, label: '工单审批' },
               { key: 'audit', icon: <FileClock size={17} />, label: '操作历史' },
@@ -575,6 +579,7 @@ function App() {
               setDetail,
               copyText,
               runAction,
+              refreshData,
               openApprovalModal,
               role: currentUser.role,
               roleLabel: currentUser.role_label,
@@ -759,6 +764,7 @@ type RenderContext = {
   setDetail: (detail: { title: string; content: React.ReactNode }) => void;
   copyText: (text: string, labelText?: string) => Promise<void>;
   runAction: (successMessage: string, action: () => Promise<unknown>, refresh?: boolean) => Promise<unknown>;
+  refreshData: () => Promise<void>;
   openApprovalModal: (incident: IncidentRow) => void;
   role: AuthUser['role'];
   roleLabel: string;
@@ -781,6 +787,8 @@ function renderCenterSection(ctx: RenderContext) {
       return renderCredentialSection(ctx);
     case 'collection':
       return renderCollection(ctx);
+    case 'execution':
+      return renderExecutionCenter(ctx);
     case 'incidents':
       return renderIncidentSection(ctx);
     case 'approvals':
@@ -1057,6 +1065,10 @@ function renderCollection(ctx: RenderContext) {
     request={apiJson}
     runAction={ctx.runAction}
   />;
+}
+
+function renderExecutionCenter(ctx: RenderContext) {
+  return <ExecutionCenter assets={ctx.payload.assets} approvals={ctx.payload.approvals} actionRuns={ctx.payload.actionRuns} role={ctx.role} loading={ctx.loading} request={apiJson} onCreated={ctx.refreshData} />;
 }
 
 function renderIncidentSection(ctx: RenderContext) {
@@ -1433,6 +1445,8 @@ function CenterLogin({ form, loading, error, onFinish }: { form: FormInstance<Lo
 }
 
 function toCustomerError(detail: string, status?: number) {
+  if (detail.includes('Cloud 托管 AI 任务规划') || detail.includes('Cloud 返回的 AI 任务规划')) return detail;
+  if (detail.includes('AI 返回的任务规划') || detail.includes('任务参数未通过受控 Playbook 校验')) return detail;
   if (detail.includes('AI provider is not configured')) return '托管 AI 服务未启用：请联系 SmartOps 云授权后台开通后再进行事件分析。';
   if (detail.includes('asset has no SSH credential')) return '资产未绑定 SSH 凭据：请先在资产详情的“账号凭据”页签绑定可用凭据，再执行测试、采集或 Playbook。';
   if (detail.includes('凭据已绑定资产，无法删除')) return '凭据仍绑定资产，不能删除。请先在对应资产的“账号凭据”页签解除全部绑定后再删除。';
@@ -1464,7 +1478,7 @@ function httpFailureDiagnostic(status: number) {
   if (status === 422) return '请求失败：422；故障类别：数据校验未通过；可能原因：提交内容缺少必填字段或字段格式不正确。建议处理：检查表单中标记的字段后重试。';
   if (status === 429) return '请求失败：429；故障类别：请求过于频繁；可能原因：短时间内重复提交或服务限流。建议处理：等待片刻后重试，避免重复点击。';
   if (status === 500) return '请求失败：500；故障类别：服务内部异常；可能原因：本地中心后端处理请求时发生异常。建议处理：检查本地中心后端日志，并记录本提示中的模块和接口信息。';
-  if (status === 502) return '请求失败：502；故障类别：网关连接异常；可能原因：反向代理无法连接本地中心后端服务，服务可能正在重启或不可用。建议处理：检查中心后端服务状态，等待服务恢复后刷新页面。';
+  if (status === 502) return '请求失败：502；故障类别：上游服务异常；可能原因：本地中心连接的 Cloud 或其他上游服务返回异常。建议处理：检查具体操作提示及中心后端日志，确认上游服务状态。';
   if (status === 503) return '请求失败：503；故障类别：服务暂不可用；可能原因：中心服务正在启动、维护或资源不足。建议处理：稍后刷新页面；若持续出现，请检查服务状态和资源使用情况。';
   if (status >= 500) return `请求失败：${status}；故障类别：服务端异常；可能原因：本地中心服务暂时无法处理请求。建议处理：检查本地中心服务日志后重试。`;
   return `请求失败：${status}；故障类别：接口调用异常；建议处理：刷新页面后重试，若持续出现请记录模块和接口信息。`;

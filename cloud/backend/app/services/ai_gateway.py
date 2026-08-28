@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from aiops_common.agent_contracts import (
     AgentWorkload,
     DiagnosisResult,
+    ExecutionTaskPlan,
     InteractionDecision,
     SupervisorDecision,
 )
@@ -20,10 +21,11 @@ from aiops_common.diagnosis_instructions import diagnosis_system_prompt
 CloudAITransport = Callable[[str, dict[str, str], dict[str, Any], int], dict[str, Any]]
 
 # 每个 workload 对应的 Pydantic 校验模型
-_WORKLOAD_RESPONSE_TYPE: dict[AgentWorkload, type[SupervisorDecision | DiagnosisResult | InteractionDecision]] = {
+_WORKLOAD_RESPONSE_TYPE: dict[AgentWorkload, type[SupervisorDecision | DiagnosisResult | InteractionDecision | ExecutionTaskPlan]] = {
     "ops_supervisor": SupervisorDecision,
     "incident_diagnosis": DiagnosisResult,
     "operator_interaction": InteractionDecision,
+    "execution_task_planning": ExecutionTaskPlan,
 }
 
 _CODEX_PAYLOAD_FIELD = "payload_json"
@@ -209,38 +211,63 @@ class CodexAppServerCloudAIProvider:
                 + "do not add fields that are not declared by the schema:\n"
                 + workload_schema
             )
-        try:
-            payload, usage = self.runtime.analyze(
-                model=self.model,
-                context=context,
-                workload=workload,
-                output_schema=response_schema,
-                instructions=instructions,
-                timeout_seconds=self.timeout_seconds,
-                reasoning_effort=self.reasoning_effort,
-                service_tier=self.service_tier,
-            )
-        except CodexAppServerError as exc:
-            raise CloudAIProviderError(
-                exc.detail,
-                retryable=exc.retryable,
-                category=exc.category,
-            ) from exc
-        if skip_validation:
-            return normalize_cloud_ai_analysis(payload), usage
-        payload = _unwrap_codex_output_envelope(payload)
-        return (
-            _parse_and_validate(
-                payload,
-                workload,
-                strict_validation=strict_validation,
-                context=context,
-            ),
-            usage,
-        )
+        aggregate_usage: dict[str, int | None] = {
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+        }
+        for attempt in range(2):
+            try:
+                payload, usage = self.runtime.analyze(
+                    model=self.model,
+                    context=context,
+                    workload=workload,
+                    output_schema=response_schema,
+                    instructions=instructions,
+                    timeout_seconds=self.timeout_seconds,
+                    reasoning_effort=self.reasoning_effort,
+                    service_tier=self.service_tier,
+                )
+            except CodexAppServerError as exc:
+                raise CloudAIProviderError(
+                    exc.detail,
+                    retryable=exc.retryable,
+                    category=exc.category,
+                ) from exc
+            aggregate_usage = _sum_usage(aggregate_usage, usage)
+            if skip_validation:
+                return normalize_cloud_ai_analysis(payload), aggregate_usage
+            try:
+                decision = _parse_and_validate(
+                    _unwrap_codex_output_envelope(payload),
+                    workload,
+                    strict_validation=strict_validation,
+                    context=context,
+                )
+                return decision, aggregate_usage
+            except CloudAIProviderError as exc:
+                if attempt == 0 and exc.category == "upstream_response_invalid":
+                    continue
+                raise
+        raise AssertionError("unreachable structured response retry state")
 
     def audit_metadata(self) -> dict[str, str]:
         return {"provider": "codex_app_server", "model_alias": self.model}
+
+
+def _sum_usage(
+    aggregate: dict[str, int | None],
+    current: dict[str, int | None],
+) -> dict[str, int | None]:
+    summed: dict[str, int | None] = {}
+    for key in aggregate:
+        value = current.get(key)
+        summed[key] = (
+            (aggregate.get(key) or 0) + value
+            if isinstance(value, int) and not isinstance(value, bool)
+            else aggregate.get(key)
+        )
+    return summed
 
 
 def _unwrap_codex_output_envelope(payload: dict[str, Any]) -> dict[str, Any]:
@@ -304,6 +331,17 @@ def _system_prompt(workload: AgentWorkload) -> str:
             "request a secret, or provide an execution command. Explain that changes must use "
             "SmartOps explicit, audited commands and approval."
         )
+    if workload == "execution_task_planning":
+        return (
+            f"{base}\n"
+            "You plan one controlled SmartOps execution task. Return outcome=planned only when one registered "
+            "Playbook in playbook_catalog actually performs the requested task. For planned results, select exactly "
+            "one asset_id from asset_catalog and exactly one compatible Playbook. If resolved_asset_id is present, "
+            "use that exact asset and do not replace it. If no listed Playbook actually supports the request, return "
+            "outcome=unsupported, playbook_id=null, a clear reason, and do not invent a capability. Generate a concise "
+            "objective and ordered task details in Simplified Chinese. Never return shell commands, Playbook parameters, "
+            "credentials, approval decisions, or identifiers absent from the supplied catalogs."
+        )
     return base
 
 
@@ -347,8 +385,55 @@ def _parse_and_validate(
                     "managed AI diagnosis quality validation failed",
                     retryable=False,
                 ) from exc
+        if strict_validation and workload == "execution_task_planning":
+            try:
+                _validate_execution_task_plan(result, context or {})
+            except CloudAIProviderError:
+                raise
+            except Exception as exc:
+                raise CloudAIProviderError(
+                    "managed AI execution task quality validation failed",
+                    retryable=False,
+                ) from exc
         return result
     return normalize_cloud_ai_analysis(payload)
+
+
+def _validate_execution_task_plan(decision: dict[str, Any], context: dict[str, Any]) -> None:
+    from aiops_common.safe_text import assert_no_secret_material
+
+    assert_no_secret_material(decision, path="execution_task_plan")
+    assets = {
+        str(item.get("asset_id")): item
+        for item in (context.get("asset_catalog") or [])
+        if isinstance(item, dict) and item.get("asset_id")
+    }
+    playbooks = {
+        str(item.get("playbook_id")): item
+        for item in (context.get("playbook_catalog") or [])
+        if isinstance(item, dict) and item.get("playbook_id")
+    }
+    asset_id = str(decision.get("asset_id") or "")
+    playbook_id = str(decision.get("playbook_id") or "")
+    outcome = str(decision.get("outcome") or "")
+    asset = assets.get(asset_id) if asset_id else None
+    playbook = playbooks.get(playbook_id) if playbook_id else None
+    if asset_id and asset is None:
+        raise CloudAIProviderError("execution task selected an unknown asset", retryable=False)
+    resolved_asset_id = context.get("resolved_asset_id")
+    if resolved_asset_id and asset_id and asset_id != str(resolved_asset_id):
+        raise CloudAIProviderError("execution task replaced the resolved asset", retryable=False)
+    if outcome == "unsupported":
+        if playbook_id:
+            raise CloudAIProviderError("unsupported execution task selected a Playbook", retryable=False)
+        return
+    if asset is None:
+        raise CloudAIProviderError("execution task selected an unknown asset", retryable=False)
+    if playbook is None:
+        raise CloudAIProviderError("execution task selected an unknown Playbook", retryable=False)
+    supported_types = {str(value) for value in (playbook.get("asset_types") or [])}
+    if str(asset.get("asset_type") or "") not in supported_types:
+        raise CloudAIProviderError("execution task selected an incompatible Playbook", retryable=False)
 
 
 def _validate_diagnosis_quality(decision: dict[str, Any], context: dict[str, Any]) -> None:
