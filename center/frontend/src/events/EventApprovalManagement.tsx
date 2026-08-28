@@ -39,6 +39,10 @@ export type ApprovalRow = {
   approval_group: string;
   params: Record<string, unknown>;
   public_approval_token?: string;
+  plan_id?: string | null;
+  plan_hash?: string | null;
+  policy_version?: string | null;
+  policy_hash?: string | null;
 };
 
 export type ActionRunRow = {
@@ -49,6 +53,11 @@ export type ActionRunRow = {
   stderr?: string | null;
   exit_code?: number | null;
   verification_result?: { status: string; summary: string; checks: Array<{ name: string; status: string; message: string }> };
+  session_id?: string | null;
+  plan_id?: string | null;
+  grant_id?: string | null;
+  result_summary?: { status?: string; check_count?: number; filesystems?: Array<Record<string, string>> };
+  output_redacted?: boolean;
 };
 
 type SharedProps = {

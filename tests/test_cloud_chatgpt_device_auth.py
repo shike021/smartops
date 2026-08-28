@@ -696,26 +696,25 @@ def test_device_auth_migration_preserves_existing_models(tmp_path: Path) -> None
         assert connection.execute(text("SELECT service_tier FROM ai_models WHERE model_id = 'existing'" )).scalar_one() is None
 
 
-def test_cloud_ui_and_container_expose_device_login_without_persistent_credentials() -> None:
+def test_cloud_product_ui_and_container_keep_codex_runtime_out_of_cloud() -> None:
     root = Path(__file__).resolve().parents[1]
     ui = (root / "cloud/frontend/src/ModelManagement.tsx").read_text()
     dockerfile = (root / "cloud/backend/Dockerfile").read_text()
     cloud_compose = (root / "deploy/docker-compose/docker-compose.cloud.yaml").read_text()
 
-    assert "ChatGPT 网页验证（设备码）" in ui
-    assert "/api/cloud/ai/chatgpt/device-login" in ui
-    assert "/api/cloud/ai/chatgpt/status" in ui
-    assert "/api/cloud/ai/chatgpt/models" in ui
-    assert "推理强度" in ui
-    assert "服务速度档位" in ui
+    assert "ChatGPT 网页验证（设备码）" not in ui
+    assert "/api/cloud/ai/chatgpt/device-login" not in ui
+    assert "/api/cloud/ai/chatgpt/status" not in ui
+    assert "/api/cloud/ai/chatgpt/models" not in ui
+    assert "Cloud 仅保存加密 API Key 并中转模型请求" in ui
     assert "refreshOnFailure: true" in ui
-    assert "Codex 协议不兼容" in ui
+    assert "Codex 协议不兼容" not in ui
     assert "const [testingModelId, setTestingModelId] = useState<string | null>(null);" in ui
     assert "setTestingModelId(model.model_id);" in ui
     assert "loading={testingModelId === row.model_id}" in ui
     assert "working && testingModelId !== row.model_id" in ui
     assert "loading={working} disabled={!row.enabled}" not in ui
-    assert "@openai/codex@" in dockerfile
-    assert "SMARTOPS_CLOUD_CODEX_HOME" in cloud_compose
-    assert "/run/smartops-codex" in cloud_compose
-    assert "tmpfs:" in cloud_compose
+    assert "@openai/codex@" not in dockerfile
+    assert "SMARTOPS_CLOUD_CODEX_HOME" not in cloud_compose
+    assert "SMARTOPS_CODEX_BINARY" not in cloud_compose
+    assert "/run/smartops-codex" not in cloud_compose

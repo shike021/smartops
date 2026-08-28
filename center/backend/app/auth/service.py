@@ -18,7 +18,15 @@ from center.backend.app.models import AuthSession, User
 CENTER_SESSION_COOKIE = "smartops_center_session"
 ROLE_LABELS = {"system_admin": "系统管理员", "operations_user": "运维人员"}
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-_PUBLIC_PATHS = {"/health", "/api/auth/login", "/api/license/activate", "/api/license/activate-key", "/api/internal/im/direct-messages"}
+_PUBLIC_PATHS = {
+    "/health",
+    "/api/auth/login",
+    "/api/license/activate",
+    "/api/license/activate-key",
+    "/api/internal/im/direct-messages",
+    "/api/internal/codex-mcp",
+    "/api/internal/codex-cloud/v1/responses",
+}
 _OPERATIONS_WRITE_PREFIXES = (
     "/api/assets",
     "/api/asset-platforms",

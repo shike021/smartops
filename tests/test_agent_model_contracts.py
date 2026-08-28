@@ -614,6 +614,7 @@ class TestAgentWorkload:
             "incident_diagnosis",
             "operator_interaction",
             "execution_task_planning",
+            "execution_risk_assessment",
         }
 
 

@@ -164,6 +164,28 @@ def test_execute_phase_transport_failure_is_isolated_as_uncertain(monkeypatch) -
         assert session.get(AssetActionLease, "asset_worker").state == "uncertain"
 
 
+def test_delayed_action_message_does_not_execute_an_already_uncertain_action(monkeypatch) -> None:
+    import center.backend.app.worker.actions as actions
+
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        _seed_action(session)
+        session.get(ActionRun, "act_worker").status = "uncertain"
+        session.commit()
+
+    monkeypatch.setattr(
+        actions,
+        "_build_playbook_executor",
+        lambda *_args, **_kwargs: pytest.fail("uncertain action must not execute"),
+    )
+
+    assert run_action_task_worker("act_worker", session_factory=session_factory) == {
+        "action_run_id": "act_worker",
+        "status": "uncertain",
+    }
+
+
 def test_persisted_naive_sqlite_lease_timestamp_is_compared_as_utc() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
@@ -187,5 +209,38 @@ def test_persisted_naive_sqlite_lease_timestamp_is_compared_as_utc() -> None:
             )
         )
         session.commit()
+        with pytest.raises(ValueError, match="is locked"):
+            _acquire_asset_leases(session, "act_contender", ["asset_worker"])
+
+
+def test_uncertain_lease_never_expires_until_manual_reconciliation() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with session_factory() as session:
+        session.add_all(
+            [
+                ActionRun(
+                    action_run_id="act_uncertain_owner",
+                    approval_request_id="apr_owner",
+                    status="uncertain",
+                ),
+                AssetActionLease(
+                    asset_id="asset_worker",
+                    action_run_id="act_uncertain_owner",
+                    lease_token="uncertain-token",
+                    fence_token=1,
+                    state="uncertain",
+                    expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+                    heartbeat_at=datetime.now(timezone.utc) - timedelta(days=1),
+                ),
+                ActionRun(
+                    action_run_id="act_contender",
+                    approval_request_id="apr_contender",
+                    status="running",
+                ),
+            ]
+        )
+        session.commit()
+
         with pytest.raises(ValueError, match="is locked"):
             _acquire_asset_leases(session, "act_contender", ["asset_worker"])

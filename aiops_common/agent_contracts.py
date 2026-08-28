@@ -30,6 +30,7 @@ AgentWorkload = Literal[
     "incident_diagnosis",
     "operator_interaction",
     "execution_task_planning",
+    "execution_risk_assessment",
 ]
 
 # ---------------------------------------------------------------------------
@@ -200,12 +201,13 @@ class ExecutionTaskPlan(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    outcome: Literal["planned", "unsupported"]
+    outcome: Literal["planned", "unsupported", "clarification"]
     asset_id: str | None = Field(default=None, min_length=1, max_length=128)
     objective: str = Field(min_length=1, max_length=1000)
     details: list[TaskDetail] = Field(min_length=1, max_length=10)
     playbook_id: str | None = Field(default=None, min_length=1, max_length=128)
     reason: str = Field(default="", max_length=500)
+    clarification_question: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def _validate_outcome(self) -> "ExecutionTaskPlan":
@@ -214,12 +216,44 @@ class ExecutionTaskPlan(BaseModel):
                 raise ValueError("planned execution task requires asset_id and playbook_id")
             if self.reason:
                 raise ValueError("planned execution task must not include reason")
+            if self.clarification_question is not None:
+                raise ValueError("planned execution task must not request clarification")
+            return self
+        if self.outcome == "clarification":
+            if self.playbook_id is not None:
+                raise ValueError("clarification must not select a Playbook")
+            if not self.reason or not self.clarification_question:
+                raise ValueError("clarification requires reason and clarification_question")
             return self
         if self.playbook_id is not None:
             raise ValueError("unsupported execution task must not select a Playbook")
         if not self.reason:
             raise ValueError("unsupported execution task requires reason")
+        if self.clarification_question is not None:
+            raise ValueError("unsupported execution task must not request clarification")
         return self
+
+
+class RiskProposal(BaseModel):
+    """Semantic risk advice. Deterministic Center policy remains authoritative."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    suggested_risk: Literal["R0", "R1", "R2", "R3"]
+    risk_reasons: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        min_length=1,
+        max_length=10,
+    )
+    affected_assets: list[str] = Field(max_length=20)
+    change_scope: str = Field(min_length=1, max_length=500)
+    possible_failures: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        max_length=10
+    )
+    required_approval_role: Literal["operations_user", "system_admin"] | None = None
+    uncertainties: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list,
+        max_length=10,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -253,8 +287,16 @@ class AgentModelResponse(BaseModel):
 
     workload: AgentWorkload
     request_id: str = Field(max_length=64)
-    decision: SupervisorDecision | DiagnosisResult | InteractionDecision | ExecutionTaskPlan
+    decision: (
+        SupervisorDecision
+        | DiagnosisResult
+        | InteractionDecision
+        | ExecutionTaskPlan
+        | RiskProposal
+    )
     usage: dict[str, int] = Field(default_factory=dict)
+    thread_id: str | None = Field(default=None, max_length=128)
+    turn_id: str | None = Field(default=None, max_length=128)
 
     @field_validator("usage")
     @classmethod

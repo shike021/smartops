@@ -39,11 +39,11 @@ SMARTOPS_RAW_LOG_RETENTION_DAYS=30
 
 原始 gzip 日志保存在 Docker 命名卷 `center-raw-logs` 中，只有 `center-worker` 挂载该卷；Backend 和 Scheduler 不应读取或写入客户原始日志。默认原始日志保留策略为 30 天，结构化事件、事件闭环和审计记录不随原始日志一起删除。调整保留天数后应重建 Worker 容器使环境变量生效，并结合磁盘容量与客户数据策略确认取值。
 
-Compose 为 PostgreSQL、Redis、Cloud Backend、Center Backend、Worker、Agent Runtime、`center-agent-actions` 和 Scheduler 配置健康检查，并使用 `restart: unless-stopped`。`center-agent-actions` 只消费 `agent-actions` 队列，用于执行已审批的写操作。服务之间通过 `service_healthy` 等待依赖就绪；Worker、Agent Runtime、Action Worker 和 Scheduler 的健康检查同时验证数据库与 Redis 连通性，不依赖额外端口。部署后检查：
+Compose 为 PostgreSQL、Redis、Cloud Backend、Center Backend、Worker、Agent Runtime、隔离的 `center-codex-runtime`、`center-agent-actions` 和 Scheduler 配置健康检查，并使用 `restart: unless-stopped`。`center-codex-runtime` 使用固定 Codex 版本，不挂载数据库、资产凭据和原始日志，只加入内部网络；Responses 请求先由 Center 校验持久化许可证，再转发 Cloud。`center-agent-actions` 只消费 `agent-actions` 队列，用于执行已审批的写操作。服务之间通过 `service_healthy` 等待依赖就绪；Worker、Agent Runtime、Action Worker 和 Scheduler 的健康检查同时验证数据库与 Redis 连通性，不依赖额外端口。部署后检查：
 
 ```bash
 docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml ps
-docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker center-agent-runtime center-agent-actions
+docker compose --env-file deploy/docker-compose/.env -f deploy/docker-compose/docker-compose.yaml logs --tail=100 center-scheduler center-worker center-agent-runtime center-codex-runtime center-agent-actions
 ```
 
 ## 自动巡检计划与运行历史

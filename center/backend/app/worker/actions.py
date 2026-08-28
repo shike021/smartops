@@ -111,6 +111,8 @@ def _execute_action_run(
     action_run = session.get(ActionRun, action_run_id)
     if action_run is None:
         raise ValueError(f"action run not found: {action_run_id}")
+    if action_run.status != "queued":
+        return {"action_run_id": action_run_id, "status": action_run.status}
     approval = session.get(ApprovalRequestModel, action_run.approval_request_id)
     if approval is None:
         raise ValueError(f"approval request not found: {action_run.approval_request_id}")
@@ -285,8 +287,14 @@ def _acquire_asset_leases(
         # 检查是否已有有效租约
         existing = session.get(AssetActionLease, asset_id)
         if existing is not None:
+            if existing.state == "uncertain":
+                _release_acquired_leases(session, acquired, lease_token)
+                raise ValueError(
+                    f"asset {asset_id} is locked by action {existing.action_run_id}"
+                    " (state=uncertain; manual reconciliation required)"
+                )
             if (
-                existing.state in ("active", "uncertain")
+                existing.state == "active"
                 and _as_utc(existing.expires_at) > now
             ):
                 # 租约仍有效，检查是否可抢占
@@ -361,14 +369,25 @@ def _complete_action_run(
 
     action_run.status = "success" if status == "success" else "failed"
     action_run.ended_at = now
-    action_run.stdout = "\n".join(
-        _format_step_line(step, "stdout") for step in steps if isinstance(step, dict)
-    )
-    action_run.stderr = "\n".join(
-        str(step.get("stderr") or "") for step in steps if isinstance(step, dict)
-    )
+    if action_run.grant_id:
+        action_run.stdout = None
+        action_run.stderr = None
+        action_run.output_redacted = True
+    else:
+        action_run.stdout = "\n".join(
+            _format_step_line(step, "stdout") for step in steps if isinstance(step, dict)
+        )
+        action_run.stderr = "\n".join(
+            str(step.get("stderr") or "") for step in steps if isinstance(step, dict)
+        )
     action_run.exit_code = 0 if status == "success" else 1
-    action_run.verification_result = _build_verification_result(status, steps)
+    action_run.verification_result = _build_verification_result(
+        status,
+        steps,
+        include_details=action_run.grant_id is None,
+    )
+    if action_run.grant_id:
+        action_run.result_summary = _safe_action_result_summary(status, steps)
     session.commit()
 
 
@@ -386,7 +405,16 @@ def _mark_action_uncertain(
     now = datetime.now(timezone.utc)
     action_run.status = "uncertain"
     action_run.ended_at = now
-    action_run.verification_result = _build_verification_result("uncertain", list(summary.get("steps") or []))
+    action_run.verification_result = _build_verification_result(
+        "uncertain",
+        list(summary.get("steps") or []),
+        include_details=action_run.grant_id is None,
+    )
+    if action_run.grant_id:
+        action_run.stdout = None
+        action_run.stderr = None
+        action_run.output_redacted = True
+        action_run.result_summary = {"status": "uncertain", "checks": []}
     for lease in leases:
         if lease.lease_token == lease_token:
             lease.state = "uncertain"
@@ -513,9 +541,18 @@ def _format_step_line(step: dict[str, Any], field: str) -> str:
     return f"$ {command}\n{output}"
 
 
-def _build_verification_result(status: str, steps: list[Any]) -> dict[str, Any]:
+def _build_verification_result(
+    status: str,
+    steps: list[Any],
+    *,
+    include_details: bool = True,
+) -> dict[str, Any]:
     """构建 verification_result，包含每步的检查结果。"""
-    checks = [_step_to_check(step) for step in steps if isinstance(step, dict)]
+    checks = [
+        _step_to_check(step, include_details=include_details)
+        for step in steps
+        if isinstance(step, dict)
+    ]
     passed = sum(1 for check in checks if check["status"] == "success")
     total = len(checks)
     if total == 0:
@@ -527,7 +564,7 @@ def _build_verification_result(status: str, steps: list[Any]) -> dict[str, Any]:
     }
 
 
-def _step_to_check(step: dict[str, Any]) -> dict[str, str]:
+def _step_to_check(step: dict[str, Any], *, include_details: bool = True) -> dict[str, str]:
     command = str(step.get("command") or "")
     exit_code = int(step.get("exit_code") or 0)
     stdout = str(step.get("stdout") or "").strip()
@@ -535,7 +572,38 @@ def _step_to_check(step: dict[str, Any]) -> dict[str, str]:
     return {
         "name": _check_name(command),
         "status": "success" if exit_code == 0 else "failed",
-        "message": _check_message(exit_code, stdout, stderr),
+        "message": (
+            _check_message(exit_code, stdout, stderr)
+            if include_details
+            else ("检查通过" if exit_code == 0 else f"检查失败，退出码 {exit_code}")
+        ),
+    }
+
+
+def _safe_action_result_summary(status: str, steps: list[Any]) -> dict[str, Any]:
+    filesystems: list[dict[str, str]] = []
+    for step in steps:
+        if not isinstance(step, dict) or not str(step.get("command") or "").startswith("df "):
+            continue
+        lines = str(step.get("stdout") or "").splitlines()[1:21]
+        for line in lines:
+            columns = line.split()
+            if len(columns) < 6:
+                continue
+            filesystems.append(
+                {
+                    "filesystem": columns[0][:128],
+                    "size": columns[1][:32],
+                    "used": columns[2][:32],
+                    "available": columns[3][:32],
+                    "use_percent": columns[4][:16],
+                    "mountpoint": columns[-1][:256],
+                }
+            )
+    return {
+        "status": "success" if status == "success" else "failed",
+        "check_count": len([step for step in steps if isinstance(step, dict)]),
+        "filesystems": filesystems,
     }
 
 

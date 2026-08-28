@@ -433,6 +433,11 @@ def approval_to_dict(approval: ApprovalRequest, public_approval_token: str | Non
         "channel_id": approval.channel_id,
         "approval_group": approval.approval_group,
         "params": approval.params or {},
+        "plan_id": approval.plan_id,
+        "plan_hash": approval.plan_hash,
+        "policy_version": approval.policy_version,
+        "policy_hash": approval.policy_hash,
+        "decided_by_user_id": approval.decided_by_user_id,
     }
     if public_approval_token is not None:
         result["public_approval_token"] = public_approval_token
@@ -448,6 +453,12 @@ def action_run_to_dict(action_run: ActionRun) -> dict[str, Any]:
         "stderr": action_run.stderr,
         "exit_code": action_run.exit_code,
         "verification_result": action_run.verification_result or _empty_verification_result(),
+        "session_id": action_run.session_id,
+        "plan_id": action_run.plan_id,
+        "grant_id": action_run.grant_id,
+        "agent_task_id": action_run.agent_task_id,
+        "result_summary": action_run.result_summary or {},
+        "output_redacted": action_run.output_redacted,
     }
 
 

@@ -314,6 +314,7 @@ def test_split_center_compose_uses_remote_cloud_without_cloud_services() -> None
         "redis",
         "guard",
         "center-backend",
+        "center-codex-runtime",
         "center-worker",
         "center-agent-runtime",
         "center-agent-actions",
@@ -362,6 +363,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
             "DATABASE_URL",
             "REDIS_URL",
             "SMARTOPS_CLOUD_URL",
+            "SMARTOPS_CODEX_RUNTIME_URL",
             "SMARTOPS_CENTER_ENCRYPTION_KEY",
             "SMARTOPS_AGENT_RUNTIME_MODE",
             "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE",
@@ -443,8 +445,8 @@ def test_agent_runtime_stays_stopped_until_migration_succeeds() -> None:
     install_script = (ROOT / "scripts/install.sh").read_text()
     migrate_script = (ROOT / "scripts/migrate.sh").read_text()
 
-    stop_services = "stop center-worker center-scheduler center-agent-runtime center-agent-actions"
-    start_services = "up -d center-worker center-scheduler center-agent-runtime center-agent-actions"
+    stop_services = "stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions"
+    start_services = "up -d center-codex-runtime center-worker center-scheduler center-agent-runtime center-agent-actions"
     assert stop_services in install_script
     assert stop_services in migrate_script
     assert start_services in migrate_script
@@ -810,15 +812,15 @@ def test_automatic_inspection_migration_and_delivery_guides_cover_operations() -
     for guide in (deployment_guide, demo_guide, (ROOT / "docs/split_deployment_guide.md").read_text()):
         assert "center-agent-runtime" in guide
         assert "center-agent-actions" in guide
-    assert "stop center-worker center-scheduler center-agent-runtime center-agent-actions" in migrate_script
-    assert "up -d center-worker center-scheduler center-agent-runtime center-agent-actions" in migrate_script
+    assert "stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions" in migrate_script
+    assert "up -d center-codex-runtime center-worker center-scheduler center-agent-runtime center-agent-actions" in migrate_script
     assert '"$ROOT_DIR/scripts/migrate.sh" --no-restart' in install_script
     assert "scripts/install.sh" not in migrate_script
     assert "trap fail_closed EXIT" in install_script
     assert 'exit 1' in install_script
 
     stop_workers = install_script.index(
-        "stop center-worker center-scheduler center-agent-runtime center-agent-actions"
+        "stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions"
     )
     start_dependencies = install_script.index("up -d postgres redis\n")
     run_migrations = install_script.index('"$ROOT_DIR/scripts/migrate.sh" --no-restart')
@@ -1123,7 +1125,7 @@ def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
         "execution-message-assistant",
         "标准输出",
         "验证结果",
-        "window.setTimeout",
+        "EventSource",
     ):
         assert required in source
 

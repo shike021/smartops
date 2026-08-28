@@ -80,6 +80,7 @@ def test_cloud_and_center_bundles_contain_only_their_own_services(tmp_path: Path
                 "redis",
                 "guard",
                 "center-backend",
+                "center-codex-runtime",
                 "center-worker",
                 "center-agent-runtime",
                 "center-agent-actions",

@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import urllib.error
+
+import pytest
+from sqlalchemy import select
+
+from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
+from center.backend.app.agents.execution import ExecutionAgent, finalize_execution_task
+from center.backend.app.agents.codex_execution import CodexExecutionClient, CodexExecutionError
+from center.backend.app.agents.mcp_adapter import MCPBoundContext, SmartOpsMCPGateway
+from center.backend.app.agents.repository import AgentRuntimeRepository
+from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
+from center.backend.app.models import (
+    ActionRun,
+    ApprovalRequest,
+    ExecutionGrant,
+    ExecutionPlanSnapshot,
+    ExecutionTask,
+    RiskAssessment,
+    AssetMemory,
+)
+from aiops_common.license import LicenseClaims
+from center.backend.app.services.licenses import LicenseStatusRepository
+
+
+class _AllowGuard:
+    def check_feature(self, _mode: str, _feature: str) -> bool:
+        return True
+
+
+def test_operator_execution_consumes_grant_and_queues_linked_action_once() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    action_messages: list[str] = []
+    with factory() as session:
+        task, grant, agent_task = _seed_granted_execution(session)
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        assert claimed is not None
+
+        result = ExecutionAgent(
+            session,
+            guard_client=_AllowGuard(),
+            action_enqueuer=action_messages.append,
+        ).run(claimed)
+
+        assert result.state == "waiting_external"
+        action = session.scalar(select(ActionRun))
+        assert action is not None
+        assert action.session_id == task.agent_session_id
+        assert action.plan_id == task.active_plan_id
+        assert action.grant_id == grant.grant_id
+        assert action.agent_task_id == agent_task.task_id
+        assert action.output_redacted is True
+        session.refresh(grant)
+        assert grant.status == "consumed"
+        assert action_messages == []
+        assert AgentRuntimeRepository(session).defer_task(
+            claimed.task_id,
+            claimed.lease_token,
+            result.output_summary,
+        )
+        assert result.after_state_commit is not None
+        result.after_state_commit()
+        assert action_messages == [action.action_run_id]
+
+        action.status = "success"
+        action.verification_result = {
+            "status": "success",
+            "summary": "2 项检查通过",
+            "checks": [
+                {"name": "命令可用性", "status": "success", "message": "检查通过"},
+                {"name": "命令执行", "status": "success", "message": "检查通过"},
+            ],
+        }
+        session.commit()
+        assert finalize_execution_task(session, action.action_run_id, "success") is True
+        session.expire_all()
+        assert session.get(ExecutionTask, task.execution_task_id).status == "completed"
+        memory = session.scalar(select(AssetMemory))
+        assert memory is not None
+        assert memory.category == "verified_action"
+        assert memory.verified is True
+        assert memory.source_object_id == action.action_run_id
+
+
+def test_expired_or_plan_mismatched_grant_is_blocked_before_action_creation() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        _task, grant, agent_task = _seed_granted_execution(session)
+        grant.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        session.commit()
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        assert claimed is not None
+
+        with pytest.raises(ValueError, match="expired"):
+            ExecutionAgent(session, guard_client=_AllowGuard()).run(claimed)
+
+        assert session.scalar(select(ActionRun)) is None
+
+
+def test_mcp_gateway_enforces_persisted_grant_tool_call_budget() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        task, grant, agent_task = _seed_granted_execution(session)
+        grant.max_tool_calls = 1
+        session.commit()
+        gateway = SmartOpsMCPGateway(
+            session,
+            MCPBoundContext(
+                session_id=task.agent_session_id,
+                task_id=agent_task.task_id,
+                execution_task_id=task.execution_task_id,
+                plan_id=task.active_plan_id,
+                grant_id=grant.grant_id,
+            ),
+        )
+
+        assert gateway.call_tool("execution_verify_v1", {})["isError"] is False
+        session.refresh(grant)
+        assert grant.tool_call_count == 1
+        with pytest.raises(ValueError, match="tool call limit"):
+            gateway.call_tool("execution_verify_v1", {})
+
+
+def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "SMARTOPS_CENTER_ENCRYPTION_KEY",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        task, grant, agent_task = _seed_granted_execution(session)
+        _seed_execution_license(session)
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        assert claimed is not None
+        plan = session.get(ExecutionPlanSnapshot, task.active_plan_id)
+        assert plan is not None
+
+        def unavailable(_url, _headers, _payload, _timeout):
+            raise urllib.error.HTTPError("http://runtime", 503, "down", {}, None)
+
+        with pytest.raises(CodexExecutionError) as raised:
+            CodexExecutionClient(session, transport=unavailable).run(claimed, task, plan, grant)
+
+        assert raised.value.retryable is False
+        session.expire_all()
+        assert session.get(ExecutionTask, task.execution_task_id).status == "uncertain"
+        action = session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id))
+        assert action is not None and action.status == "uncertain"
+        assert session.get(ExecutionGrant, grant.grant_id).status == "consumed"
+
+
+def _seed_execution_license(session) -> None:
+    now = datetime.now(timezone.utc)
+    LicenseStatusRepository(session).upsert(
+        LicenseClaims(
+            license_id="lic_execution_test",
+            customer_id="customer_test",
+            partner_id="partner_test",
+            installation_id="installation_execution_test",
+            max_assets=10,
+            enabled_features=["ai_analysis", "playbook_execution"],
+            allowed_modes=["active"],
+            issued_at=now - timedelta(minutes=1),
+            expires_at=now + timedelta(days=1),
+            grace_period_days=1,
+        ),
+        "active",
+        now,
+        signed_license_token="signed-installation-token",
+    )
+
+
+def _seed_granted_execution(session):
+    runtime = AgentRuntimeRepository(session).create_session(
+        kind="operator_execution",
+        goal="查看硬盘使用量",
+        trigger_source="console",
+        asset_ids=["asset_000001"],
+        runtime_mode="active",
+    )
+    task = ExecutionTask(
+        execution_task_id="optask_grant",
+        idempotency_key="grant-agent-test",
+        description="查看硬盘使用量",
+        asset_id="asset_000001",
+        asset_resolution="input_match",
+        objective="查看硬盘使用量",
+        details=["读取文件系统使用率"],
+        playbook_id="host_disk_usage",
+        risk_level="R0",
+        status="execution_queued",
+        current_phase="execution",
+        version=4,
+        last_event_sequence=0,
+        agent_session_id=runtime.session_id,
+        active_plan_id="plan_grant",
+    )
+    plan = ExecutionPlanSnapshot(
+        plan_id="plan_grant",
+        execution_task_id=task.execution_task_id,
+        plan_version=1,
+        plan_hash="a" * 64,
+        objective=task.objective,
+        asset_ids=[task.asset_id],
+        steps=[{"sequence": 1, "summary": "读取文件系统使用率"}],
+        tool_intents=[{"tool_name": "execution.observe.v1", "playbook_id": "host_disk_usage"}],
+        command_scope={"playbook_id": "host_disk_usage", "validated_params": {}},
+        required_privilege="read",
+        expected_results=["获得磁盘使用率"],
+        verification_rules=[{"kind": "playbook_postcheck", "playbook_id": "host_disk_usage"}],
+        stop_conditions=["tool_failed"],
+        context_hash="b" * 64,
+    )
+    assessment = RiskAssessment(
+        risk_assessment_id="risk_grant",
+        execution_task_id=task.execution_task_id,
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        suggested_risk="R0",
+        effective_risk="R0",
+        proposal={"risk_reasons": ["只读"]},
+        factors={"playbook_risk": "R0"},
+        policy_version="execution-risk-v1",
+        policy_hash="c" * 64,
+        context_hash="d" * 64,
+    )
+    snapshot_request = ApprovalAgentRequest(
+        incident_id=task.execution_task_id,
+        playbook_id="host_disk_usage",
+        risk_level="R1",
+        params={"asset_id": task.asset_id},
+        channel_id="policy",
+        approval_group="自动授权策略",
+        evidence_revision=1,
+    )
+    approval = ApprovalRequest(
+        approval_request_id="apr_grant",
+        incident_id=task.execution_task_id,
+        playbook_id="host_disk_usage",
+        risk_level="R0",
+        status="approved",
+        channel_id="policy",
+        approval_group="自动授权策略",
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        policy_version=assessment.policy_version,
+        policy_hash=assessment.policy_hash,
+        params={"asset_id": task.asset_id},
+        action_snapshot=build_approval_snapshot(snapshot_request).model_dump(mode="json"),
+    )
+    task.approval_request_id = approval.approval_request_id
+    grant = ExecutionGrant(
+        grant_id="grant_test",
+        execution_task_id=task.execution_task_id,
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        risk_assessment_id=assessment.risk_assessment_id,
+        asset_ids=[task.asset_id],
+        allowed_tools=["execution.observe.v1", "execution.verify.v1"],
+        allowed_commands=[],
+        allowed_paths=[],
+        allowed_network_targets=[],
+        max_privilege="read",
+        max_tool_calls=4,
+        timeout_seconds=300,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        issued_by="risk_policy:auto",
+        approval_request_id=approval.approval_request_id,
+        grant_hash="e" * 64,
+        status="active",
+    )
+    session.add_all([task, plan, assessment, approval, grant])
+    session.commit()
+    agent_task = AgentRuntimeRepository(session).enqueue_task(
+        runtime.session_id,
+        "execution_verification",
+        "执行并验证",
+        {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": task.execution_task_id,
+            "plan_id": plan.plan_id,
+            "grant_id": grant.grant_id,
+        },
+        "execution-grant-agent-test",
+        max_attempts=1,
+    )
+    return task, grant, agent_task

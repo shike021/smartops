@@ -28,6 +28,7 @@ _WORKLOAD_RESPONSE_MAP: dict[str, str] = {
     "incident_diagnosis": "DiagnosisResult",
     "operator_interaction": "InteractionDecision",
     "execution_task_planning": "ExecutionTaskPlan",
+    "execution_risk_assessment": "RiskProposal",
 }
 
 
@@ -180,6 +181,7 @@ class ManagedAgentModelClient:
                     category="invalid_response",
                     retryable=False,
                 )
+            self._record_codex_identifiers(request_id, envelope.thread_id, envelope.turn_id)
             decision_raw = envelope.decision.model_dump(mode="python")
         except AgentModelError:
             self._record_step(workload, request_id, context_hash, "failed", "invalid_response", latency_ms)
@@ -206,6 +208,29 @@ class ManagedAgentModelClient:
         # 5. 记录安全调用元数据
         self._record_step(workload, request_id, context_hash, "success", "success", latency_ms)
         return validated
+
+    def _record_codex_identifiers(
+        self,
+        request_id: str,
+        thread_id: str | None,
+        turn_id: str | None,
+    ) -> None:
+        if not thread_id and not turn_id:
+            return
+        from center.backend.app.models import AgentCodexRun
+
+        session = self._session_factory()
+        try:
+            record = session.get(AgentCodexRun, request_id)
+            if record is None:
+                return
+            record.thread_id = thread_id
+            record.turn_id = turn_id
+            session.commit()
+        finally:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
 
     def _reserve_call_budget(self) -> bool:
         repo = self._repository

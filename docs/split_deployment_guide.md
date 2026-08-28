@@ -23,7 +23,9 @@ SMARTOPS_CLOUD_URL=https://ops-cs.jswangsu.com
 公网只通过 Caddy 发布 HTTPS 入口，不直接转发后端端口：
 
 ```text
-ops-cs.jswangsu.com:443 -> Caddy -> 公司云前端:3001 -> 云 API:8001
+ops-cs.jswangsu.com:443 -> Caddy -> 公司云前端:3001
+  -> /api/* -> 云 API:8001
+  -> /v1/responses -> 云 API:8001（SSE 不缓冲）
 ```
 
 不要向公网直接转发 PostgreSQL、Redis、中心 API `8000` 或云 API `8001`。客户侧 `SMARTOPS_PUBLIC_BASE_URL` 应填写最终可被审批人访问的地址；它只影响审批链接，不影响中心到云端的授权通信。
@@ -62,13 +64,14 @@ SMARTOPS_PUBLIC_BASE_URL=http://最终可访问地址
 SMARTOPS_LICENSE_KEY=云端创建的许可证密钥
 SMARTOPS_CENTER_ENCRYPTION_KEY=持久随机密钥
 SMARTOPS_AGENT_RUNTIME_MODE=off
+SMARTOPS_CODEX_MODEL=gpt-5.4
 SMARTOPS_CENTER_ADMIN_PASSWORD=随机强密码
 SMARTOPS_CENTER_OPERATOR_USERNAME=operator
 SMARTOPS_CENTER_OPERATOR_PASSWORD=随机强密码
 CENTER_FRONTEND_PORT=3000
 ```
 
-启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。`center-agent-runtime` 使用独立 `agent-runtime` 队列，`center-agent-actions` 使用独立 `agent-actions` 队列执行已审批写操作。迁移脚本会先停止 Runtime、Worker、Action Worker 和 Scheduler，再写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份或迁移失败时四者保持停止。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
+启动 PostgreSQL、Redis 与 Guard，执行 `SMARTOPS_MIGRATION_ENV_FILE=./.env.center scripts/migrate.sh center` 和许可证激活后，再启动全部中心服务。`center-codex-runtime` 在无数据库、无资产凭据挂载的只读容器中管理固定版本 Codex App Server，并只加入内部网络；模型流量经 Center 的许可证校验转发到 Cloud，Codex 不能直接访问公网。`center-agent-runtime` 使用独立 `agent-runtime` 队列，`center-agent-actions` 使用独立 `agent-actions` 队列执行已审批写操作。迁移脚本会先停止 Runtime、Worker、Action Worker 和 Scheduler，再写入 `SMARTOPS_MIGRATION_BACKUP_DIR`（默认项目目录下 `backups/`）的 PostgreSQL 备份；备份或迁移失败时四者保持停止。升级时必须保留 `.env.center`、中心 PostgreSQL 数据卷和原始日志卷。
 
 ## 验收
 
@@ -78,3 +81,4 @@ CENTER_FRONTEND_PORT=3000
 4. 公司侧容器不包含中心服务，客户侧容器不包含云服务。
 5. 客户浏览器和 API 响应不显示 AI API Key。
 6. 客户侧 `center-agent-runtime` 和 `center-agent-actions` 健康，且未挂载 `center-raw-logs`。
+7. 未携带安装令牌调用 `POST https://ops-cs.jswangsu.com/v1/responses` 返回 `401`，而不是前端 Nginx 的 `405`；真实任务能收到 SSE。

@@ -84,6 +84,13 @@ class RoutedAnalysis:
     cached: bool = False
 
 
+@dataclass(frozen=True)
+class ResponsesProxyModel:
+    route_id: str | None
+    model: AIModel
+    api_key: str
+
+
 def cloud_encryption_key() -> bytes:
     value = os.getenv("SMARTOPS_CLOUD_ENCRYPTION_KEY", "")
     if not value:
@@ -665,6 +672,42 @@ class ModelCatalog:
             route_id=route.route_id,
             attempt_count=attempts,
             status_category=status_category,
+        )
+
+    def resolve_responses_proxy_model(self, license_id: str) -> ResponsesProxyModel:
+        """Resolve one license-authorized API-key model for a transparent Responses request."""
+        route_association = self.session.scalar(
+            select(LicenseAIModelRoute)
+            .where(LicenseAIModelRoute.license_id == license_id, LicenseAIModelRoute.is_default.is_(True))
+            .limit(1)
+        )
+        candidates: list[AIModel] = []
+        route_id: str | None = None
+        if route_association is not None:
+            route = self.get_route(route_association.route_id)
+            if route.enabled:
+                route_id = route.route_id
+                candidates = [model for _, model in self.list_route_targets(route.route_id)]
+        else:
+            association = self.session.scalar(
+                select(LicenseAIModel)
+                .where(LicenseAIModel.license_id == license_id, LicenseAIModel.is_default.is_(True))
+                .limit(1)
+            )
+            if association is not None:
+                candidates = [self.get_model(association.model_id)]
+
+        for model in candidates:
+            if not self._route_target_available(model):
+                continue
+            if model.auth_type != "api_key" or model.adapter_type != "openai_compatible":
+                continue
+            return ResponsesProxyModel(route_id=route_id, model=model, api_key=decrypt_api_key(model.encrypted_api_key))
+        raise ModelCatalogError(
+            "许可证未授权可用于 Responses 的 API Key 模型",
+            status_code=503,
+            route_id=route_id,
+            status_category="responses_routing_unavailable",
         )
 
     def record_usage(

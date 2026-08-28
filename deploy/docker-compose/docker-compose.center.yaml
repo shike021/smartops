@@ -65,6 +65,9 @@ services:
         condition: service_started
     ports:
       - "${CENTER_BACKEND_BIND_IP:-127.0.0.1}:${CENTER_BACKEND_PORT:-8000}:8000"
+    networks:
+      - default
+      - codex-runtime
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 15s
@@ -106,6 +109,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smartops}:${POSTGRES_PASSWORD:-smartops}@postgres:5432/${POSTGRES_DB:-smartops}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
+      SMARTOPS_CODEX_RUNTIME_URL: http://center-codex-runtime:8090
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
       SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
       SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
@@ -114,10 +118,46 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      center-codex-runtime:
+        condition: service_healthy
+    networks:
+      - default
+      - codex-runtime
     healthcheck:
       test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; mode = os.environ['SMARTOPS_AGENT_RUNTIME_MODE']; assert mode in {'off', 'shadow', 'diagnosis', 'active'}; assert os.environ['SMARTOPS_CENTER_ENCRYPTION_KEY']; assert os.environ['SMARTOPS_CLOUD_URL']; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
       interval: 30s
       timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  center-codex-runtime:
+    image: smartops-center-backend:${SMARTOPS_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: ["uvicorn", "center.backend.app.codex_runtime_service:runtime_app", "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      SMARTOPS_CODEX_RESPONSES_BASE_URL: http://center-backend:8000/api/internal/codex-cloud/v1
+      SMARTOPS_CODEX_BINARY: codex
+      SMARTOPS_CODEX_MODEL: ${SMARTOPS_CODEX_MODEL:-gpt-5.4}
+      SMARTOPS_CODEX_TURN_TIMEOUT_SECONDS: ${SMARTOPS_CODEX_TURN_TIMEOUT_SECONDS:-180}
+      SMARTOPS_CODEX_RUNTIME_HOME: /run/smartops-codex
+      SMARTOPS_CENTER_MCP_URL: http://center-backend:8000/api/internal/codex-mcp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/smartops-codex:rw,nosuid,nodev,size=128m,mode=0700
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    networks:
+      - codex-runtime
+    depends_on:
+      center-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; value=json.load(urllib.request.urlopen('http://localhost:8090/health',timeout=3)); assert value['status']=='ok' and value['codex_available']"]
+      interval: 30s
+      timeout: 5s
       retries: 3
       start_period: 20s
 
@@ -202,3 +242,8 @@ volumes:
   center-postgres-data:
   center-redis-data:
   center-raw-logs:
+
+networks:
+  codex-runtime:
+    driver: bridge
+    internal: true

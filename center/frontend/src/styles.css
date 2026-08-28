@@ -1369,6 +1369,87 @@ body {
   color: #bcebf4;
 }
 
+.execution-risk-summary {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(250, 173, 20, 0.28);
+  border-radius: 10px;
+  background: rgba(250, 173, 20, 0.07);
+  display: grid;
+  gap: 6px;
+}
+
+.execution-risk-summary span,
+.execution-risk-summary li {
+  color: var(--ops-muted);
+}
+
+.execution-risk-summary ul {
+  margin: 2px 0 0;
+  padding-left: 20px;
+}
+
+.execution-event-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.execution-event-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  padding-left: 14px;
+  position: relative;
+  color: var(--ops-muted);
+}
+
+.execution-event-list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #36c978;
+}
+
+.execution-event-list time,
+.execution-event-list small {
+  color: var(--ops-subtle);
+  font-size: 12px;
+}
+
+.execution-event-list small {
+  grid-column: 1 / -1;
+}
+
+.execution-filesystem-table {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.execution-filesystem-table > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(120px, auto) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 11px;
+  border: 1px solid var(--ops-border);
+  border-radius: 8px;
+  color: var(--ops-muted);
+}
+
+.execution-task-controls {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 12px;
+}
+
 .execution-stop-copy {
   background: rgba(255, 209, 102, 0.07);
   color: #ffe5a3;

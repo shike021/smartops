@@ -141,15 +141,21 @@ def get_agent_dispatcher(
     diagnosis_model_factory: Callable[[str], Any] | None = None,
     interaction_model_factory: Callable[[str], Any] | None = None,
     interaction_playbook_executor_factory: Callable[[dict[str, Any]], Any] | None = None,
+    execution_planner_factory: Callable[[Session], Any | None] | None = None,
+    execution_risk_model_factory: Callable[[str], Any] | None = None,
+    agent_task_enqueuer: Callable[[str], None] | None = None,
 ) -> AgentDispatcher:
     from center.backend.app.agents.approval import ApprovalAgent
     from center.backend.app.agents.detection import DetectionAgent
     from center.backend.app.agents.diagnosis import DiagnosisAgent
     from center.backend.app.agents.execution import ExecutionAgent
+    from center.backend.app.agents.codex_execution import CodexExecutionClient
     from center.backend.app.agents.interaction import InteractionAgent
     from center.backend.app.agents.model_factory import (
         ai_runtime_registration_enabled,
         build_diagnosis_model_client,
+        build_execution_task_planner,
+        build_execution_risk_model_client,
         build_interaction_model_client,
     )
     from center.backend.app.agents.observation import ObservationAgent
@@ -158,8 +164,18 @@ def get_agent_dispatcher(
 
     dispatcher = AgentDispatcher(
         {
-            "approval": ApprovalAgent(session),
-            "execution_verification": ExecutionAgent(session),
+            "approval": ApprovalAgent(
+                session,
+                execution_risk_model=(
+                    execution_risk_model_factory
+                    or build_execution_risk_model_client
+                ),
+                task_enqueuer=agent_task_enqueuer or enqueue_agent_task,
+            ),
+            "execution_verification": ExecutionAgent(
+                session,
+                codex_executor=(CodexExecutionClient(session) if ai_runtime_registration_enabled(session) else None),
+            ),
             "observation": ObservationAgent(
                 session,
                 enqueue_collection=collection_enqueuer or enqueue_collection_run,
@@ -167,6 +183,12 @@ def get_agent_dispatcher(
             "supervisor": SupervisorAgent(
                 session,
                 diagnosis_available=lambda: dispatcher.has_handler("diagnosis"),
+                execution_planner=(
+                    execution_planner_factory(session)
+                    if execution_planner_factory is not None
+                    else build_execution_task_planner(session)
+                ),
+                task_enqueuer=agent_task_enqueuer or enqueue_agent_task,
             ),
         }
     )

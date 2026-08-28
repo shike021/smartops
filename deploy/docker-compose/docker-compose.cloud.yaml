@@ -30,15 +30,11 @@ services:
       SMARTOPS_SESSION_TTL_HOURS: ${SMARTOPS_SESSION_TTL_HOURS:-8}
       SMARTOPS_SECURE_COOKIES: ${SMARTOPS_SECURE_COOKIES:-0}
       SMARTOPS_AUTH_DISABLED: ${SMARTOPS_AUTH_DISABLED:-0}
-      SMARTOPS_CLOUD_CODEX_HOME: /run/smartops-codex
-      SMARTOPS_CODEX_BINARY: codex
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - "${CLOUD_BACKEND_BIND_IP:-127.0.0.1}:${CLOUD_BACKEND_PORT:-8001}:8001"
-    tmpfs:
-      - /run/smartops-codex:rw,noexec,nosuid,size=64m,mode=0700
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
       interval: 15s

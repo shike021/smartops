@@ -90,13 +90,27 @@ class SupervisorAgent:
         session: Any,
         *,
         diagnosis_available: Callable[[], bool] | None = None,
+        execution_planner: Any | None = None,
+        task_enqueuer: Callable[[str], None] | None = None,
     ) -> None:
         self.session = session
         self.diagnosis_available = diagnosis_available
+        self.execution_planner = execution_planner
+        self.task_enqueuer = task_enqueuer
 
     def run(self, task: ClaimedAgentTask) -> AgentDispatchResult:
         if task.agent_type != "supervisor":
             raise ValueError("supervisor agent received a task for another agent")
+        if task.input_refs.get("workflow_kind") == "operator_execution":
+            if self.execution_planner is None:
+                raise ValueError("managed execution planning is unavailable")
+            from center.backend.app.agents.execution_planning import ExecutionPlanningAgent
+
+            return ExecutionPlanningAgent(
+                self.session,
+                planner=self.execution_planner,
+                task_enqueuer=self.task_enqueuer,
+            ).run(task)
         runtime_session = self.session.get(AgentSession, task.session_id)
         if runtime_session is None or runtime_session.runtime_mode not in {
             "diagnosis",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from center.backend.app.agents.approval import (
 from center.backend.app.agents.modes import action_agents_take_over
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.analyzer.provider import AIProviderError, AITransport, default_ai_transport
-from center.backend.app.models import Asset, ExecutionTask
+from center.backend.app.models import Asset, ExecutionTask, User
 from center.backend.app.schemas import ApprovalRequestCreate, ExecutionTaskCreate
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.incidents import ApprovalRepository
@@ -107,10 +108,14 @@ class ExecutionTaskService:
         planner: ExecutionTaskPlanner,
         *,
         runtime_mode: str,
+        requested_by_user_id: int | None = None,
+        task_enqueuer: Callable[[str], None] | None = None,
     ) -> None:
         self.session = session
         self.planner = planner
         self.runtime_mode = runtime_mode
+        self.requested_by_user_id = requested_by_user_id
+        self.task_enqueuer = task_enqueuer
 
     def list(self) -> list[ExecutionTask]:
         return list(
@@ -136,11 +141,21 @@ class ExecutionTaskService:
         except ValueError as exc:
             raise ExecutionTaskError(str(exc)) from exc
 
+        if self.requested_by_user_id is not None:
+            requester = self.session.get(User, self.requested_by_user_id)
+            if requester is None or not requester.is_active:
+                raise ExecutionTaskError("当前任务发起人不存在或已停用", 403)
+
         assets = list(self.session.scalars(select(Asset).order_by(Asset.asset_id)))
         if not assets:
             raise ExecutionTaskError("当前没有可用资产，请先录入资产")
         resolved_asset = self._match_asset(asset_ref, assets) if asset_ref else None
-        all_playbooks = [item for item in list_playbook_metadata() if bool(item.get("requires_approval"))]
+        asynchronous = self.runtime_mode in {"shadow", "diagnosis", "active"}
+        all_playbooks = [
+            item
+            for item in list_playbook_metadata()
+            if asynchronous or bool(item.get("requires_approval"))
+        ]
         playbooks = _eligible_playbooks(payload.description, all_playbooks)
         if not playbooks:
             raise ExecutionTaskError("当前没有与任务匹配的受控执行 Playbook", 409)
@@ -149,7 +164,13 @@ class ExecutionTaskService:
             execution_task_id=f"optask_{uuid4().hex}",
             idempotency_key=payload.idempotency_key,
             description=payload.description.strip(),
-            status="planning",
+            asset_id=resolved_asset.asset_id if resolved_asset else None,
+            asset_resolution="input_match" if resolved_asset else None,
+            status="planning_queued" if asynchronous else "planning",
+            current_phase="planning",
+            requested_by_user_id=self.requested_by_user_id,
+            version=1,
+            last_event_sequence=0,
         )
         self.session.add(record)
         try:
@@ -161,6 +182,11 @@ class ExecutionTaskService:
                 return replay, False
             raise
         self.session.refresh(record)
+
+        if asynchronous:
+            self._queue_async_planning(record)
+            self.session.refresh(record)
+            return record, True
 
         context = {
             "task_description": record.description,
@@ -243,6 +269,62 @@ class ExecutionTaskService:
         except Exception as exc:
             self._mark_failed(record)
             raise ExecutionTaskError("任务生成失败，请稍后重试", 502) from exc
+
+    def _queue_async_planning(self, record: ExecutionTask) -> None:
+        from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
+
+        repository = AgentRuntimeRepository(self.session)
+        runtime_session = repository.create_session(
+            kind="operator_execution",
+            goal="分析用户任务并生成受控执行计划",
+            trigger_source="console",
+            asset_ids=[record.asset_id] if record.asset_id else [],
+            runtime_mode=self.runtime_mode,
+            actor_user_id=self.requested_by_user_id,
+        )
+        persisted = self.session.get(ExecutionTask, record.execution_task_id)
+        assert persisted is not None
+        persisted.agent_session_id = runtime_session.session_id
+        self.session.commit()
+        ExecutionWorkflowRepository(self.session).append_event(
+            persisted.execution_task_id,
+            producer="supervisor",
+            event_type="execution.task.created",
+            payload={
+                "execution_task_id": persisted.execution_task_id,
+                "status": "planning_queued",
+            },
+            correlation_id=persisted.execution_task_id,
+        )
+        agent_task = repository.enqueue_task(
+            runtime_session.session_id,
+            "supervisor",
+            "分析用户任务并生成受控执行计划",
+            {
+                "workflow_kind": "operator_execution",
+                "execution_task_id": persisted.execution_task_id,
+            },
+            f"execution-planning:{persisted.execution_task_id}:v1",
+            max_attempts=3,
+        )
+        record_audit(
+            self.session,
+            "execution_task_queued",
+            {
+                "execution_task_id": persisted.execution_task_id,
+                "agent_session_id": runtime_session.session_id,
+                "agent_task_id": agent_task.task_id,
+                "status": persisted.status,
+            },
+            source="console",
+            object_type="execution_task",
+            object_id=persisted.execution_task_id,
+            result="success",
+            summary="执行任务已受理并进入异步规划",
+        )
+        self.session.commit()
+        if self.task_enqueuer is not None:
+            self.task_enqueuer(agent_task.task_id)
 
     def _match_asset(self, asset_ref: str, assets: list[Asset]) -> Asset:
         query = _normalize(asset_ref)
@@ -425,6 +507,12 @@ def execution_task_to_dict(record: ExecutionTask) -> dict[str, Any]:
         "status": record.status,
         "approval_request_id": record.approval_request_id,
         "agent_session_id": record.agent_session_id,
+        "requested_by_user_id": record.requested_by_user_id,
+        "current_phase": record.current_phase,
+        "active_plan_id": record.active_plan_id,
+        "version": record.version,
+        "last_event_sequence": record.last_event_sequence,
+        "failure_category": record.failure_category,
         "created_at": record.created_at.isoformat() if record.created_at else None,
         "updated_at": record.updated_at.isoformat() if record.updated_at else None,
     }
@@ -450,6 +538,8 @@ def _eligible_playbooks(
     playbooks: list[dict[str, object]],
 ) -> list[dict[str, object]]:
     normalized = _normalize(description)
+    if any(token in normalized for token in ("硬盘", "磁盘", "filesystem", "disk usage", "df -h")):
+        return [item for item in playbooks if item.get("playbook_id") == "host_disk_usage"]
     if _is_ping_intent(normalized):
         return [item for item in playbooks if item.get("playbook_id") == "host_ping_check"]
     for service in ("nginx", "caddy"):

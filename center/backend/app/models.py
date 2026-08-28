@@ -37,6 +37,21 @@ SCHEDULED_WEEKLY_REPORT_INDEX_NAME = "uq_weekly_reports_scheduled_week"
 SCHEDULED_WEEKLY_REPORT_INDEX_PREDICATE = "generation_source = 'scheduler'"
 
 
+def _agent_utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class RuntimeSafeJSON(TypeDecorator):
+    """JSON storage that never accepts credentials or other secret-bearing fields."""
+
+    impl = JSON
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        ensure_safe_runtime_payload(value)
+        return value
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -287,7 +302,12 @@ class ApprovalRequest(Base):
     channel_id: Mapped[str] = mapped_column(String(128), nullable=False)
     approval_group: Mapped[str] = mapped_column(String(128), nullable=False)
     requested_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
+    decided_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
     agent_task_id: Mapped[str | None] = mapped_column(String(64))
+    plan_id: Mapped[str | None] = mapped_column(String(64))
+    plan_hash: Mapped[str | None] = mapped_column(String(64))
+    policy_version: Mapped[str | None] = mapped_column(String(64))
+    policy_hash: Mapped[str | None] = mapped_column(String(64))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     # 审批时冻结的执行快照，包含 playbook/params 哈希，供执行 Agent 重验
     action_snapshot: Mapped[dict | None] = mapped_column(JSON)
@@ -301,12 +321,18 @@ class ActionRun(Base):
 
     action_run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     approval_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("agent_sessions.session_id"))
+    plan_id: Mapped[str | None] = mapped_column(String(64))
+    grant_id: Mapped[str | None] = mapped_column(String(64))
+    agent_task_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("agent_tasks.task_id"))
     # status: queued → running → success/failed/uncertain/cancelled
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     stdout: Mapped[str | None] = mapped_column(Text)
     stderr: Mapped[str | None] = mapped_column(Text)
     exit_code: Mapped[int | None] = mapped_column(Integer)
     verification_result: Mapped[dict] = mapped_column(JSON, default=dict)
+    result_summary: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    output_redacted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -554,21 +580,6 @@ class SystemAuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
-def _agent_utcnow() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-class RuntimeSafeJSON(TypeDecorator):
-    """JSON storage that never accepts credentials or other secret-bearing fields."""
-
-    impl = JSON
-    cache_ok = True
-
-    def process_bind_param(self, value, dialect):
-        ensure_safe_runtime_payload(value)
-        return value
-
-
 class AgentSession(Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
@@ -627,11 +638,180 @@ class ExecutionTask(Base):
     agent_session_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("agent_sessions.session_id")
     )
+    requested_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
+    current_phase: Mapped[str] = mapped_column(String(32), nullable=False, default="planning")
+    active_plan_id: Mapped[str | None] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    last_event_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failure_category: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_agent_utcnow
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_agent_utcnow, onupdate=_agent_utcnow
+    )
+
+
+class AgentCodexRun(Base):
+    __tablename__ = "agent_codex_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_task_id",
+            "phase",
+            "context_hash",
+            name="uq_agent_codex_runs_task_phase_context",
+        ),
+        Index("ix_agent_codex_runs_task_created", "execution_task_id", "created_at"),
+    )
+
+    codex_run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    execution_task_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("execution_tasks.execution_task_id"), nullable=False
+    )
+    session_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("agent_sessions.session_id"))
+    agent_task_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("agent_tasks.task_id"))
+    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(String(128))
+    turn_id: Mapped[str | None] = mapped_column(String(128))
+    model_alias: Mapped[str] = mapped_column(String(128), nullable=False)
+    context_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="created")
+    token_usage: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    error_category: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+
+
+class ExecutionPlanSnapshot(Base):
+    __tablename__ = "execution_plan_snapshots"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_task_id",
+            "plan_version",
+            name="uq_execution_plan_snapshots_task_version",
+        ),
+        UniqueConstraint(
+            "execution_task_id",
+            "context_hash",
+            name="uq_execution_plan_snapshots_task_context",
+        ),
+        Index("ix_execution_plan_snapshots_task_created", "execution_task_id", "created_at"),
+    )
+
+    plan_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    execution_task_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("execution_tasks.execution_task_id"), nullable=False
+    )
+    plan_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    plan_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    objective: Mapped[str] = mapped_column(Text, nullable=False)
+    asset_ids: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    steps: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    tool_intents: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    command_scope: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    required_privilege: Mapped[str] = mapped_column(String(32), nullable=False)
+    expected_results: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    verification_rules: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    stop_conditions: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    evidence_revision: Mapped[int | None] = mapped_column(Integer)
+    context_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by_run_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("agent_codex_runs.codex_run_id")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+
+
+class RiskAssessment(Base):
+    __tablename__ = "risk_assessments"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_task_id",
+            "plan_hash",
+            "policy_hash",
+            name="uq_risk_assessments_task_plan_policy",
+        ),
+        Index("ix_risk_assessments_task_created", "execution_task_id", "created_at"),
+        CheckConstraint(
+            "suggested_risk IN ('R0', 'R1', 'R2', 'R3')",
+            name="ck_risk_assessments_suggested_risk",
+        ),
+        CheckConstraint(
+            "effective_risk IN ('R0', 'R1', 'R2', 'R3')",
+            name="ck_risk_assessments_effective_risk",
+        ),
+    )
+
+    risk_assessment_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    execution_task_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("execution_tasks.execution_task_id"), nullable=False
+    )
+    plan_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("execution_plan_snapshots.plan_id"), nullable=False
+    )
+    plan_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    suggested_risk: Mapped[str] = mapped_column(String(16), nullable=False)
+    effective_risk: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposal: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    factors: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    policy_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    context_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by_run_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("agent_codex_runs.codex_run_id")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+
+
+class ExecutionGrant(Base):
+    __tablename__ = "execution_grants"
+    __table_args__ = (
+        UniqueConstraint("grant_hash", name="uq_execution_grants_hash"),
+        Index("ix_execution_grants_task_status", "execution_task_id", "status"),
+        CheckConstraint(
+            "status IN ('active', 'consumed', 'revoked', 'expired')",
+            name="ck_execution_grants_status",
+        ),
+    )
+
+    grant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    execution_task_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("execution_tasks.execution_task_id"), nullable=False
+    )
+    plan_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("execution_plan_snapshots.plan_id"), nullable=False
+    )
+    plan_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    risk_assessment_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("risk_assessments.risk_assessment_id")
+    )
+    asset_ids: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    allowed_tools: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    allowed_commands: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    allowed_paths: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    allowed_network_targets: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    max_privilege: Mapped[str] = mapped_column(String(32), nullable=False)
+    max_tool_calls: Mapped[int] = mapped_column(Integer, nullable=False)
+    tool_call_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+    issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    approval_request_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("approval_requests.approval_request_id")
+    )
+    grant_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
     )
 
 

@@ -76,6 +76,12 @@ def test_execution_tasks_migration_creates_durable_task_table(tmp_path: Path) ->
         "agent_session_id",
         "created_at",
         "updated_at",
+        "requested_by_user_id",
+        "current_phase",
+        "active_plan_id",
+        "version",
+        "last_event_sequence",
+        "failure_category",
     } == {item["name"] for item in inspector.get_columns("execution_tasks")}
 
 

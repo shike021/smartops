@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -80,11 +80,15 @@ class ApprovalAgent:
         session: Any,
         *,
         public_base_url: str | None = None,
+        execution_risk_model: Any | None = None,
+        task_enqueuer: Callable[[str], None] | None = None,
     ) -> None:
         self.session = session
         self.public_base_url = public_base_url or os.getenv(
             "SMARTOPS_PUBLIC_BASE_URL", "http://localhost:8000"
         )
+        self.execution_risk_model = execution_risk_model
+        self.task_enqueuer = task_enqueuer
         self.tool_registry = ToolRegistry(session)
         self.tool_registry.register(
             ToolDefinition(
@@ -116,6 +120,14 @@ class ApprovalAgent:
     def run(self, task: ClaimedAgentTask) -> AgentDispatchResult:
         if task.agent_type != "approval":
             raise ValueError("approval agent received a task for another agent")
+        if task.input_refs.get("workflow_kind") == "operator_execution":
+            from center.backend.app.agents.execution_risk import ExecutionRiskApprovalAgent
+
+            return ExecutionRiskApprovalAgent(
+                self.session,
+                model_client=self.execution_risk_model,
+                task_enqueuer=self.task_enqueuer,
+            ).run(task)
         runtime_session = self.session.get(AgentSession, task.session_id)
         if runtime_session is None:
             raise ValueError("approval agent session does not exist")

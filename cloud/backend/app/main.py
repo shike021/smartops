@@ -2,9 +2,15 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hashlib
+import json
 import uuid
+from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aiops_common.agent_contracts import AgentModelResponse
@@ -20,7 +26,7 @@ from cloud.backend.app.auth.service import (
     require_cloud_access,
 )
 from cloud.backend.app.db.session import SessionLocal, get_session
-from cloud.backend.app.models import CloudAuditLog, License
+from cloud.backend.app.models import AIUsageRecord, CloudAuditLog, License
 from cloud.backend.app.schemas import (
     AIModelCreate,
     AIModelRouteCreate,
@@ -55,6 +61,13 @@ from cloud.backend.app.services.model_catalog import (
     model_to_dict,
     route_to_dict,
     usage_to_dict,
+)
+from cloud.backend.app.services.responses_proxy import (
+    ResponsesProxyError,
+    ResponsesProxyTransport,
+    default_responses_proxy_transport,
+    response_usage,
+    responses_url,
 )
 from cloud.backend.app.state import CLOUD_SIGNING_SECRET
 
@@ -113,6 +126,10 @@ def get_cloud_ai_transport() -> CloudAITransport:
 
 def get_codex_app_server_runtime() -> CodexAppServerRuntime:
     return default_codex_app_server_runtime
+
+
+def get_responses_proxy_transport() -> ResponsesProxyTransport:
+    return default_responses_proxy_transport
 
 
 def get_startup_cloud_ai_transport() -> CloudAITransport:
@@ -493,6 +510,155 @@ def analyze_with_managed_ai(
         decision=routed.response,
         usage=safe_usage,
     ).model_dump(mode="json")
+
+
+@app.post("/v1/responses")
+def proxy_responses(
+    payload: dict[str, Any],
+    authorization: str | None = Header(default=None),
+    x_request_id: str | None = Header(default=None, alias="X-Request-ID"),
+    session: Session = Depends(get_session),
+    transport: ResponsesProxyTransport = Depends(get_responses_proxy_transport),
+) -> StreamingResponse:
+    claims = _claims_from_authorization(authorization)
+    installation = InstallationRepository(session).get(claims.installation_id)
+    license_record = session.get(License, claims.license_id)
+    if installation is None or license_record is None or installation.license_id != claims.license_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="installation is not authorized for Responses")
+    if license_record.status != "active" or "ai_analysis" not in list(license_record.enabled_features or []):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="license does not allow managed AI")
+    if not isinstance(payload, dict) or "input" not in payload:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Responses input is required")
+
+    request_id = (x_request_id or f"resp_{uuid.uuid4().hex}").strip()
+    if not request_id or len(request_id) > 64 or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for char in request_id):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="X-Request-ID is invalid")
+    if session.get(AIUsageRecord, request_id) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Responses request_id already exists")
+
+    catalog = ModelCatalog(session)
+    try:
+        selected = catalog.resolve_responses_proxy_model(claims.license_id)
+    except ModelCatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    upstream_payload = dict(payload)
+    upstream_payload["model"] = selected.model.upstream_model_id
+    context_hash = hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()
+    catalog.record_usage(
+        request_id=request_id,
+        license_id=claims.license_id,
+        installation_id=claims.installation_id,
+        workload="codex_responses",
+        result="reserved",
+        status_category="reserved",
+        route_id=selected.route_id,
+        provider_id=None,
+        model_id=selected.model.model_id,
+        attempt_count=1,
+        latency_ms=None,
+        context_hash=context_hash,
+    )
+    session.add(
+        CloudAuditLog(
+            event_type="responses_proxy_requested",
+            payload={
+                "request_id": request_id,
+                "license_id": claims.license_id,
+                "installation_id": claims.installation_id,
+                "model_id": selected.model.model_id,
+                "route_id": selected.route_id,
+            },
+        )
+    )
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Responses request_id already exists") from exc
+
+    try:
+        upstream = transport.open(
+            responses_url(selected.model.endpoint),
+            {
+                "Authorization": f"Bearer {selected.api_key}",
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream, application/json",
+                "X-Request-ID": request_id,
+            },
+            upstream_payload,
+            300,
+        )
+    except ResponsesProxyError as exc:
+        usage_row = session.get(AIUsageRecord, request_id)
+        if usage_row is not None:
+            usage_row.result = "failed"
+            usage_row.status_category = exc.category
+            session.commit()
+        public_status = exc.status_code if exc.status_code in {400, 401, 403, 408, 429, 500, 502, 503, 504} else 502
+        raise HTTPException(status_code=public_status, detail="上游 Responses 请求失败") from exc
+    if upstream.status_code < 200 or upstream.status_code >= 300:
+        usage_row = session.get(AIUsageRecord, request_id)
+        if usage_row is not None:
+            usage_row.result = "failed"
+            usage_row.status_category = "upstream_request_rejected"
+            session.commit()
+        raise HTTPException(status_code=502, detail="上游 Responses 请求失败")
+
+    content_type = upstream.headers.get("content-type", "text/event-stream")
+
+    def stream() -> Any:
+        usage: dict[str, int | None] = {}
+        text_buffer = ""
+        json_buffer = bytearray()
+        complete = False
+        try:
+            for chunk in upstream.chunks:
+                if not isinstance(chunk, bytes):
+                    continue
+                if content_type.startswith("text/event-stream"):
+                    text_buffer += chunk.decode("utf-8", errors="ignore")
+                    lines = text_buffer.split("\n")
+                    text_buffer = lines.pop()
+                    for line in lines:
+                        if not line.startswith("data:"):
+                            continue
+                        try:
+                            event_payload = json.loads(line.removeprefix("data:").strip())
+                        except (json.JSONDecodeError, TypeError):
+                            continue
+                        extracted = response_usage(event_payload) if isinstance(event_payload, dict) else {}
+                        if extracted:
+                            usage = extracted
+                elif len(json_buffer) < 2 * 1024 * 1024:
+                    json_buffer.extend(chunk[: 2 * 1024 * 1024 - len(json_buffer)])
+                yield chunk
+            if json_buffer:
+                try:
+                    parsed = json.loads(json_buffer)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    parsed = {}
+                if isinstance(parsed, dict):
+                    usage = response_usage(parsed)
+            complete = True
+        finally:
+            usage_row = session.get(AIUsageRecord, request_id)
+            if usage_row is not None:
+                usage_row.result = "success" if complete else "uncertain"
+                usage_row.status_category = "success" if complete else "stream_interrupted"
+                usage_row.prompt_tokens = usage.get("prompt_tokens")
+                usage_row.completion_tokens = usage.get("completion_tokens")
+                usage_row.total_tokens = usage.get("total_tokens")
+                session.commit()
+
+    return StreamingResponse(
+        stream(),
+        status_code=200,
+        media_type=content_type.split(";", 1)[0],
+        headers={"X-Request-ID": request_id, "Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/cloud/dashboard")

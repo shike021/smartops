@@ -471,6 +471,16 @@ class ExecutionTaskCreate(BaseModel):
     asset_ref: str | None = Field(default=None, max_length=255)
 
 
+class ExecutionTaskMessage(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    asset_ref: str | None = Field(default=None, max_length=255)
+
+
+class ActionRunReconcile(BaseModel):
+    outcome: Literal["confirmed_success", "confirmed_failed"]
+    note: str = Field(min_length=1, max_length=500)
+
+
 class PublicApprovalDecision(BaseModel):
     action: Literal["approve", "reject"]
 

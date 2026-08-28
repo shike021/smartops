@@ -70,8 +70,10 @@ def load_playbook(raw: dict[str, Any], verify_signature: Callable[[dict[str, Any
         raise PlaybookError("playbook signature verification failed")
 
     risk_level = str(raw.get("risk_level") or "")
-    if risk_level != "R1":
-        raise PlaybookError("commercial v1 public approval supports R1 Playbooks only")
+    if risk_level not in {"R0", "R1"}:
+        raise PlaybookError("registered Playbooks support only R0 or R1 risk")
+    if risk_level == "R0" and bool(raw.get("requires_approval", True)):
+        raise PlaybookError("R0 Playbooks must not require approval")
 
     params = {
         name: PlaybookParam(

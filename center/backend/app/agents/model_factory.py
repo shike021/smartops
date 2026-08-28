@@ -60,7 +60,7 @@ def _build_model_client(
         if not installation_token:
             return None
         return ManagedAgentModelClient(
-            cloud_url=os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"),
+            cloud_url=os.getenv("SMARTOPS_CODEX_RUNTIME_URL", "http://center-codex-runtime:8090"),
             installation_token=installation_token,
             session_id=session_id,
             session_factory=session_factory,
@@ -83,8 +83,37 @@ def build_interaction_model_client(
     return _build_model_client(session_id, session_factory=session_factory)
 
 
+def build_execution_risk_model_client(
+    session_id: str,
+    *,
+    session_factory: Callable[[], Any] = SessionLocal,
+) -> ManagedAgentModelClient | None:
+    return _build_model_client(session_id, session_factory=session_factory)
+
+
+def build_execution_task_planner(session: Any) -> Any | None:
+    """Build the phase-1 planner from persisted license state for a Worker process."""
+    licensed = _licensed_claims(session)
+    if licensed is None:
+        return None
+    claims, _record = licensed
+    installation_token = LicenseStatusRepository(session).get_signed_license_token(
+        claims.installation_id
+    )
+    if not installation_token:
+        return None
+    from center.backend.app.services.execution_tasks import ManagedExecutionTaskPlanner
+
+    return ManagedExecutionTaskPlanner(
+        cloud_url=os.getenv("SMARTOPS_CODEX_RUNTIME_URL", "http://center-codex-runtime:8090"),
+        installation_token=installation_token,
+    )
+
+
 __all__ = [
     "ai_runtime_registration_enabled",
     "build_diagnosis_model_client",
+    "build_execution_task_planner",
+    "build_execution_risk_model_client",
     "build_interaction_model_client",
 ]

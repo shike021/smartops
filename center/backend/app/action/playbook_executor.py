@@ -78,11 +78,11 @@ def list_playbook_metadata(playbook_root: Path | None = None) -> list[dict[str, 
                 "name": playbook.name,
                 "asset_types": playbook.asset_types,
                 "risk_level": playbook.risk_level,
-                "risk_label": "低风险 R1",
+                "risk_label": "只读 R0" if playbook.risk_level == "R0" else "低风险 R1",
                 "requires_approval": playbook.requires_approval,
                 "is_read_only": is_read_only,
                 "audit_category": "只读验证" if is_read_only else "服务变更",
-                "safety_summary": "需人工审批，执行后记录验证结果" if playbook.requires_approval else "无需审批",
+                "safety_summary": "需人工审批，执行后记录验证结果" if playbook.requires_approval else "只读操作，策略自动授权",
                 "default_params": {name: schema.default for name, schema in playbook.params.items()},
                 "param_schema": {
                     name: {
@@ -125,7 +125,7 @@ def _verify_dev_signature(payload: dict[str, object], signature: str) -> bool:
 
 def _is_read_only_command(command: str) -> bool:
     normalized = command.strip()
-    read_only_prefixes = ("command -v ", "tail ", "journalctl ", "cat ", "grep ", "ping ")
+    read_only_prefixes = ("command -v ", "tail ", "journalctl ", "cat ", "grep ", "ping ", "df ")
     read_only_exact = {"nginx -t"}
     read_only_contains = (" validate ", " is-active ", " status ")
     if normalized in read_only_exact:

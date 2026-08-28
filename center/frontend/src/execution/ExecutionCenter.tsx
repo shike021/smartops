@@ -22,6 +22,28 @@ export type ExecutionTaskRow = {
   agent_session_id?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+  current_phase?: string;
+  active_plan_id?: string | null;
+  last_event_sequence?: number;
+  failure_category?: string | null;
+};
+
+type ExecutionEvent = {
+  event_id: string;
+  sequence: number;
+  event_type: string;
+  producer: string;
+  payload: Record<string, unknown>;
+  created_at?: string | null;
+};
+
+type TaskDetail = {
+  task: ExecutionTaskRow;
+  plan?: { plan_id: string; plan_version: number; steps: Array<{ sequence?: number; summary?: string }>; tool_intents: Array<{ tool_name?: string; playbook_id?: string }> } | null;
+  risk?: { suggested_risk: string; effective_risk: string; proposal: { risk_reasons?: string[]; uncertainties?: string[] }; factors: Record<string, string> } | null;
+  approval?: ApprovalRow | null;
+  grants: Array<{ grant_id: string; allowed_tools: string[]; status: string; expires_at?: string | null }>;
+  actions: ActionRunRow[];
 };
 
 type CreateValues = { asset_ref?: string; description: string };
@@ -37,7 +59,18 @@ type Props = {
 };
 
 const statusText: Record<string, string> = {
+  planning_queued: '等待 AI 规划',
   planning: 'AI 规划中',
+  planned: '计划已生成',
+  waiting_clarification: '等待补充信息',
+  risk_assessing: '风险分析中',
+  auto_authorized: '已自动授权',
+  authorized: '已授权',
+  execution_queued: '等待执行',
+  executing: '执行中',
+  verifying: '验证中',
+  completed: '已完成',
+  blocked: '已阻断',
   planning_failed: '生成失败',
   unsupported: '暂不支持',
   pending_approval: '待审批',
@@ -62,15 +95,40 @@ const terminalStatuses = new Set([
   'cancelled',
   'partial_failure',
   'uncertain',
+  'completed',
+  'blocked',
 ]);
+
+const eventText: Record<string, string> = {
+  'execution.task.created': '任务已受理',
+  'planning.started': '正在分析任务并匹配资产与能力',
+  'planning.completed': '执行计划已生成',
+  'planning.clarification_requested': '需要补充任务信息',
+  'planning.clarification_received': '已收到补充信息，重新规划',
+  'planning.unsupported': '当前没有匹配的受控执行能力',
+  'planning.failed': '任务规划失败',
+  'risk.started': '正在进行风险分析',
+  'risk.completed': '风险分析已完成',
+  'approval.requested': '已提交人工审批',
+  'approval.decided': '审批已通过',
+  'execution.authorized': '执行范围已授权',
+  'execution.started': '任务开始执行',
+  'verification.completed': '执行验证已完成',
+  'execution.completed': '任务执行完成',
+  'execution.failed': '任务执行失败',
+  'execution.uncertain': '执行结果待管理员确认',
+  'execution.blocked': '任务已被安全策略阻断',
+  'execution.cancelled': '任务已取消',
+  'execution.reconciled': '不确定结果已由管理员确认',
+};
 
 function postBody(body: unknown): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
 function statusColor(value: string) {
-  if (value === 'success' || value === 'approved') return 'green';
-  if (value === 'failed' || value === 'planning_failed' || value === 'rejected' || value === 'cancelled') return 'red';
+  if (value === 'success' || value === 'approved' || value === 'completed') return 'green';
+  if (value === 'failed' || value === 'planning_failed' || value === 'rejected' || value === 'cancelled' || value === 'blocked') return 'red';
   if (value === 'pending_approval' || value === 'pending' || value === 'partial_failure' || value === 'unsupported' || value === 'uncertain') return 'gold';
   return 'blue';
 }
@@ -99,6 +157,8 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   const [tasks, setTasks] = useState<ExecutionTaskRow[]>([]);
   const [approvalRows, setApprovalRows] = useState(approvals);
   const [actionRows, setActionRows] = useState(actionRuns);
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [events, setEvents] = useState<ExecutionEvent[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskLoading, setTaskLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
@@ -107,6 +167,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const firstLoad = useRef(true);
   const threadEnd = useRef<HTMLDivElement | null>(null);
+  const streamRef = useRef<EventSource | null>(null);
 
   const loadConversationData = async (silent = false) => {
     if (!silent) setTaskLoading(true);
@@ -150,6 +211,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   );
   const selectedApproval = selectedTask ? approvalForTask(selectedTask, approvalRows) : undefined;
   const selectedAction = selectedTask ? actionForTask(selectedTask, actionRows) : undefined;
+  const detailAction = detail?.actions.length ? detail.actions[detail.actions.length - 1] : undefined;
   const selectedStatus = selectedTask ? taskRuntimeStatus(selectedTask, approvalRows, actionRows) : null;
 
   useEffect(() => {
@@ -157,40 +219,56 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   }, [selectedTaskId, selectedStatus, error]);
 
   useEffect(() => {
-    if (!selectedTaskId || (selectedStatus && terminalStatuses.has(selectedStatus))) return;
+    streamRef.current?.close();
+    streamRef.current = null;
+    setDetail(null);
+    setEvents([]);
+    if (!selectedTaskId) return;
     let cancelled = false;
-    let timer: number | undefined;
 
-    const poll = async () => {
+    const applyDetail = (next: TaskDetail) => {
+      if (cancelled) return;
+      setDetail(next);
+      setTasks((current) => [next.task, ...current.filter((item) => item.execution_task_id !== next.task.execution_task_id)]);
+      if (next.approval) setApprovalRows((current) => [next.approval!, ...current.filter((item) => item.approval_request_id !== next.approval!.approval_request_id)]);
+      if (next.actions.length) setActionRows((current) => [...next.actions, ...current.filter((item) => !next.actions.some((nextAction) => nextAction.action_run_id === item.action_run_id))]);
+      if (terminalStatuses.has(next.task.status)) {
+        streamRef.current?.close();
+        streamRef.current = null;
+      }
+    };
+
+    const connect = async () => {
       try {
-        const [taskResponse, approvalResponse, actionResponse] = await Promise.all([
-          request<{ items: ExecutionTaskRow[] }>('/api/execution-tasks'),
-          request<{ items: ApprovalRow[] }>('/api/approvals'),
-          request<{ items: ActionRunRow[] }>('/api/action-runs'),
+        const [nextDetail, eventResponse] = await Promise.all([
+          request<TaskDetail>(`/api/execution-tasks/${selectedTaskId}`),
+          request<{ items: ExecutionEvent[]; last_sequence: number }>(`/api/execution-tasks/${selectedTaskId}/events?after_sequence=0`),
         ]);
         if (cancelled) return;
-        setTasks(taskResponse.items);
-        setApprovalRows(approvalResponse.items);
-        setActionRows(actionResponse.items);
-        const task = taskResponse.items.find((item) => item.execution_task_id === selectedTaskId);
-        if (!task) return;
-        const currentStatus = taskRuntimeStatus(task, approvalResponse.items, actionResponse.items);
-        if (terminalStatuses.has(currentStatus)) {
-          void onCreated().catch(() => undefined);
-          return;
-        }
-      } catch {
-        // 短暂读取失败不改变任务状态，下一轮继续读取。
+        applyDetail(nextDetail);
+        setEvents(eventResponse.items);
+        if (terminalStatuses.has(nextDetail.task.status)) return;
+        const stream = new EventSource(`/api/execution-tasks/${selectedTaskId}/stream?after_sequence=${eventResponse.last_sequence}`);
+        streamRef.current = stream;
+        stream.addEventListener('execution_event', (raw) => {
+          const event = JSON.parse((raw as MessageEvent<string>).data) as ExecutionEvent;
+          setEvents((current) => current.some((item) => item.sequence === event.sequence) ? current : [...current, event]);
+          void request<TaskDetail>(`/api/execution-tasks/${selectedTaskId}`).then(applyDetail).catch(() => undefined);
+        });
+        stream.onerror = () => {
+          if (cancelled) stream.close();
+        };
+      } catch (reason) {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : '任务详情加载失败');
       }
-      if (!cancelled) timer = window.setTimeout(poll, 3000);
     };
-
-    timer = window.setTimeout(poll, 1500);
+    void connect();
     return () => {
       cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
+      streamRef.current?.close();
+      streamRef.current = null;
     };
-  }, [onCreated, request, selectedStatus, selectedTaskId]);
+  }, [request, selectedTaskId]);
 
   const startNewConversation = () => {
     form.resetFields();
@@ -203,6 +281,14 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
     setGenerating(true);
     setError(null);
     try {
+      if (selectedTask?.status === 'waiting_clarification') {
+        await request(`/api/execution-tasks/${selectedTask.execution_task_id}/messages`, postBody({
+          asset_ref: values.asset_ref?.trim() || null,
+          message: values.description.trim(),
+        }));
+        form.resetFields();
+        return;
+      }
       const task = await request<ExecutionTaskRow>('/api/execution-tasks', postBody({
         idempotency_key: idempotencyKey,
         asset_ref: values.asset_ref?.trim() || null,
@@ -232,6 +318,38 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
       await onCreated();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '审批操作失败，请稍后重试');
+    } finally {
+      setDecisionWorking(false);
+    }
+  };
+
+  const cancelTask = async () => {
+    if (!selectedTask) return;
+    setDecisionWorking(true);
+    try {
+      const updated = await request<ExecutionTaskRow>(`/api/execution-tasks/${selectedTask.execution_task_id}/cancel`, postBody({}));
+      setTasks((current) => [updated, ...current.filter((item) => item.execution_task_id !== updated.execution_task_id)]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '取消任务失败');
+    } finally {
+      setDecisionWorking(false);
+    }
+  };
+
+  const reconcileAction = async (outcome: 'confirmed_success' | 'confirmed_failed') => {
+    const action = detailAction ?? selectedAction;
+    if (!action) return;
+    setDecisionWorking(true);
+    try {
+      await request(`/api/action-runs/${action.action_run_id}/reconcile`, postBody({
+        outcome,
+        note: outcome === 'confirmed_success' ? '管理员已现场确认操作成功' : '管理员已现场确认操作失败',
+      }));
+      const refreshed = await request<TaskDetail>(`/api/execution-tasks/${selectedTaskId}`);
+      setDetail(refreshed);
+      setTasks((current) => [refreshed.task, ...current.filter((item) => item.execution_task_id !== refreshed.task.execution_task_id)]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '确认执行结果失败');
     } finally {
       setDecisionWorking(false);
     }
@@ -273,17 +391,33 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
       <div className="execution-chat-thread" aria-live="polite">
         {selectedTask ? <>
           <UserMessage task={selectedTask} />
+          <ExecutionTimeline events={events} />
           <AssistantPlan
-            task={selectedTask}
-            approval={selectedApproval}
-            action={selectedAction}
+            task={detail?.task ?? selectedTask}
+            approval={detail?.approval ?? selectedApproval}
+            action={detailAction ?? selectedAction}
+            detail={detail}
             runtimeStatus={selectedStatus ?? selectedTask.status}
             canApprove={role === 'system_admin'}
             decisionWorking={decisionWorking}
             onApprove={() => void decideApproval('approve')}
             onReject={() => void decideApproval('reject')}
           />
-          {selectedAction ? <ExecutionResult action={selectedAction} /> : null}
+          {(detailAction ?? selectedAction) ? <ExecutionResult action={(detailAction ?? selectedAction)!} /> : null}
+          {selectedStatus === 'uncertain' && role === 'system_admin' ? <div className="execution-message execution-message-assistant">
+            <span className="execution-message-avatar"><Bot size={17} /></span>
+            <div className="execution-message-content">
+              <span className="execution-message-role">管理员确认</span>
+              <p>远端命令已发出但连接中断，系统不会自动重试。请核对现场状态后确认。</p>
+              <div className="execution-approval-actions">
+                <Button disabled={decisionWorking} onClick={() => void reconcileAction('confirmed_failed')}>确认失败</Button>
+                <Button type="primary" loading={decisionWorking} onClick={() => void reconcileAction('confirmed_success')}>确认成功</Button>
+              </div>
+            </div>
+          </div> : null}
+          {selectedStatus && !terminalStatuses.has(selectedStatus) ? <div className="execution-task-controls">
+            <Button danger disabled={decisionWorking} onClick={() => void cancelTask()}>取消任务</Button>
+          </div> : null}
         </> : <div className="execution-chat-empty">
           <span className="execution-empty-mark"><Bot size={28} /></span>
           <strong>需要执行什么运维任务？</strong>
@@ -323,7 +457,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
             aria-label="任务描述"
             autoSize={{ minRows: 2, maxRows: 7 }}
             maxLength={2000}
-            placeholder="描述你希望 SmartOps 执行的任务"
+            placeholder={selectedTask?.status === 'waiting_clarification' ? '补充任务信息后继续' : '描述你希望 SmartOps 执行的任务'}
             onPressEnter={(event) => {
               if (!event.shiftKey && !generating) {
                 event.preventDefault();
@@ -364,6 +498,7 @@ type AssistantPlanProps = {
   task: ExecutionTaskRow;
   approval?: ApprovalRow;
   action?: ActionRunRow;
+  detail?: TaskDetail | null;
   runtimeStatus: string;
   canApprove: boolean;
   decisionWorking: boolean;
@@ -371,7 +506,7 @@ type AssistantPlanProps = {
   onReject: () => void;
 };
 
-function AssistantPlan({ task, approval, action, runtimeStatus, canApprove, decisionWorking, onApprove, onReject }: AssistantPlanProps) {
+function AssistantPlan({ task, approval, action, detail, runtimeStatus, canApprove, decisionWorking, onApprove, onReject }: AssistantPlanProps) {
   const unsupported = task.status === 'unsupported';
   const waitingApproval = runtimeStatus === 'pending' || runtimeStatus === 'pending_approval';
   return <div className="execution-message execution-message-assistant">
@@ -388,6 +523,12 @@ function AssistantPlan({ task, approval, action, runtimeStatus, canApprove, deci
         <span><small>执行 Playbook</small>{task.playbook_id || '无'}</span>
         <span><small>风险等级</small>{task.risk_level || '无'}</span>
       </div>
+      {detail?.risk ? <div className="execution-risk-summary">
+        <strong>风险分析：{detail.risk.effective_risk}</strong>
+        <span>AI 建议 {detail.risk.suggested_risk}，SmartOps 按策略最终裁定为 {detail.risk.effective_risk}。</span>
+        {detail.risk.proposal.risk_reasons?.length ? <ul>{detail.risk.proposal.risk_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
+      </div> : null}
+      {detail?.grants?.[0] ? <span className="execution-record-id">执行授权：{detail.grants[0].grant_id}（{detail.grants[0].status}）</span> : null}
       {waitingApproval ? <div className="execution-approval-box">
         <div>
           <strong>等待人工审批</strong>
@@ -407,10 +548,26 @@ function AssistantPlan({ task, approval, action, runtimeStatus, canApprove, deci
   </div>;
 }
 
+function ExecutionTimeline({ events }: { events: ExecutionEvent[] }) {
+  if (!events.length) return null;
+  return <div className="execution-message execution-message-assistant execution-event-message">
+    <span className="execution-message-avatar"><Bot size={17} /></span>
+    <div className="execution-message-content">
+      <span className="execution-message-role">执行进度</span>
+      <ol className="execution-event-list">{events.map((event) => <li key={event.event_id}>
+        <span>{eventText[event.event_type] ?? event.event_type}</span>
+        <time>{formatChinaTime(event.created_at)}</time>
+        {typeof event.payload.question === 'string' ? <small>{event.payload.question}</small> : null}
+      </li>)}</ol>
+    </div>
+  </div>;
+}
+
 function ExecutionResult({ action }: { action: ActionRunRow }) {
   const checks = action.verification_result?.checks ?? [];
   const success = action.status === 'success';
   const finished = terminalStatuses.has(action.status);
+  const filesystems = action.result_summary?.filesystems ?? [];
   return <div className="execution-message execution-message-assistant execution-result-message">
     <span className="execution-message-avatar"><Bot size={17} /></span>
     <div className="execution-message-content">
@@ -429,7 +586,15 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
         <strong>{check.name}</strong>
         <span>{check.message}</span>
       </div>)}</div> : null}
-      {finished ? <div className="execution-output-grid">
+      {filesystems.length ? <div className="execution-filesystem-table">
+        <strong>文件系统使用量</strong>
+        {filesystems.map((item, index) => <div key={`${item.filesystem ?? 'fs'}-${index}`}>
+          <span>{item.mountpoint ?? item.filesystem ?? '-'}</span>
+          <span>{item.used ?? '-'} / {item.size ?? '-'}</span>
+          <Tag color="blue">{item.use_percent ?? '-'}</Tag>
+        </div>)}
+      </div> : null}
+      {finished && !action.output_redacted ? <div className="execution-output-grid">
         <details open={Boolean(action.stdout)}>
           <summary>标准输出</summary>
           <pre>{action.stdout || '无'}</pre>
@@ -438,7 +603,7 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
           <summary>错误输出</summary>
           <pre>{action.stderr}</pre>
         </details> : null}
-      </div> : <div className="execution-thinking"><i /><i /><i /> 正在等待本地执行结果</div>}
+      </div> : !finished ? <div className="execution-thinking"><i /><i /><i /> 正在等待本地执行结果</div> : <p className="execution-message-context">原始输出已在本地脱敏，仅展示结构化验证结果。</p>}
       <span className="execution-record-id">执行记录：{action.action_run_id}</span>
     </div>
   </div>;

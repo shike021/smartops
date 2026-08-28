@@ -109,7 +109,7 @@ compose() {
 
 stop_consumers() {
   [ "$platform" = center ] || return 0
-  compose stop center-worker center-scheduler center-agent-runtime center-agent-actions center-im-gateway >/dev/null 2>&1 || true
+  compose stop center-worker center-scheduler center-agent-runtime center-codex-runtime center-agent-actions center-im-gateway >/dev/null 2>&1 || true
 }
 
 backup_database() {

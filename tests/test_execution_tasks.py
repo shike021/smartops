@@ -214,7 +214,7 @@ def test_create_execution_task_rejects_secret_bearing_description() -> None:
         app.dependency_overrides.clear()
 
 
-def test_active_mode_links_execution_task_to_waiting_approval_agent() -> None:
+def test_active_mode_queues_supervisor_planning_without_inline_approval() -> None:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
     _seed_assets(session_factory)
@@ -243,13 +243,13 @@ def test_active_mode_links_execution_task_to_waiting_approval_agent() -> None:
             task = session.get(ExecutionTask, response.json()["execution_task_id"])
             assert task is not None
             assert task.agent_session_id is not None
-            approval = session.get(ApprovalRequest, task.approval_request_id)
-            assert approval is not None
-            assert approval.agent_task_id is not None
-            agent_task = session.get(AgentTask, approval.agent_task_id)
+            assert task.status == "planning_queued"
+            assert task.approval_request_id is None
+            agent_task = session.scalar(select(AgentTask))
             assert agent_task is not None
-            assert agent_task.status == "waiting_external"
-            assert approval.action_snapshot["asset_ids"] == ["asset_nginx_1"]
+            assert agent_task.agent_type == "supervisor"
+            assert agent_task.status == "queued"
+            assert agent_task.input_refs["workflow_kind"] == "operator_execution"
     finally:
         app.dependency_overrides.clear()
 
@@ -372,6 +372,7 @@ def _configure_app(session_factory, planner: RecordingTaskPlanner, *, runtime_mo
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[center_main.get_execution_task_planner] = lambda: planner
     app.dependency_overrides[center_main.get_agent_runtime_mode] = lambda: runtime_mode
+    app.dependency_overrides[center_main.get_agent_task_enqueuer] = lambda: (lambda _task_id: None)
     state.license_claims = _active_claims()
     state.last_heartbeat_at = datetime.now(timezone.utc)
 

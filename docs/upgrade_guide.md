@@ -21,6 +21,10 @@ Commercial v1 upgrades are online Docker Compose upgrades. Offline packages and 
    - One manual collection job.
    - One R1 Playbook approval flow.
    - One action run includes `verification_result`.
+   - `center-codex-runtime` health reports the fixed Codex binary as available.
+   - `center-codex-runtime` only joins the internal runtime network and its Responses base URL points to the Center relay.
+   - One execution-center R0 task completes through Planning, Risk, Grant, MCP and verification.
+   - `POST <Cloud URL>/v1/responses` without an installation token returns `401`, not `405`.
 
 ## 中文后台升级检查
 

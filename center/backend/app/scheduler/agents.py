@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import AgentSession, AgentStep, AgentTask
+from center.backend.app.models import ActionRun, AgentSession, AgentStep, AgentTask, ExecutionTask
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.services.audit import record_audit
 
@@ -81,7 +81,13 @@ def _dispatchable_task_predicate(now: datetime, stale_before: datetime):
 
 def _expired_leases_statement(now: datetime, *, dialect_name: str):
     statement = (
-        select(AgentTask.task_id, AgentTask.attempts, AgentTask.max_attempts)
+        select(
+            AgentTask.task_id,
+            AgentTask.attempts,
+            AgentTask.max_attempts,
+            AgentTask.agent_type,
+            AgentTask.input_refs,
+        )
         .where(
             AgentTask.status.in_(("claimed", "running")),
             AgentTask.lease_expires_at.is_not(None),
@@ -109,8 +115,56 @@ def _recover_expired_leases(session: Session, now: datetime) -> None:
             error_category="lease_expired",
             commit=False,
         )
+    uncertain_execution_ids = [
+        _mark_expired_execution_uncertain(session, row, now)
+        for row in expired_rows
+        if row.attempts >= row.max_attempts
+        and row.agent_type == "execution_verification"
+        and isinstance(row.input_refs, dict)
+        and row.input_refs.get("workflow_kind") == "operator_execution"
+    ]
     session.commit()
     session.expire_all()
+    if any(uncertain_execution_ids):
+        from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
+
+        workflow = ExecutionWorkflowRepository(session)
+        for execution_task_id in [value for value in uncertain_execution_ids if value]:
+            workflow.append_event(
+                execution_task_id,
+                producer="execution_verification",
+                event_type="execution.uncertain",
+                payload={"error_category": "execution_lease_expired"},
+                correlation_id=execution_task_id,
+            )
+
+
+def _mark_expired_execution_uncertain(session: Session, row, now: datetime) -> str | None:
+    execution_task_id = str(row.input_refs.get("execution_task_id") or "")
+    if not execution_task_id:
+        return None
+    record = session.get(ExecutionTask, execution_task_id)
+    if record is None or record.status in {"completed", "failed", "uncertain", "cancelled"}:
+        return None
+    record.status = "uncertain"
+    record.current_phase = "completed"
+    record.failure_category = "execution_lease_expired"
+    record.version += 1
+    action = session.scalar(
+        select(ActionRun)
+        .where(ActionRun.agent_task_id == row.task_id)
+        .order_by(ActionRun.created_at.desc())
+        .limit(1)
+    )
+    if action is not None and action.status in {"queued", "running"}:
+        action.status = "uncertain"
+        action.ended_at = now
+        action.result_summary = {
+            "status": "uncertain",
+            "error_category": "execution_lease_expired",
+        }
+        action.output_redacted = True
+    return execution_task_id
 
 
 def _recover_expired_task_ids(

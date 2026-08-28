@@ -106,17 +106,17 @@ class TestBuildDiagnosisModelClient:
             _seed_license(session, _claims(), token=None)
         assert build_diagnosis_model_client("ags_1", session_factory=session_factory) is None
 
-    def test_constructs_client_with_cloud_url_and_token(self, monkeypatch) -> None:
+    def test_constructs_client_with_center_codex_runtime_url_and_token(self, monkeypatch) -> None:
         engine, session_factory = create_sqlite_memory_session_factory()
         initialize_database(engine)
         with session_factory() as session:
             _seed_license(session, _claims())
-        monkeypatch.setenv("SMARTOPS_CLOUD_URL", "http://cloud.example.test:8001")
+        monkeypatch.setenv("SMARTOPS_CODEX_RUNTIME_URL", "http://codex-runtime.example.test:8090")
 
         client = build_diagnosis_model_client("ags_1", session_factory=session_factory)
 
         assert client is not None
-        assert client._cloud_url == "http://cloud.example.test:8001"
+        assert client._cloud_url == "http://codex-runtime.example.test:8090"
         assert client._installation_token == "test-installation-token"
         assert client._session_id == "ags_1"
 

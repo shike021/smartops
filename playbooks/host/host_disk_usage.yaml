@@ -1,0 +1,19 @@
+id: host_disk_usage
+name: Check Host Filesystem Usage
+asset_types:
+  - host_linux
+  - nginx
+  - caddy
+risk_level: R0
+requires_approval: false
+params: {}
+precheck:
+  - id: check_df_exists
+    command: command -v df
+    timeout: 5
+execute:
+  - id: read_filesystem_usage
+    command: df -P -h
+    timeout: 15
+postcheck: []
+signature: dev-release-signature

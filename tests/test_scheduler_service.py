@@ -14,11 +14,13 @@ from sqlalchemy.orm import sessionmaker
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import (
+    ActionRun,
     AgentSession,
     AgentTask,
     Asset,
     CollectionJob,
     CollectionRun,
+    ExecutionTask,
     NotificationOutboxDelivery,
     SystemAuditLog,
 )
@@ -196,6 +198,72 @@ def test_agent_scheduler_dispatches_due_retryable_task_and_recovers_expired_runn
         assert recovered.lease_expires_at is None
         assert recovered.next_attempt_at == now.replace(tzinfo=None)
         assert session.get(AgentSession, recovered.session_id).status == "waiting_retry"
+
+
+def test_expired_stage_three_lease_is_uncertain_and_never_republished() -> None:
+    engine, session_factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    now = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    enqueue = _RecordingCollectionRunEnqueuer()
+
+    with session_factory() as session:
+        runtime = AgentSession(
+            session_id="ags_execution_expired",
+            kind="operator_execution",
+            goal="执行任务",
+            trigger_source="console",
+            asset_ids=[],
+            runtime_mode="active",
+            status="running",
+        )
+        execution_task = ExecutionTask(
+            execution_task_id="optask_execution_expired",
+            idempotency_key="execution-expired",
+            description="执行任务",
+            status="executing",
+            current_phase="execution",
+            active_plan_id="plan_execution_expired",
+            agent_session_id=runtime.session_id,
+        )
+        session.add_all(
+            [
+                runtime,
+                execution_task,
+                AgentTask(
+                    task_id="agtask_execution_expired",
+                    session_id=runtime.session_id,
+                    agent_type="execution_verification",
+                    objective="执行并验证",
+                    input_refs={
+                        "workflow_kind": "operator_execution",
+                        "execution_task_id": execution_task.execution_task_id,
+                        "plan_id": execution_task.active_plan_id,
+                        "grant_id": "grant_execution_expired",
+                    },
+                    idempotency_key="execution-expired-agent",
+                    status="running",
+                    attempts=1,
+                    max_attempts=1,
+                    lease_token="expired-write-lease",
+                    lease_expires_at=now - timedelta(seconds=1),
+                ),
+                ActionRun(
+                    action_run_id="act_execution_expired",
+                    approval_request_id="apr_execution_expired",
+                    session_id=runtime.session_id,
+                    plan_id=execution_task.active_plan_id,
+                    grant_id="grant_execution_expired",
+                    agent_task_id="agtask_execution_expired",
+                    status="queued",
+                ),
+            ]
+        )
+        session.commit()
+
+        assert agent_scheduler.dispatch_agent_tasks(session, now, enqueue) == []
+        assert enqueue.calls == []
+        assert session.get(ExecutionTask, execution_task.execution_task_id).status == "uncertain"
+        assert session.get(ActionRun, "act_execution_expired").status == "uncertain"
 
 
 def test_agent_scheduler_dispatches_retry_when_backoff_is_due_despite_recent_delivery() -> None:

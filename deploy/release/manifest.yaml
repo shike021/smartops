@@ -5,6 +5,8 @@ requires_online_access: true
 description: Online Docker Compose release package for SmartOps commercial v1.
 agent_runtime_service: center-agent-runtime
 agent_runtime_queue: agent-runtime
+codex_runtime_service: center-codex-runtime
+codex_runtime_version: "0.150.1"
 agent_actions_service: center-agent-actions
 agent_actions_queue: agent-actions
 include:
@@ -25,6 +27,7 @@ include:
   - playbooks/caddy/caddy_config_test.yaml
   - playbooks/caddy/caddy_reload.yaml
   - playbooks/network/host_ping_check.yaml
+  - playbooks/host/host_disk_usage.yaml
   - deploy/release/README.md
   - deploy/release/manifest.yaml
   - deploy/release/license_public_key.pem

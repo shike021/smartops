@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import hmac
+import asyncio
+import json
 from time import monotonic
 from datetime import date, datetime, timezone
 from typing import Any
@@ -9,7 +11,7 @@ from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -19,6 +21,8 @@ from aiops_common.license import LicenseClaims, LicenseTokenError, verify_licens
 
 from center.backend.app.agents.api import router as agent_runtime_router
 from center.backend.app.agents.observation import create_manual_observation_task
+from center.backend.app.agents.mcp_adapter import SmartOpsMCPGateway
+from center.backend.app.agents.mcp_capability import MCPCapabilityError, verify_mcp_capability
 from center.backend.app.agents.modes import (
     action_agents_take_over,
     configured_agent_runtime_mode,
@@ -54,9 +58,10 @@ from center.backend.app.analyzer.provider import (
 )
 from center.backend.app.collector.runner import CommandOutput, SSHCommandExecutor
 from center.backend.app.collector.templates import default_collection_templates
-from center.backend.app.db.session import get_session
+from center.backend.app.db.session import SessionLocal, get_session
 from center.backend.app.im.webhook import IMWebhookError, build_approval_message, send_webhook
 from center.backend.app.schemas import (
+    ActionRunReconcile,
     AIAnalyzeRequest,
     ApprovalRequestCreate,
     AssetCreate,
@@ -80,6 +85,7 @@ from center.backend.app.schemas import (
     DirectIMConnectionUpdate,
     DirectIMInboundMessage,
     ExecutionTaskCreate,
+    ExecutionTaskMessage,
     IMChannelCreate,
     IMCommandRequest,
     LicenseActivateRequest,
@@ -149,6 +155,12 @@ from center.backend.app.services.direct_im import (
     direct_im_connection_to_dict,
 )
 from center.backend.app.services.licenses import CloudLicenseActivationError, CloudLicenseActivator, HTTPCloudLicenseActivator, LicenseStatusRepository
+from center.backend.app.services.responses_relay import (
+    ResponsesRelayError,
+    ResponsesRelayTransport,
+    cloud_responses_url,
+    default_responses_relay_transport,
+)
 from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
@@ -279,6 +291,10 @@ def get_cloud_license_activator() -> CloudLicenseActivator:
 
 def get_cloud_heartbeat_client() -> CloudHeartbeatClient:
     return HTTPCloudHeartbeatClient(os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001"))
+
+
+def get_responses_relay_transport() -> ResponsesRelayTransport:
+    return default_responses_relay_transport
 
 
 def deliver_im_notification(session: Session, channel_id: str, message: dict[str, str]) -> None:
@@ -1054,6 +1070,104 @@ def receive_direct_im_message(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
+@app.post("/api/internal/codex-mcp")
+def codex_mcp_gateway(
+    payload: dict[str, Any],
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    try:
+        context = verify_mcp_capability(supplied)
+    except MCPCapabilityError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Codex MCP capability is invalid") from exc
+    request_id = payload.get("id")
+    method = payload.get("method")
+    if method == "notifications/initialized":
+        return Response(status_code=status.HTTP_202_ACCEPTED)
+    try:
+        gateway = SmartOpsMCPGateway(session, context)
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "smartops-center", "version": "1.0.0"},
+            }
+        elif method == "tools/list":
+            result = {"tools": gateway.list_tools()}
+        elif method == "tools/call":
+            params = payload.get("params") or {}
+            result = gateway.call_tool(
+                str(params.get("name") or ""),
+                dict(params.get("arguments") or {}),
+            )
+        else:
+            raise ValueError("unsupported MCP method")
+        response_payload = {"jsonrpc": "2.0", "id": request_id, "result": result}
+    except Exception:
+        response_payload = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32000, "message": "SmartOps MCP request rejected"},
+        }
+    return JSONResponse(
+        response_payload,
+        headers={"Cache-Control": "no-store", "Mcp-Session-Id": context.task_id},
+    )
+
+
+@app.post("/api/internal/codex-cloud/v1/responses")
+def codex_cloud_responses_relay(
+    payload: dict[str, Any],
+    authorization: str | None = Header(default=None),
+    x_request_id: str | None = Header(default=None, alias="X-Request-ID"),
+    session: Session = Depends(get_session),
+    transport: ResponsesRelayTransport = Depends(get_responses_relay_transport),
+) -> StreamingResponse:
+    supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    try:
+        claims = verify_license_token(supplied, secret=CLOUD_SIGNING_SECRET)
+    except LicenseTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Codex Cloud authorization is invalid") from exc
+    persisted = LicenseStatusRepository(session).get_signed_license_token(claims.installation_id)
+    if not persisted or not hmac.compare_digest(supplied, persisted):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Codex Cloud authorization is invalid")
+    _restore_license_state_from_database(session)
+    if (
+        state.license_claims is None
+        or state.license_claims.installation_id != claims.installation_id
+        or not state.license_state().can("ai_analysis")
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Codex Cloud authorization is not active")
+    if "input" not in payload:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Responses input is required")
+    headers = {
+        "Authorization": f"Bearer {supplied}",
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream, application/json",
+    }
+    if x_request_id:
+        headers["X-Request-ID"] = x_request_id
+    try:
+        upstream = transport.open(
+            cloud_responses_url(os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001")),
+            headers,
+            payload,
+            300,
+        )
+    except ResponsesRelayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail="Cloud Responses 服务不可用") from exc
+    if upstream.status_code < 200 or upstream.status_code >= 300:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cloud Responses 服务不可用")
+    content_type = upstream.headers.get("content-type", "text/event-stream")
+    return StreamingResponse(
+        upstream.chunks,
+        status_code=200,
+        media_type=content_type.split(";", 1)[0],
+        headers={"Cache-Control": "no-store", **({"X-Request-ID": x_request_id} if x_request_id else {})},
+    )
+
+
 @app.get("/api/collection/jobs")
 def list_collection_jobs(session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     return {"items": [collection_job_to_dict(job) for job in CollectionJobRepository(session).list()]}
@@ -1094,13 +1208,364 @@ def list_execution_tasks(
     }
 
 
+@app.get("/api/execution-tasks/{execution_task_id}")
+def get_execution_task_detail(
+    execution_task_id: str,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    from center.backend.app.models import (
+        ActionRun,
+        ApprovalRequest,
+        ExecutionGrant,
+        ExecutionPlanSnapshot,
+        ExecutionTask,
+        RiskAssessment,
+    )
+
+    task = session.get(ExecutionTask, execution_task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行任务不存在")
+    plan = session.get(ExecutionPlanSnapshot, task.active_plan_id) if task.active_plan_id else None
+    risk = session.scalar(
+        select(RiskAssessment)
+        .where(RiskAssessment.execution_task_id == execution_task_id)
+        .order_by(RiskAssessment.created_at.desc())
+        .limit(1)
+    )
+    approval = session.get(ApprovalRequest, task.approval_request_id) if task.approval_request_id else None
+    grants = list(
+        session.scalars(
+            select(ExecutionGrant)
+            .where(ExecutionGrant.execution_task_id == execution_task_id)
+            .order_by(ExecutionGrant.created_at.desc())
+        )
+    )
+    actions = list(
+        session.scalars(
+            select(ActionRun)
+            .where(ActionRun.plan_id == task.active_plan_id)
+            .order_by(ActionRun.created_at)
+        )
+    ) if task.active_plan_id else []
+    return {
+        "task": execution_task_to_dict(task),
+        "plan": _execution_plan_to_dict(plan) if plan else None,
+        "risk": _risk_assessment_to_dict(risk) if risk else None,
+        "approval": approval_to_dict(approval) if approval else None,
+        "grants": [_execution_grant_to_dict(item) for item in grants],
+        "actions": [action_run_to_dict(item) for item in actions],
+    }
+
+
+@app.get("/api/execution-tasks/{execution_task_id}/events")
+def get_execution_task_events(
+    execution_task_id: str,
+    after_sequence: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    from center.backend.app.models import AgentEvent, ExecutionTask
+
+    task = session.get(ExecutionTask, execution_task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行任务不存在")
+    if task.agent_session_id is None:
+        return {"items": [], "last_sequence": after_sequence}
+    events = list(
+        session.scalars(
+            select(AgentEvent)
+            .where(
+                AgentEvent.session_id == task.agent_session_id,
+                AgentEvent.sequence > after_sequence,
+            )
+            .order_by(AgentEvent.sequence)
+            .limit(500)
+        )
+    )
+    return {
+        "items": [_execution_event_to_dict(item) for item in events],
+        "last_sequence": events[-1].sequence if events else after_sequence,
+    }
+
+
+@app.get("/api/execution-tasks/{execution_task_id}/stream")
+async def stream_execution_task_events(
+    execution_task_id: str,
+    request: Request,
+    after_sequence: int = Query(default=0, ge=0),
+) -> StreamingResponse:
+    from center.backend.app.models import AgentEvent, ExecutionTask
+
+    with SessionLocal() as check_session:
+        if check_session.get(ExecutionTask, execution_task_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行任务不存在")
+
+    async def generate():
+        sequence = after_sequence
+        idle_ticks = 0
+        terminal = {"completed", "failed", "uncertain", "cancelled", "rejected", "unsupported", "planning_failed", "blocked"}
+        while not await request.is_disconnected():
+            with SessionLocal() as stream_session:
+                task = stream_session.get(ExecutionTask, execution_task_id)
+                if task is None or task.agent_session_id is None:
+                    return
+                events = list(
+                    stream_session.scalars(
+                        select(AgentEvent)
+                        .where(
+                            AgentEvent.session_id == task.agent_session_id,
+                            AgentEvent.sequence > sequence,
+                        )
+                        .order_by(AgentEvent.sequence)
+                        .limit(100)
+                    )
+                )
+                task_status = task.status
+            if events:
+                idle_ticks = 0
+                for event in events:
+                    sequence = event.sequence
+                    payload = json.dumps(_execution_event_to_dict(event), ensure_ascii=False)
+                    yield f"id: {event.sequence}\nevent: execution_event\ndata: {payload}\n\n"
+            else:
+                idle_ticks += 1
+                yield ": keepalive\n\n"
+            if task_status in terminal and not events and idle_ticks >= 2:
+                return
+            await asyncio.sleep(1)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/execution-tasks/{execution_task_id}/messages", status_code=status.HTTP_202_ACCEPTED)
+def add_execution_task_message(
+    execution_task_id: str,
+    payload: ExecutionTaskMessage,
+    session: Session = Depends(get_session),
+    task_enqueuer=Depends(get_agent_task_enqueuer),
+) -> dict[str, Any]:
+    from aiops_common.safe_text import assert_no_secret_material
+    from center.backend.app.models import ApprovalRequest, Asset, ExecutionGrant, ExecutionTask
+    from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
+
+    task = session.get(ExecutionTask, execution_task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行任务不存在")
+    if task.status != "waiting_clarification":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前任务不在等待补充信息状态")
+    try:
+        assert_no_secret_material(
+            {"message": payload.message, "asset_ref": payload.asset_ref or ""},
+            path="execution_task_message",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    if payload.asset_ref:
+        query = " ".join(payload.asset_ref.strip().casefold().split())
+        assets = list(session.scalars(select(Asset).order_by(Asset.asset_id)))
+        matches = [
+            asset
+            for asset in assets
+            if any(
+                query in " ".join(str(value).strip().casefold().split())
+                for value in [asset.asset_id, asset.hostname, asset.ip, *(asset.tags or [])]
+            )
+        ]
+        if len(matches) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="补充信息中的资产必须唯一匹配",
+            )
+        asset = matches[0]
+        task.asset_id = asset.asset_id
+        task.asset_resolution = "input_match"
+    task.description = f"{task.description}\n补充信息：{payload.message.strip()}"
+    previous_approval_id = task.approval_request_id
+    if previous_approval_id:
+        old_approval = session.get(ApprovalRequest, previous_approval_id)
+        if old_approval is not None and old_approval.status == "pending":
+            old_approval.status = "rejected"
+            old_approval.decided_at = datetime.now(timezone.utc)
+    task.status = "planning_queued"
+    task.current_phase = "planning"
+    task.failure_category = None
+    task.version += 1
+    for grant in session.scalars(
+        select(ExecutionGrant).where(
+            ExecutionGrant.execution_task_id == execution_task_id,
+            ExecutionGrant.status == "active",
+        )
+    ):
+        grant.status = "revoked"
+    session.commit()
+    if previous_approval_id:
+        _finalize_approval_agent_task(session, previous_approval_id, "rejected")
+    workflow = ExecutionWorkflowRepository(session)
+    workflow.append_event(
+        execution_task_id,
+        producer="interaction",
+        event_type="planning.clarification_received",
+        payload={"message": payload.message.strip(), "asset_id": task.asset_id},
+        correlation_id=execution_task_id,
+    )
+    agent_task = AgentRuntimeRepository(session).enqueue_task(
+        task.agent_session_id or "",
+        "supervisor",
+        "根据用户补充信息重新生成执行计划",
+        {"workflow_kind": "operator_execution", "execution_task_id": execution_task_id},
+        f"execution-planning:{execution_task_id}:v{task.version}",
+        max_attempts=3,
+    )
+    task_enqueuer(agent_task.task_id)
+    return execution_task_to_dict(task)
+
+
+@app.post("/api/execution-tasks/{execution_task_id}/cancel")
+def cancel_execution_task(
+    execution_task_id: str,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    from center.backend.app.models import ActionRun, AssetActionLease, ExecutionGrant, ExecutionTask
+    from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
+
+    task = session.get(ExecutionTask, execution_task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行任务不存在")
+    if task.status in {"completed", "failed", "uncertain", "cancelled"}:
+        return execution_task_to_dict(task)
+    if task.agent_session_id:
+        AgentRuntimeRepository(session).cancel_session(task.agent_session_id)
+        task = session.get(ExecutionTask, execution_task_id)
+        assert task is not None
+    action = session.scalar(
+        select(ActionRun)
+        .where(ActionRun.plan_id == task.active_plan_id)
+        .order_by(ActionRun.created_at.desc())
+        .limit(1)
+    ) if task.active_plan_id else None
+    became_uncertain = action is not None and action.status == "running"
+    if action is not None and action.status == "queued":
+        action.status = "cancelled"
+        action.ended_at = datetime.now(timezone.utc)
+        action.result_summary = {"status": "cancelled"}
+        action.output_redacted = True
+    elif became_uncertain:
+        action.status = "uncertain"
+        action.ended_at = datetime.now(timezone.utc)
+        action.result_summary = {
+            "status": "uncertain",
+            "error_category": "cancel_requested_while_running",
+        }
+        action.output_redacted = True
+        for lease in session.scalars(
+            select(AssetActionLease).where(
+                AssetActionLease.action_run_id == action.action_run_id,
+                AssetActionLease.state == "active",
+            )
+        ):
+            lease.state = "uncertain"
+    task.status = "uncertain" if became_uncertain else "cancelled"
+    task.current_phase = "completed"
+    task.failure_category = "cancel_requested_while_running" if became_uncertain else None
+    task.version += 1
+    for grant in session.scalars(
+        select(ExecutionGrant).where(
+            ExecutionGrant.execution_task_id == execution_task_id,
+            ExecutionGrant.status == "active",
+        )
+    ):
+        grant.status = "revoked"
+    session.commit()
+    ExecutionWorkflowRepository(session).append_event(
+        execution_task_id,
+        producer="interaction",
+        event_type="execution.uncertain" if became_uncertain else "execution.cancelled",
+        payload={
+            "execution_task_id": execution_task_id,
+            **({"action_run_id": action.action_run_id} if action is not None else {}),
+        },
+        correlation_id=execution_task_id,
+    )
+    return execution_task_to_dict(task)
+
+
+def _execution_plan_to_dict(record: Any) -> dict[str, Any]:
+    return {
+        "plan_id": record.plan_id,
+        "execution_task_id": record.execution_task_id,
+        "plan_version": record.plan_version,
+        "plan_hash": record.plan_hash,
+        "objective": record.objective,
+        "asset_ids": list(record.asset_ids or []),
+        "steps": list(record.steps or []),
+        "tool_intents": list(record.tool_intents or []),
+        "required_privilege": record.required_privilege,
+        "expected_results": list(record.expected_results or []),
+        "verification_rules": list(record.verification_rules or []),
+        "stop_conditions": list(record.stop_conditions or []),
+        "context_hash": record.context_hash,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+    }
+
+
+def _risk_assessment_to_dict(record: Any) -> dict[str, Any]:
+    return {
+        "risk_assessment_id": record.risk_assessment_id,
+        "plan_id": record.plan_id,
+        "suggested_risk": record.suggested_risk,
+        "effective_risk": record.effective_risk,
+        "proposal": dict(record.proposal or {}),
+        "factors": dict(record.factors or {}),
+        "policy_version": record.policy_version,
+        "policy_hash": record.policy_hash,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+    }
+
+
+def _execution_grant_to_dict(record: Any) -> dict[str, Any]:
+    return {
+        "grant_id": record.grant_id,
+        "plan_id": record.plan_id,
+        "risk_assessment_id": record.risk_assessment_id,
+        "asset_ids": list(record.asset_ids or []),
+        "allowed_tools": list(record.allowed_tools or []),
+        "max_privilege": record.max_privilege,
+        "max_tool_calls": record.max_tool_calls,
+        "tool_call_count": record.tool_call_count,
+        "timeout_seconds": record.timeout_seconds,
+        "expires_at": record.expires_at.isoformat() if record.expires_at else None,
+        "issued_by": record.issued_by,
+        "approval_request_id": record.approval_request_id,
+        "status": record.status,
+        "consumed_at": record.consumed_at.isoformat() if record.consumed_at else None,
+    }
+
+
+def _execution_event_to_dict(record: Any) -> dict[str, Any]:
+    return {
+        "event_id": record.event_id,
+        "sequence": record.sequence,
+        "event_type": record.event_type,
+        "producer": record.producer,
+        "payload": dict(record.payload or {}),
+        "correlation_id": record.correlation_id,
+        "causation_id": record.causation_id,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+    }
+
+
 @app.post("/api/execution-tasks", status_code=status.HTTP_201_CREATED)
 def create_execution_task(
     payload: ExecutionTaskCreate,
+    request: Request,
     response: Response,
     session: Session = Depends(get_session),
     planner: ExecutionTaskPlanner = Depends(get_execution_task_planner),
     runtime_mode: str = Depends(get_agent_runtime_mode),
+    task_enqueuer=Depends(get_agent_task_enqueuer),
 ) -> dict[str, Any]:
     _require_capability("ai_analysis", session)
     _require_capability("playbook_execution", session)
@@ -1109,6 +1574,12 @@ def create_execution_task(
             session,
             planner,
             runtime_mode=runtime_mode,
+            requested_by_user_id=getattr(
+                getattr(request.state, "current_user", None),
+                "id",
+                None,
+            ),
+            task_enqueuer=task_enqueuer,
         ).create(payload)
     except ExecutionTaskError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -1432,19 +1903,40 @@ def list_approvals(session: Session = Depends(get_session)) -> dict[str, list[di
 @app.post("/api/approvals/{approval_request_id}/approve")
 def approve_in_console(
     approval_request_id: str,
+    request: Request,
     session: Session = Depends(get_session),
     playbook_executor: PlaybookCommandExecutor | None = Depends(get_playbook_command_executor),
     ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> dict[str, str]:
     repository = ApprovalRepository(session)
-    approval = repository.set_status(approval_request_id, "approved")
+    approval = repository.get(approval_request_id)
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    grant_id: str | None = None
+    if approval.plan_id:
+        from center.backend.app.agents.execution_risk import approve_execution_plan
+
+        actor = getattr(request.state, "current_user", None)
+        try:
+            grant = approve_execution_plan(
+                session,
+                approval,
+                decided_by_user_id=getattr(actor, "id", None),
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        grant_id = grant.grant_id
+        session.refresh(approval)
+    else:
+        approval = repository.set_status(approval_request_id, "approved")
+        assert approval is not None
     _finalize_approval_agent_task(session, approval_request_id, "approved")
 
     # Agent 接管执行时，enqueue execution task 到 agent-runtime 队列
     if _execution_agent_active() and approval.agent_task_id:
-        return _enqueue_execution_task(session, approval)
+        return _enqueue_execution_task(session, approval, grant_id=grant_id)
 
     action_run = repository.create_action_run(approval_request_id)
     executor = playbook_executor or _asset_backed_playbook_executor(session, approval.params or {}, ssh_runner)
@@ -1454,10 +1946,47 @@ def approve_in_console(
 
 
 @app.post("/api/approvals/{approval_request_id}/reject")
-def reject_in_console(approval_request_id: str, session: Session = Depends(get_session)) -> dict[str, str]:
-    approval = ApprovalRepository(session).set_status(approval_request_id, "rejected")
+def reject_in_console(
+    approval_request_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    from center.backend.app.models import ExecutionGrant, ExecutionTask
+    from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
+
+    approval = ApprovalRepository(session).get(approval_request_id)
     if approval is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval request not found")
+    if approval.status != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="审批已处理")
+    approval.status = "rejected"
+    approval.decided_at = datetime.now(timezone.utc)
+    approval.decided_by_user_id = getattr(getattr(request.state, "current_user", None), "id", None)
+    if approval.plan_id:
+        task = session.get(ExecutionTask, approval.incident_id)
+        if task is None or task.active_plan_id != approval.plan_id:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="审批绑定的计划已失效")
+        task.status = "rejected"
+        task.current_phase = "completed"
+        task.version += 1
+        for grant in session.scalars(
+            select(ExecutionGrant).where(
+                ExecutionGrant.execution_task_id == task.execution_task_id,
+                ExecutionGrant.status == "active",
+            )
+        ):
+            grant.status = "revoked"
+        session.commit()
+        ExecutionWorkflowRepository(session).append_event(
+            task.execution_task_id,
+            producer="approval",
+            event_type="approval.decided",
+            payload={"approval_request_id": approval_request_id, "decision": "rejected"},
+            correlation_id=task.execution_task_id,
+            causation_id=approval.agent_task_id,
+        )
+    else:
+        session.commit()
     _finalize_approval_agent_task(session, approval_request_id, "rejected")
     return {"approval_request_id": approval_request_id, "status": "rejected"}
 
@@ -1473,6 +2002,13 @@ def public_approval(
     ssh_runner: SSHRemoteRunner = Depends(get_ssh_runner),
 ) -> dict[str, str]:
     try:
+        preview = state.approval_tokens().inspect(token)
+        preview_approval = ApprovalRepository(session).get(preview.approval_request_id)
+        if preview_approval is not None and preview_approval.plan_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Agent 执行计划必须由已登录的本地中心用户审批",
+            )
         decision = state.approval_tokens().consume(
             token,
             source_ip=request.client.host if request.client else "",
@@ -1533,6 +2069,80 @@ def get_public_approval(token: str, session: Session = Depends(get_session)) -> 
 @app.get("/api/action-runs")
 def list_action_runs(session: Session = Depends(get_session)) -> dict[str, list[dict[str, Any]]]:
     return {"items": [action_run_to_dict(item) for item in ApprovalRepository(session).list_action_runs()]}
+
+
+@app.post("/api/action-runs/{action_run_id}/reconcile")
+def reconcile_action_run(
+    action_run_id: str,
+    payload: ActionRunReconcile,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    from aiops_common.safe_text import assert_no_secret_material
+    from center.backend.app.agents.execution import _remember_verified_action
+    from center.backend.app.models import ActionRun, AssetActionLease, ExecutionTask
+    from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
+
+    actor = getattr(request.state, "current_user", None)
+    if actor is not None and actor.role != "system_admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅系统管理员可确认不确定执行结果")
+    try:
+        assert_no_secret_material(payload.note, path="action_reconcile_note")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    action = session.get(ActionRun, action_run_id)
+    if action is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行记录不存在")
+    if action.status != "uncertain" or action.plan_id is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该执行记录不需要人工确认")
+    task = session.scalar(select(ExecutionTask).where(ExecutionTask.active_plan_id == action.plan_id))
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="执行记录未关联当前任务计划")
+    confirmed_success = payload.outcome == "confirmed_success"
+    action.status = "success" if confirmed_success else "failed"
+    action.result_summary = {
+        "status": action.status,
+        "reconciled": True,
+        "note": payload.note.strip(),
+    }
+    action.output_redacted = True
+    task.status = "completed" if confirmed_success else "failed"
+    task.current_phase = "completed"
+    task.failure_category = None if confirmed_success else "reconciled_failed"
+    task.version += 1
+    for lease in session.scalars(
+        select(AssetActionLease).where(
+            AssetActionLease.action_run_id == action_run_id,
+            AssetActionLease.state == "uncertain",
+        )
+    ):
+        lease.state = "released"
+    record_audit(
+        session,
+        "execution_uncertain_reconciled",
+        {
+            "action_run_id": action_run_id,
+            "execution_task_id": task.execution_task_id,
+            "outcome": payload.outcome,
+        },
+        source="console",
+        object_type="action_run",
+        object_id=action_run_id,
+        result="success" if confirmed_success else "failed",
+        summary="管理员已确认不确定执行结果",
+    )
+    session.commit()
+    ExecutionWorkflowRepository(session).append_event(
+        task.execution_task_id,
+        producer="execution_verification",
+        event_type="execution.reconciled",
+        payload={"action_run_id": action_run_id, "outcome": payload.outcome},
+        correlation_id=task.execution_task_id,
+        causation_id=action.agent_task_id,
+    )
+    if confirmed_success:
+        _remember_verified_action(session, task, action)
+    return action_run_to_dict(action)
 
 
 def _operation_filters(
@@ -1773,6 +2383,7 @@ def _enqueue_execution_task(
     approval: Any,
     *,
     action_run_id: str | None = None,
+    grant_id: str | None = None,
 ) -> dict[str, str]:
     """审批通过后创建执行 Agent 任务并投递到 agent-runtime 队列。
 
@@ -1793,8 +2404,12 @@ def _enqueue_execution_task(
         "execution_verification",
         "执行 Playbook",
         {
+            "workflow_kind": "operator_execution" if grant_id else "legacy_approval",
             "approval_request_id": approval.approval_request_id,
             "action_run_id": resolved_action_run_id,
+            "execution_task_id": approval.incident_id if grant_id else None,
+            "plan_id": approval.plan_id if grant_id else None,
+            "grant_id": grant_id,
         },
         f"execution:{approval.approval_request_id}",
     )

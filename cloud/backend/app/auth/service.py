@@ -122,6 +122,6 @@ def _session_ttl_hours() -> int:
 
 def _is_machine_path(path: str) -> bool:
     return (
-        path in {"/health", "/api/auth/login", "/api/cloud/installations/activate", "/api/cloud/ai/analyze"}
+        path in {"/health", "/api/auth/login", "/api/cloud/installations/activate", "/api/cloud/ai/analyze", "/v1/responses"}
         or (path.startswith("/api/cloud/installations/") and path.endswith("/heartbeat"))
     )
