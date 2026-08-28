@@ -19,9 +19,16 @@ from sqlalchemy.orm import Session
 
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.agents.execution import ExecutionAgent
-from center.backend.app.agents.repository import ClaimedAgentTask
+from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.db.session import SessionLocal
-from center.backend.app.models import ActionRun, AgentStep, AgentTask, ExecutionGrant
+from center.backend.app.models import (
+    ActionRun,
+    AgentStep,
+    AgentTask,
+    ExecutionGrant,
+    ExecutionTask,
+)
+from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
 
 
 MCP_TO_QUALIFIED_TOOL = {
@@ -97,24 +104,43 @@ class SmartOpsMCPGateway:
         return tools
 
     def call_tool(self, mcp_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        grant = self._active_grant(allow_consumed=True)
         if arguments:
+            self._queue_scope_replan(grant, reason="model_defined_arguments")
             raise ValueError("SmartOps MCP tools do not accept model-defined execution parameters")
         qualified_name = MCP_TO_QUALIFIED_TOOL.get(mcp_name)
         if qualified_name is None:
+            self._queue_scope_replan(grant, reason="tool_not_registered")
             raise ValueError("MCP tool is not registered")
-        grant = self._active_grant(allow_consumed=True)
         if qualified_name not in set(grant.allowed_tools or []):
+            self._queue_scope_replan(grant, reason="tool_outside_grant")
             raise ValueError("MCP tool is outside the ExecutionGrant scope")
         self._reserve_tool_call(grant)
-        if qualified_name == "execution.verify.v1":
-            result = self._verification_result(grant)
-        else:
-            task = self._claimed_task()
-            dispatch = self.execution_agent.run(task)
-            if dispatch.after_state_commit is not None:
-                dispatch.after_state_commit()
-            result = dispatch.output_summary
+        self._append_tool_event("tool.started", grant, qualified_name)
+        try:
+            if qualified_name == "execution.verify.v1":
+                result = self._verification_result(grant)
+            else:
+                task = self._claimed_task()
+                dispatch = self.execution_agent.run(task)
+                if dispatch.after_state_commit is not None:
+                    dispatch.after_state_commit()
+                result = dispatch.output_summary
+        except Exception as exc:
+            self._append_tool_event(
+                "tool.failed",
+                grant,
+                qualified_name,
+                error_category=type(exc).__name__[:64],
+            )
+            raise
         assert_no_secret_material(result, path="mcp_tool_result")
+        self._append_tool_event(
+            "tool.completed",
+            grant,
+            qualified_name,
+            result=result,
+        )
         return {
             "content": [
                 {
@@ -125,6 +151,93 @@ class SmartOpsMCPGateway:
             "structuredContent": result,
             "isError": False,
         }
+
+    def _append_tool_event(
+        self,
+        event_type: str,
+        grant: ExecutionGrant,
+        tool_name: str,
+        *,
+        result: dict[str, Any] | None = None,
+        error_category: str | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "grant_id": grant.grant_id,
+            "plan_id": self.context.plan_id,
+            "tool_name": tool_name,
+        }
+        if result is not None:
+            payload["status"] = str(result.get("status") or "completed")[:32]
+            action_run_id = str(result.get("action_run_id") or "")[:64]
+            if action_run_id:
+                payload["action_run_id"] = action_run_id
+        if error_category:
+            payload["error_category"] = error_category
+        ExecutionWorkflowRepository(self.session).append_event(
+            self.context.execution_task_id,
+            producer="execution_verification",
+            event_type=event_type,
+            payload=payload,
+            correlation_id=self.context.execution_task_id,
+            causation_id=self.context.task_id,
+        )
+
+    def _queue_scope_replan(self, grant: ExecutionGrant, *, reason: str) -> None:
+        grant_query = select(ExecutionGrant).where(ExecutionGrant.grant_id == grant.grant_id)
+        task_query = select(ExecutionTask).where(
+            ExecutionTask.execution_task_id == self.context.execution_task_id
+        )
+        if self.session.get_bind().dialect.name == "postgresql":
+            grant_query = grant_query.with_for_update()
+            task_query = task_query.with_for_update()
+        locked_grant = self.session.scalar(grant_query)
+        task = self.session.scalar(task_query)
+        if locked_grant is None or task is None:
+            return
+        action = self.session.scalar(
+            select(ActionRun)
+            .where(ActionRun.grant_id == locked_grant.grant_id)
+            .order_by(ActionRun.created_at.desc())
+            .limit(1)
+        )
+        if action is not None:
+            # An external effect may already have started. The caller must retain
+            # the normal uncertain-result path instead of planning a replacement.
+            return
+        already_queued = (
+            task.status == "planning_queued"
+            and task.failure_category == "approval_scope_exceeded"
+        )
+        if not already_queued:
+            locked_grant.status = "revoked"
+            task.status = "planning_queued"
+            task.current_phase = "planning"
+            task.failure_category = "approval_scope_exceeded"
+            task.version += 1
+            self.session.commit()
+            ExecutionWorkflowRepository(self.session).append_event(
+                task.execution_task_id,
+                producer="execution_verification",
+                event_type="approval.scope_exceeded",
+                payload={
+                    "grant_id": locked_grant.grant_id,
+                    "plan_id": self.context.plan_id,
+                    "reason": reason,
+                },
+                correlation_id=task.execution_task_id,
+                causation_id=self.context.task_id,
+            )
+        AgentRuntimeRepository(self.session).enqueue_task(
+            task.agent_session_id or self.context.session_id,
+            "supervisor",
+            "执行请求超出原授权范围，重新生成执行计划",
+            {
+                "workflow_kind": "operator_execution",
+                "execution_task_id": task.execution_task_id,
+            },
+            f"execution-scope-replan:{task.execution_task_id}:v{task.version}",
+            max_attempts=3,
+        )
 
     def _active_grant(self, *, allow_consumed: bool) -> ExecutionGrant:
         grant = self.session.get(ExecutionGrant, self.context.grant_id)

@@ -65,7 +65,10 @@ class PhaseContextBuilder:
 
         context = {
             "execution_task_id": task.execution_task_id,
+            "task_version": task.version,
             "task_description": task.description,
+            "replanning_reason": task.failure_category,
+            "previous_plan_id": task.active_plan_id,
             "resolved_asset_id": task.asset_id,
             "asset_catalog": [
                 {

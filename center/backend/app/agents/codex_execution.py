@@ -105,6 +105,12 @@ class CodexExecutionClient:
                 max(30, min(grant.timeout_seconds, 900)),
             )
         except urllib.error.HTTPError as exc:
+            if self._mark_scope_replan_run(record, grant, codex_run):
+                raise CodexExecutionError(
+                    "Codex 请求超出原授权范围，任务已重新规划",
+                    category="approval_scope_exceeded",
+                    retryable=False,
+                ) from exc
             category = "codex_runtime_rejected"
             if exc.code in {408, 429, 500, 502, 503, 504}:
                 self._mark_uncertain(record, task, plan, grant, codex_run, category)
@@ -116,6 +122,12 @@ class CodexExecutionClient:
                 retryable=False,
             ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if self._mark_scope_replan_run(record, grant, codex_run):
+                raise CodexExecutionError(
+                    "Codex 请求超出原授权范围，任务已重新规划",
+                    category="approval_scope_exceeded",
+                    retryable=False,
+                ) from exc
             self._mark_uncertain(
                 record,
                 task,
@@ -130,9 +142,21 @@ class CodexExecutionClient:
                 retryable=False,
             ) from exc
         except CodexExecutionError as exc:
+            if self._mark_scope_replan_run(record, grant, codex_run):
+                raise CodexExecutionError(
+                    "Codex 请求超出原授权范围，任务已重新规划",
+                    category="approval_scope_exceeded",
+                    retryable=False,
+                ) from exc
             self._mark_uncertain(record, task, plan, grant, codex_run, exc.category)
             raise
         if response.get("request_id") != request_id:
+            if self._mark_scope_replan_run(record, grant, codex_run):
+                raise CodexExecutionError(
+                    "Codex 请求超出原授权范围，任务已重新规划",
+                    category="approval_scope_exceeded",
+                    retryable=False,
+                )
             self._mark_uncertain(record, task, plan, grant, codex_run, "invalid_response")
             raise CodexExecutionError("Codex 执行响应标识不匹配", category="invalid_response")
         self.session.expire_all()
@@ -143,6 +167,12 @@ class CodexExecutionClient:
             .limit(1)
         )
         if action is None:
+            if self._mark_scope_replan_run(record, grant, codex_run):
+                raise CodexExecutionError(
+                    "Codex 请求超出原授权范围，任务已重新规划",
+                    category="approval_scope_exceeded",
+                    retryable=False,
+                )
             self._mark_uncertain(record, task, plan, grant, codex_run, "required_tool_not_called")
             raise CodexExecutionError("Codex 未创建获批 ActionRun", category="required_tool_not_called")
         result = response.get("result") if isinstance(response.get("result"), dict) else {}
@@ -168,6 +198,36 @@ class CodexExecutionClient:
             codex_run.ended_at = datetime.now(timezone.utc)
             self.session.commit()
         return safe_result
+
+    def _mark_scope_replan_run(
+        self,
+        record: ExecutionTask,
+        grant: ExecutionGrant,
+        codex_run: AgentCodexRun,
+    ) -> bool:
+        self.session.expire_all()
+        persisted = self.session.get(ExecutionTask, record.execution_task_id)
+        if (
+            persisted is None
+            or persisted.status != "planning_queued"
+            or persisted.failure_category != "approval_scope_exceeded"
+        ):
+            return False
+        action = self.session.scalar(
+            select(ActionRun)
+            .where(ActionRun.grant_id == grant.grant_id)
+            .order_by(ActionRun.created_at.desc())
+            .limit(1)
+        )
+        if action is not None:
+            return False
+        run = self.session.get(AgentCodexRun, codex_run.codex_run_id)
+        if run is not None:
+            run.status = "failed"
+            run.error_category = "approval_scope_exceeded"
+            run.ended_at = datetime.now(timezone.utc)
+            self.session.commit()
+        return True
 
     def _mark_failed(
         self,

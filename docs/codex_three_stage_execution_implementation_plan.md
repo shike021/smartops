@@ -1,9 +1,15 @@
 # SmartOps Codex 三阶段执行与记忆系统实施方案
 
-> 状态：实施中；P0 已通过  
+> 状态：实施中；P0–P6 主体已实现，P7 真实模型验收待 Cloud API Key 模型
 > 确认日期：2026-08-29  
 > 适用范围：SmartOps commercial v1 之后的受控 Agentic Execution Mode  
 > 基线提交：`main@630f08a`（`feat: add managed conversational execution center`）
+
+当前实施状态（2026-08-29）：代码已合入 `main`，Center 测试机 `192.168.88.98`
+保持 `off` 模式运行；Cloud 与 Center Responses 中继、隔离 Codex Runtime、数据库迁移和
+公开 `/v1/responses` 路由已部署。Cloud 当前只有旧的设备码模型，尚无已测试健康且绑定
+许可证的 `api_key + openai_compatible` 模型，因此 `shadow/diagnosis/active` 真实模型验收
+暂不放行，不能把“服务健康”误报为“端到端完成”。
 
 ## 1. 目标
 
@@ -575,56 +581,59 @@ Cloud 不保存：
 
 ### P2：阶段 1 Planning，4–5 天
 
-- [ ] 将同步规划改为 `supervisor/operator_execution` 异步任务。
-- [ ] 建设 `PhaseContextBuilder` 和 `ExecutionPlanSnapshot`。
-- [ ] 接入资产目录、Asset Memory 和工具目录。
-- [ ] 实现澄清、暂不支持和规划失败状态。
-- [ ] 保持当前固定 Playbook 选择路径兼容。
+- [x] 将同步规划改为 `supervisor/operator_execution` 异步任务。
+- [x] 建设 `PhaseContextBuilder` 和 `ExecutionPlanSnapshot`。
+- [x] 接入资产目录、Asset Memory 和工具目录。
+- [x] 实现澄清、暂不支持和规划失败状态。
+- [x] 保持当前固定 Playbook 选择路径兼容。
 - [ ] 在 `shadow` 模式与当前规划结果对比。
 
 ### P3：记忆系统，3–4 天
 
-- [ ] AgentEvent 支持完整三阶段事件合同。
-- [ ] 增加任务记忆读取和阶段上下文重建。
-- [ ] 阶段 3 验证成功后写入 Asset Memory。
-- [ ] 增加过期、替代、截断、秘密扫描和来源追踪测试。
-- [ ] 验证 Thread 丢失和 Worker 重启后恢复。
+- [x] AgentEvent 支持完整三阶段事件合同。
+- [x] 增加任务记忆读取和阶段上下文重建。
+- [x] 阶段 3 验证成功后写入 Asset Memory。
+- [x] 增加过期、替代、截断、秘密扫描和来源追踪测试。
+- [x] 验证 Thread 丢失和 Worker 重启后从 PostgreSQL 快照恢复。
 
 ### P4：阶段 2 Risk/Approval，4–5 天
 
-- [ ] 增加 Codex `RiskProposal` 合同。
-- [ ] 实现确定性 `RiskPolicyEngine`。
-- [ ] 实现 R0/R1/R2/R3 策略和本地用户权限。
-- [ ] 生成不可变、一次性、可过期的 `ExecutionGrant`。
-- [ ] 审批绑定计划、策略、工具和参数哈希。
-- [ ] 验证模型不能降低基础风险。
+- [x] 增加 Codex `RiskProposal` 合同。
+- [x] 实现确定性 `RiskPolicyEngine`。
+- [x] 实现 R0/R1/R2/R3 策略和本地用户权限。
+- [x] 生成不可变、一次性、可过期的 `ExecutionGrant`。
+- [x] 审批绑定计划、策略、工具和参数哈希。
+- [x] 验证模型不能降低基础风险。
 
 ### P5：阶段 3 Execution，6–8 天
 
-- [ ] 实现 SmartOps MCP Adapter。
-- [ ] 将 MCP 调用接入现有 Tool Registry 和 AgentToolCall 审计。
+- [x] 实现 SmartOps MCP Adapter。
+- [x] 将执行类 MCP 调用接入现有 Tool Registry 和 AgentToolCall 审计。
 - [ ] 注册只读、Playbook、批准 Shell 和验证工具。
-- [ ] 实现 Command Gate 与 ExecutionGrant 校验。
-- [ ] 复用 Guard、资产写租约、`agent-actions` 和 `uncertain` 隔离。
-- [ ] 增加超出授权后重新规划流程。
-- [ ] 保证 Codex Runtime 不持有资产凭据。
+- [x] 实现 Command Gate 与 ExecutionGrant 校验。
+- [x] 复用 Guard、资产写租约、`agent-actions` 和 `uncertain` 隔离。
+- [x] 增加超出授权后撤销 Grant、生成计划 v+1 并重新风险审批的流程。
+- [x] 保证 Codex Runtime 不持有资产凭据。
+
+说明：首版真实命令仍由签名 Playbook 固化，不向模型开放通用 Shell；结构化
+`smartops.shell.approved.v1` 仍是后续单独验收项，不能以现有 Playbook 冒充已完成。
 
 ### P6：执行中心页面，3–4 天
 
-- [ ] 增加任务详情和事件查询接口。
-- [ ] 增加 SSE 事件流和断线恢复。
-- [ ] 页面展示计划、风险、审批、工具进度和验证结果。
-- [ ] 增加取消、澄清和 `uncertain` 管理员确认入口。
-- [ ] 保持所有客户可见文案为简体中文。
+- [x] 增加任务详情和事件查询接口。
+- [x] 增加 SSE 事件流和断线恢复。
+- [x] 页面展示计划、风险、审批、工具进度和验证结果。
+- [x] 增加取消、澄清和 `uncertain` 管理员确认入口。
+- [x] 保持所有客户可见文案为简体中文。
 
 ### P7：灰度与交付，2–3 天
 
-- [ ] `off` 验证旧路径。
+- [x] `off` 验证旧路径。
 - [ ] `shadow` 对比新旧规划和风险结果。
 - [ ] `diagnosis` 验证只读阶段无写副作用。
 - [ ] `active` 先开放 R0，再开放需审批的 R1/R2。
 - [ ] 完成压力、故障恢复、秘密扫描和端到端测试。
-- [ ] 更新架构、部署、升级和商业版本文档。
+- [x] 更新架构、部署、升级和商业版本文档。
 - [ ] 部署到明确授权的测试目标后完成真实验收。
 
 ## 14. 端到端验收场景

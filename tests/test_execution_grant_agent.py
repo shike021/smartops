@@ -14,6 +14,8 @@ from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import (
     ActionRun,
+    AgentEvent,
+    AgentTask,
     ApprovalRequest,
     ExecutionGrant,
     ExecutionPlanSnapshot,
@@ -122,8 +124,113 @@ def test_mcp_gateway_enforces_persisted_grant_tool_call_budget() -> None:
         assert gateway.call_tool("execution_verify_v1", {})["isError"] is False
         session.refresh(grant)
         assert grant.tool_call_count == 1
+        event_types = list(
+            session.scalars(
+                select(AgentEvent.event_type)
+                .where(AgentEvent.session_id == task.agent_session_id)
+                .order_by(AgentEvent.sequence)
+            )
+        )
+        assert event_types == ["tool.started", "tool.completed"]
         with pytest.raises(ValueError, match="tool call limit"):
             gateway.call_tool("execution_verify_v1", {})
+
+
+def test_mcp_scope_violation_revokes_grant_and_queues_fresh_plan() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        task, grant, agent_task = _seed_granted_execution(session)
+        gateway = SmartOpsMCPGateway(
+            session,
+            MCPBoundContext(
+                session_id=task.agent_session_id,
+                task_id=agent_task.task_id,
+                execution_task_id=task.execution_task_id,
+                plan_id=task.active_plan_id,
+                grant_id=grant.grant_id,
+            ),
+        )
+
+        with pytest.raises(ValueError, match="not registered"):
+            gateway.call_tool("unregistered_shell", {})
+
+        session.expire_all()
+        persisted = session.get(ExecutionTask, task.execution_task_id)
+        assert persisted is not None
+        assert persisted.status == "planning_queued"
+        assert persisted.current_phase == "planning"
+        assert persisted.failure_category == "approval_scope_exceeded"
+        assert persisted.version == 5
+        assert session.get(ExecutionGrant, grant.grant_id).status == "revoked"
+        assert session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id)) is None
+        replanning = session.scalar(
+            select(AgentTask).where(
+                AgentTask.session_id == task.agent_session_id,
+                AgentTask.agent_type == "supervisor",
+            )
+        )
+        assert replanning is not None
+        assert replanning.status == "queued"
+        assert replanning.input_refs == {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": task.execution_task_id,
+        }
+        event = session.scalar(
+            select(AgentEvent).where(AgentEvent.event_type == "approval.scope_exceeded")
+        )
+        assert event is not None
+        assert event.payload == {
+            "grant_id": grant.grant_id,
+            "plan_id": task.active_plan_id,
+            "reason": "tool_not_registered",
+        }
+
+
+def test_codex_scope_replan_is_not_overwritten_as_uncertain(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "SMARTOPS_CENTER_ENCRYPTION_KEY",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        task, grant, agent_task = _seed_granted_execution(session)
+        _seed_execution_license(session)
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        assert claimed is not None
+        plan = session.get(ExecutionPlanSnapshot, task.active_plan_id)
+        assert plan is not None
+
+        def scope_violation(_url, _headers, _payload, _timeout):
+            gateway = SmartOpsMCPGateway(
+                session,
+                MCPBoundContext(
+                    session_id=task.agent_session_id,
+                    task_id=agent_task.task_id,
+                    execution_task_id=task.execution_task_id,
+                    plan_id=task.active_plan_id,
+                    grant_id=grant.grant_id,
+                ),
+            )
+            with pytest.raises(ValueError, match="outside"):
+                gateway.call_tool("execution_execute_v1", {})
+            raise urllib.error.HTTPError("http://runtime", 500, "rejected", {}, None)
+
+        with pytest.raises(CodexExecutionError) as raised:
+            CodexExecutionClient(session, transport=scope_violation).run(
+                claimed,
+                task,
+                plan,
+                grant,
+            )
+
+        assert raised.value.category == "approval_scope_exceeded"
+        session.expire_all()
+        persisted = session.get(ExecutionTask, task.execution_task_id)
+        assert persisted is not None and persisted.status == "planning_queued"
+        assert persisted.failure_category == "approval_scope_exceeded"
+        assert session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id)) is None
 
 
 def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monkeypatch) -> None:
