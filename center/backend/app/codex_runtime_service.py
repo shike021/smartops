@@ -142,7 +142,9 @@ class StdioCodexRuntimeExecutor:
             "smartops MCP server, including multiple calls when needed to complete and verify the task. The MCP grant "
             "enforces the approved asset, privilege, call budget, timeout and risk boundary. Do not use local built-in shell, "
             "file editing or web tools because they do not operate on the authorized asset. Call at least one SmartOps MCP "
-            "tool, stop on scope rejection or uncertain state, and report the safe result in Simplified Chinese. "
+            "execution tool before calling execution_verify_v1. For R0, submit exactly one read-only shell command per tool "
+            "call; do not combine commands with shell operators. Stop on scope rejection or uncertain state, and report the "
+            "safe result in Simplified Chinese. "
             "Return an envelope with payload_json containing exactly a JSON object with one string field named summary."
         )
         envelope, usage, tool_calls, thread_id, turn_id = self._run_turn(
@@ -433,6 +435,14 @@ def _qualified_to_mcp_name(qualified_name: str) -> str:
     return str(qualified_name).replace(".", "_")
 
 
+def _is_completed_tool_call(item: dict[str, Any]) -> bool:
+    if item.get("status") != "completed":
+        return False
+    if item.get("type") == "mcpToolCall":
+        return True
+    return item.get("type") == "dynamicToolCall" and item.get("success") is not False
+
+
 class _AppServerProtocol:
     def __init__(
         self,
@@ -509,12 +519,7 @@ class _AppServerProtocol:
                     messages.append(item["text"])
                 elif isinstance(item, dict) and item.get("type") == "mcpToolCall" and item.get("status") == "completed":
                     tool_calls += 1
-                elif (
-                    isinstance(item, dict)
-                    and item.get("type") == "dynamicToolCall"
-                    and item.get("status") == "completed"
-                    and item.get("success") is True
-                ):
+                elif isinstance(item, dict) and _is_completed_tool_call(item):
                     tool_calls += 1
             elif method == "thread/tokenUsage/updated":
                 token_usage = params.get("tokenUsage")

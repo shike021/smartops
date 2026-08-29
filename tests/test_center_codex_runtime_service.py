@@ -7,6 +7,7 @@ from center.backend.app.codex_runtime_service import (
     CodexExecutionRequest,
     StdioCodexRuntimeExecutor,
     _MCPDynamicToolBridge,
+    _is_completed_tool_call,
     _responses_base_url,
     get_runtime_executor,
     runtime_app,
@@ -184,6 +185,13 @@ def test_execution_bridge_returns_mcp_structured_content_to_codex(monkeypatch) -
 
     assert result["success"] is True
     assert "filesystem usage" in result["contentItems"][0]["text"]
+
+
+def test_dynamic_tool_completion_without_optional_success_field_counts_as_completed() -> None:
+    assert _is_completed_tool_call({"type": "dynamicToolCall", "status": "completed"}) is True
+    assert _is_completed_tool_call(
+        {"type": "dynamicToolCall", "status": "completed", "success": False}
+    ) is False
 
 
 def test_center_compose_isolates_codex_from_external_network_and_routes_responses_through_center() -> None:

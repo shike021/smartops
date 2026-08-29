@@ -185,6 +185,9 @@ def test_r0_codex_shell_policy_allows_observation_and_rejects_mutation() -> None
     assert validate_codex_shell_command("ps aux | grep sdwnet", max_privilege="read") == (
         "ps aux | grep sdwnet"
     )
+    assert validate_codex_shell_command(
+        "lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS", max_privilege="read"
+    ) == "lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS"
     with pytest.raises(ValueError, match="read-only"):
         validate_codex_shell_command("systemctl restart sdwnet", max_privilege="read")
     with pytest.raises(ValueError, match="read-only"):

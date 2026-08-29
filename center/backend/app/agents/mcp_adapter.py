@@ -105,7 +105,9 @@ class SmartOpsMCPGateway:
                 read_only = grant.max_privilege == "read"
                 description = (
                     "在当前风险评估、资产和一次性授权范围内执行远程 Shell 命令；"
-                    "R0 仅允许只读命令，R1/R2 需已完成相应审批"
+                    "R0 每次只允许一个只读命令，禁止 &&、分号、重定向和子 Shell；"
+                    "磁盘容量与使用率使用 df -h 或 lsblk 查询，多个命令必须分次调用；"
+                    "R1/R2 需已完成相应审批"
                 )
             elif qualified_name in {"execution.observe.v1", "execution.verify.v1"}:
                 read_only = True
@@ -535,7 +537,7 @@ def serve_stdio(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
 
 _R0_ALLOWED_COMMANDS = {
     "cat", "command", "date", "df", "du", "find", "free", "getent", "grep",
-    "head", "hostname", "ip", "journalctl", "ls", "netstat", "pgrep", "ping",
+    "head", "hostname", "ip", "journalctl", "ls", "lsblk", "netstat", "pgrep", "ping",
     "ps", "pwd", "readlink", "rg", "ss", "stat", "systemctl", "tail", "test",
     "top", "uname", "uptime", "wc", "which",
 }
