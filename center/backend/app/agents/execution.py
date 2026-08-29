@@ -27,9 +27,13 @@ from sqlalchemy.orm import Session
 
 from aiops_common.safe_text import assert_no_secret_material, redact_secret_material
 from center.backend.app.action.execution_capabilities import (
+    CODEX_EXECUTION_TOOL_NAMES,
+    CodexAgentApprovalSnapshot,
     ExecutionToolApprovalSnapshot,
     get_execution_capability,
+    is_codex_agent_tool,
     list_execution_capability_metadata,
+    verify_codex_agent_snapshot,
     verify_execution_tool_snapshot,
 )
 from center.backend.app.agents.approval import ApprovalSnapshot
@@ -367,7 +371,9 @@ class ExecutionAgent:
         ):
             raise ValueError("execution grant does not match the active plan")
         plan_tools = sorted({str(item.get("tool_name")) for item in (plan.tool_intents or [])})
-        if not record.capability_id:
+        if is_codex_agent_tool(record.capability_id):
+            plan_tools = sorted(CODEX_EXECUTION_TOOL_NAMES)
+        elif not record.capability_id:
             plan_tools = sorted(set(plan_tools) | {"execution.verify.v1"})
         if sorted(grant.allowed_tools or []) != plan_tools:
             raise ValueError("execution grant tool scope does not match the plan")
@@ -379,6 +385,7 @@ class ExecutionAgent:
             or approval.plan_hash != plan.plan_hash
         ):
             raise ValueError("execution grant approval is invalid")
+        _verify_approval_snapshot(approval, self.session)
         return record, plan, grant, approval
 
     def _run_execution(
@@ -469,6 +476,29 @@ def _verify_approval_snapshot(
             {"approval_request_id": approval.approval_request_id},
             source="agent",
             result="warning",
+        )
+        return
+
+    if snapshot_raw.get("schema_version") == "codex_agent_v1":
+        snapshot = CodexAgentApprovalSnapshot.model_validate(snapshot_raw)
+        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
+        if plan is None or approval.plan_id != plan.plan_id:
+            raise ValueError("approval execution plan is missing")
+        verify_codex_agent_snapshot(
+            snapshot,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            asset_ids=list(plan.asset_ids or []),
+            max_privilege=plan.required_privilege,
+        )
+        record_audit(
+            session,
+            "agent_execution_snapshot_verified",
+            {
+                "approval_request_id": approval.approval_request_id,
+                "tool_name": "codex.agent.v1",
+            },
+            source="agent",
         )
         return
 

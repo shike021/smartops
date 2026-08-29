@@ -7,10 +7,15 @@ import pytest
 from sqlalchemy import select
 
 from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
-from center.backend.app.action.execution_capabilities import build_execution_tool_snapshot
+from center.backend.app.action.execution_capabilities import (
+    build_codex_agent_snapshot,
+    build_execution_tool_snapshot,
+    codex_agent_baseline,
+)
 from center.backend.app.agents.execution import ExecutionAgent, finalize_execution_task
 from center.backend.app.agents.codex_execution import CodexExecutionClient, CodexExecutionError
 from center.backend.app.agents.mcp_adapter import MCPBoundContext, SmartOpsMCPGateway
+from center.backend.app.agents.mcp_adapter import validate_codex_shell_command
 from center.backend.app.agents.repository import AgentRuntimeRepository
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
 from center.backend.app.models import (
@@ -23,7 +28,9 @@ from center.backend.app.models import (
     ExecutionTask,
     RiskAssessment,
     AssetMemory,
+    Asset,
 )
+from center.backend.app.collector.runner import CommandOutput
 from aiops_common.license import LicenseClaims
 from center.backend.app.services.licenses import LicenseStatusRepository
 
@@ -167,6 +174,197 @@ def test_mcp_gateway_enforces_persisted_grant_tool_call_budget() -> None:
         assert event_types == ["tool.started", "tool.completed"]
         with pytest.raises(ValueError, match="tool call limit"):
             gateway.call_tool("execution_verify_v1", {})
+
+
+def test_r0_codex_shell_policy_allows_observation_and_rejects_mutation() -> None:
+    assert codex_agent_baseline("查看下 sdwnet 运行状态") == ("R0", "read")
+    assert codex_agent_baseline("执行维护任务") == ("R1", "controlled_write")
+    assert validate_codex_shell_command("systemctl is-active sdwnet", max_privilege="read") == (
+        "systemctl is-active sdwnet"
+    )
+    assert validate_codex_shell_command("ps aux | grep sdwnet", max_privilege="read") == (
+        "ps aux | grep sdwnet"
+    )
+    with pytest.raises(ValueError, match="read-only"):
+        validate_codex_shell_command("systemctl restart sdwnet", max_privilege="read")
+    with pytest.raises(ValueError, match="read-only"):
+        validate_codex_shell_command("rm -rf /tmp/sdwnet", max_privilege="read")
+
+
+def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "SMARTOPS_CENTER_ENCRYPTION_KEY",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    with factory() as session:
+        runtime = AgentRuntimeRepository(session).create_session(
+            kind="operator_execution",
+            goal="查看 sdwnet 状态",
+            trigger_source="console",
+            asset_ids=["asset_000001"],
+            runtime_mode="active",
+        )
+        asset = Asset(
+            asset_id="asset_000001",
+            hostname="wings-97",
+            ip="192.168.88.97",
+            asset_type="host_linux",
+            os_type="linux",
+            tags=[],
+        )
+        task = ExecutionTask(
+            execution_task_id="optask_codex_shell",
+            idempotency_key="codex-shell-test",
+            description="查看 sdwnet 运行状态",
+            asset_id=asset.asset_id,
+            capability_id="codex.agent.v1",
+            risk_level="R0",
+            status="execution_queued",
+            current_phase="execution",
+            version=4,
+            agent_session_id=runtime.session_id,
+            active_plan_id="plan_codex_shell",
+        )
+        plan = ExecutionPlanSnapshot(
+            plan_id="plan_codex_shell",
+            execution_task_id=task.execution_task_id,
+            plan_version=1,
+            plan_hash="6" * 64,
+            objective="查看 sdwnet 运行状态",
+            asset_ids=[asset.asset_id],
+            steps=[{"sequence": 1, "summary": "读取运行状态"}],
+            tool_intents=[{"tool_name": "codex.agent.v1"}],
+            command_scope={"execution_mode": "codex_agent", "validated_params": {}},
+            required_privilege="read",
+            expected_results=["获得运行状态"],
+            verification_rules=[{"kind": "codex_result"}],
+            stop_conditions=["tool_failed"],
+            context_hash="7" * 64,
+        )
+        assessment = RiskAssessment(
+            risk_assessment_id="risk_codex_shell",
+            execution_task_id=task.execution_task_id,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            suggested_risk="R0",
+            effective_risk="R0",
+            proposal={"risk_reasons": ["只读"]},
+            factors={"capability_risk": "R0"},
+            policy_version="execution-risk-v1",
+            policy_hash="8" * 64,
+            context_hash="9" * 64,
+        )
+        snapshot = build_codex_agent_snapshot(
+            execution_task_id=task.execution_task_id,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            asset_ids=[asset.asset_id],
+            risk_level="R0",
+            max_privilege="read",
+        )
+        approval = ApprovalRequest(
+            approval_request_id="apr_codex_shell",
+            incident_id=task.execution_task_id,
+            capability_id="codex.agent.v1",
+            risk_level="R0",
+            status="approved",
+            channel_id="policy",
+            approval_group="自动授权策略",
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            policy_version=assessment.policy_version,
+            policy_hash=assessment.policy_hash,
+            params={"asset_id": asset.asset_id},
+            action_snapshot=snapshot.model_dump(mode="json"),
+        )
+        grant = ExecutionGrant(
+            grant_id="grant_codex_shell",
+            execution_task_id=task.execution_task_id,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            risk_assessment_id=assessment.risk_assessment_id,
+            asset_ids=[asset.asset_id],
+            allowed_tools=["host.shell.v1", "execution.verify.v1"],
+            allowed_commands=[],
+            allowed_paths=[],
+            allowed_network_targets=[],
+            max_privilege="read",
+            max_tool_calls=16,
+            timeout_seconds=300,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+            issued_by="risk_policy:auto",
+            approval_request_id=approval.approval_request_id,
+            grant_hash="0" * 64,
+            status="active",
+        )
+        session.add_all([asset, task, plan, assessment, approval, grant])
+        session.commit()
+        agent_task = AgentRuntimeRepository(session).enqueue_task(
+            runtime.session_id,
+            "execution_verification",
+            "通过 Codex Agent 查看运行状态",
+            {
+                "workflow_kind": "operator_execution",
+                "execution_task_id": task.execution_task_id,
+                "plan_id": plan.plan_id,
+                "grant_id": grant.grant_id,
+            },
+            "execution-codex-shell-test",
+            max_attempts=1,
+        )
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        assert claimed is not None
+        gateway = SmartOpsMCPGateway(
+            session,
+            MCPBoundContext(
+                session_id=runtime.session_id,
+                task_id=agent_task.task_id,
+                execution_task_id=task.execution_task_id,
+                plan_id=plan.plan_id,
+                grant_id=grant.grant_id,
+            ),
+            execution_agent=ExecutionAgent(session, guard_client=_AllowGuard()),
+            shell_executor=lambda _asset_id, _command, _timeout: CommandOutput(
+                stdout="active\n",
+                stderr="",
+                exit_code=0,
+            ),
+        )
+
+        assert [item["name"] for item in gateway.list_tools()] == [
+            "host_shell_v1",
+            "execution_verify_v1",
+        ]
+        response = gateway.call_tool(
+            "host_shell_v1",
+            {"command": "systemctl is-active sdwnet", "timeout_seconds": 15},
+        )
+
+        assert response["structuredContent"]["stdout"] == "active\n"
+        action = session.get(ActionRun, "act_codex_shell")
+        assert action is not None
+        assert action.result_summary["command_results"][0]["stdout"] == "active\n"
+        assert action.output_redacted is True
+        _seed_execution_license(session)
+
+        result = CodexExecutionClient(
+            session,
+            transport=lambda _url, _headers, payload, _timeout: {
+                "request_id": payload["request_id"],
+                "result": {"summary": "sdwnet 当前处于运行状态", "tool_call_count": 1},
+                "usage": {"total_tokens": 12},
+                "thread_id": "thread_codex_shell",
+                "turn_id": "turn_codex_shell",
+            },
+        ).run(claimed, task, plan, grant)
+
+        assert result["status"] == "success"
+        session.expire_all()
+        assert session.get(ExecutionTask, task.execution_task_id).status == "completed"
+        assert session.get(ExecutionGrant, grant.grant_id).status == "consumed"
+        assert session.get(ActionRun, action.action_run_id).status == "success"
 
 
 def test_codex_mcp_invokes_registered_capability_after_approval() -> None:

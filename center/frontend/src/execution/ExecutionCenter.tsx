@@ -583,8 +583,9 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
   const finished = terminalStatuses.has(action.status);
   const filesystems = action.result_summary?.filesystems ?? [];
   const directoryEntries = action.result_summary?.directory_entries ?? [];
+  const commandResults = action.result_summary?.command_results ?? [];
   const errorCategory = action.result_summary?.error_category;
-  const hasStructuredResult = filesystems.length > 0 || directoryEntries.length > 0;
+  const hasStructuredResult = filesystems.length > 0 || directoryEntries.length > 0 || commandResults.length > 0;
   const resultMessage = action.verification_result?.summary
     || (errorCategory ? executionErrorText[errorCategory] : undefined)
     || (finished ? '暂无验证摘要' : '等待执行验证');
@@ -621,6 +622,13 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
           <span>{item}</span>
         </div>)}
       </div> : null}
+      {commandResults.length ? <div className="execution-output-grid">
+        {commandResults.map((item, index) => <details open key={`${item.command_hash ?? 'command'}-${index}`}>
+          <summary>工具调用 {index + 1} · 退出码 {item.exit_code ?? '-'}</summary>
+          <pre>{item.stdout || item.stderr || '无输出'}</pre>
+          {item.stderr && item.stdout ? <pre>{item.stderr}</pre> : null}
+        </details>)}
+      </div> : null}
       {errorCategory ? <div className="execution-result-error">
         <strong>未获得可确认的工具输出</strong>
         <span>{executionErrorText[errorCategory] ?? '执行链路异常，请检查运行时状态后重新提交任务。'}</span>
@@ -635,7 +643,7 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
           <summary>错误输出</summary>
           <pre>{action.stderr}</pre>
         </details> : null}
-      </div> : !finished ? <div className="execution-thinking"><i /><i /><i /> 正在等待本地执行结果</div> : <p className="execution-message-context">原始输出已在本地脱敏，仅展示结构化验证结果。</p>}
+      </div> : !finished ? <div className="execution-thinking"><i /><i /><i /> 正在等待本地执行结果</div> : commandResults.length ? <p className="execution-message-context">输出已由本地中心脱敏后展示。</p> : <p className="execution-message-context">原始输出已在本地脱敏，仅展示结构化验证结果。</p>}
       <span className="execution-record-id">执行记录：{action.action_run_id}</span>
     </div>
   </div>;

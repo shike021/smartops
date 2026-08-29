@@ -44,7 +44,7 @@ def test_active_create_returns_queued_task_and_worker_persists_plan_and_events()
             asset_id="asset_000001",
             objective="检查目标主机到 8.8.8.8 的网络延时",
             details=["执行受控网络探测", "确认丢包率和往返延时"],
-            playbook_id="host_ping_check",
+            tool_name="codex.agent.v1",
         )
     )
     with factory() as session:
@@ -105,12 +105,9 @@ def test_active_create_returns_queued_task_and_worker_persists_plan_and_events()
         assert plan is not None
         assert plan.plan_version == 1
         assert persisted.playbook_id is None
-        assert persisted.capability_id == "host.network_latency.v1"
-        assert plan.tool_intents == [{"tool_name": "host.network_latency.v1"}]
-        assert plan.command_scope == {
-            "capability_id": "host.network_latency.v1",
-            "validated_params": {"target": "8.8.8.8"},
-        }
+        assert persisted.capability_id == "codex.agent.v1"
+        assert plan.tool_intents == [{"tool_name": "codex.agent.v1"}]
+        assert plan.command_scope["execution_mode"] == "codex_agent"
         events = list(
             session.scalars(
                 select(AgentEvent)
@@ -200,7 +197,7 @@ def test_directory_task_plans_registered_tool_and_freezes_path_without_playbook(
             asset_id="asset_000001",
             objective="查看 root 目录内容",
             details=["列出 /root 目录中的一级文件和子目录"],
-            tool_name="host.filesystem_list.v1",
+            tool_name="codex.agent.v1",
         )
     )
     with factory() as session:
@@ -237,14 +234,73 @@ def test_directory_task_plans_registered_tool_and_freezes_path_without_playbook(
         session.expire_all()
         persisted = session.get(ExecutionTask, record.execution_task_id)
         assert persisted is not None
-        assert persisted.capability_id == "host.filesystem_list.v1"
+        assert persisted.capability_id == "codex.agent.v1"
         assert persisted.playbook_id is None
         plan = session.get(ExecutionPlanSnapshot, persisted.active_plan_id)
         assert plan is not None
-        assert plan.command_scope == {
-            "capability_id": "host.filesystem_list.v1",
-            "validated_params": {"path": "/root"},
-        }
+        assert plan.command_scope["execution_mode"] == "codex_agent"
+
+
+def test_unregistered_operation_is_planned_for_codex_agent_instead_of_unsupported() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    planner = _Planner(
+        ExecutionTaskPlan(
+            outcome="planned",
+            asset_id="asset_000001",
+            objective="查看目标主机上的 sdwnet 运行状态",
+            details=["识别 sdwnet 的运行方式", "读取进程、服务与状态信息"],
+            tool_name="codex.agent.v1",
+        )
+    )
+    with factory() as session:
+        session.add(
+            Asset(
+                asset_id="asset_000001",
+                hostname="wings-97",
+                ip="192.168.88.97",
+                asset_type="host_linux",
+                os_type="linux",
+                tags=[],
+            )
+        )
+        session.commit()
+        record, _ = ExecutionTaskService(
+            session,
+            planner,
+            runtime_mode="active",
+            task_enqueuer=lambda _task_id: None,
+        ).create(
+            ExecutionTaskCreate(
+                idempotency_key="codex-agent-plan-1",
+                asset_ref="asset_000001",
+                description="查看下 sdwnet 运行状态",
+            )
+        )
+        planning_task = session.scalar(select(AgentTask))
+        assert planning_task is not None
+        claimed = AgentRuntimeRepository(session).claim_task(planning_task.task_id)
+        assert claimed is not None
+
+        result = ExecutionPlanningAgent(session, planner=planner).run(claimed)
+
+        assert result.output_summary["status"] == "planned"
+        assert planner.calls[0]["context"]["execution_mode"] == "three_phase_codex_agent"
+        assert any(
+            item["tool_name"] == "codex.agent.v1"
+            for item in planner.calls[0]["context"]["capability_catalog"]
+        )
+        session.expire_all()
+        persisted = session.get(ExecutionTask, record.execution_task_id)
+        assert persisted is not None
+        assert persisted.status == "planned"
+        assert persisted.capability_id == "codex.agent.v1"
+        assert persisted.risk_level == "R0"
+        plan = session.get(ExecutionPlanSnapshot, persisted.active_plan_id)
+        assert plan is not None
+        assert plan.tool_intents == [{"tool_name": "codex.agent.v1"}]
+        assert plan.command_scope["execution_mode"] == "codex_agent"
+        assert plan.required_privilege == "read"
 
 
 def test_planning_can_request_clarification_without_creating_plan() -> None:

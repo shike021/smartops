@@ -14,9 +14,10 @@ from aiops_common.agent_contracts import AgentModelResponse, ExecutionTaskPlan
 from aiops_common.playbooks import PlaybookError, validate_network_target
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.action.execution_capabilities import (
+    CODEX_AGENT_TOOL_NAME,
     ExecutionCapabilityError,
     get_execution_capability,
-    list_execution_capability_metadata,
+    list_planning_capability_metadata,
 )
 from center.backend.app.action.playbook_executor import list_playbook_metadata, load_registered_playbook
 from center.backend.app.agents.approval import (
@@ -162,10 +163,8 @@ class ExecutionTaskService:
         playbooks = _eligible_playbooks(payload.description, all_playbooks)
         capabilities = _eligible_capabilities(
             payload.description,
-            list_execution_capability_metadata(),
+            list_planning_capability_metadata(),
         )
-        if asynchronous and not capabilities:
-            raise ExecutionTaskError("当前没有与任务匹配的已注册执行工具", 409)
         if not asynchronous and not playbooks:
             raise ExecutionTaskError("当前没有与任务匹配的受控执行 Playbook", 409)
 
@@ -603,9 +602,15 @@ def _eligible_capabilities(
             action = "reload" if any(token in normalized for token in ("reload", "重载", "重新加载")) else "config_test"
             expected = f"{service}.{action}.v1"
             break
+    generic = [item for item in capabilities if item.get("tool_name") == CODEX_AGENT_TOOL_NAME]
+    # The three-phase workflow always hands new tasks to the general Codex Agent.
+    # Specialized capabilities remain registered for historical approvals only.
+    if generic:
+        return generic
     if expected is None:
         return capabilities
-    return [item for item in capabilities if item.get("tool_name") == expected]
+    specialized = [item for item in capabilities if item.get("tool_name") == expected]
+    return specialized
 
 
 def _derive_capability_params(description: str, tool_name: str) -> dict[str, str]:

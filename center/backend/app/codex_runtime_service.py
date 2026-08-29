@@ -135,10 +135,12 @@ class StdioCodexRuntimeExecutor:
         safe_input = request.model_dump(mode="json")
         assert_no_secret_material(safe_input, path="codex_execution_context")
         instructions = (
-            "You are the SmartOps controlled execution agent. The immutable plan has already passed deterministic "
-            "risk policy and approval. Use only tools exposed by the smartops MCP server. You must call the one approved "
-            "execution or observation tool exactly once. Never use shell, file editing, web, or any unlisted tool. "
-            "After the tool returns, report its safe status in Simplified Chinese. If it fails or scope is rejected, stop. "
+            "You perform phase three of the SmartOps workflow. Requirement analysis and risk assessment are complete, "
+            "and the immutable plan has already passed the required authorization. You may use any tool exposed by the "
+            "smartops MCP server, including multiple calls when needed to complete and verify the task. The MCP grant "
+            "enforces the approved asset, privilege, call budget, timeout and risk boundary. Do not use local built-in shell, "
+            "file editing or web tools because they do not operate on the authorized asset. Call at least one SmartOps MCP "
+            "tool, stop on scope rejection or uncertain state, and report the safe result in Simplified Chinese. "
             "Return an envelope with payload_json containing exactly a JSON object with one string field named summary."
         )
         envelope, usage, tool_calls, thread_id, turn_id = self._run_turn(

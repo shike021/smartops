@@ -193,6 +193,101 @@ def test_r0_registered_tool_auto_approval_freezes_tool_and_command_scope() -> No
         assert execution_task.playbook_id is None
 
 
+def test_codex_agent_r0_grant_opens_runtime_tools_after_risk_assessment() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    model = _RiskModel(
+        RiskProposal(
+            suggested_risk="R0",
+            risk_reasons=["仅查看服务、进程和状态信息"],
+            affected_assets=["asset_000001"],
+            change_scope="只读状态查询",
+            possible_failures=["服务名称或运行方式未知"],
+            required_approval_role=None,
+        )
+    )
+    with factory() as session:
+        execution_task, risk_task = _seed_codex_agent_workflow(session)
+        claimed = AgentRuntimeRepository(session).claim_task(risk_task.task_id)
+        assert claimed is not None
+
+        result = ExecutionRiskApprovalAgent(session, model_client=model).run(claimed)
+
+        assert result.output_summary["outcome"] == "auto_authorized"
+        approval = session.scalar(select(ApprovalRequest))
+        grant = session.scalar(select(ExecutionGrant))
+        assert approval is not None
+        assert approval.capability_id == "codex.agent.v1"
+        assert approval.action_snapshot["schema_version"] == "codex_agent_v1"
+        assert grant is not None
+        assert grant.allowed_tools == ["host.shell.v1", "execution.verify.v1"]
+        assert grant.max_tool_calls == 16
+        assert grant.max_privilege == "read"
+
+
+def _seed_codex_agent_workflow(session):
+    runtime = AgentRuntimeRepository(session).create_session(
+        kind="operator_execution",
+        goal="查看 sdwnet 状态",
+        trigger_source="console",
+        asset_ids=["asset_000001"],
+        runtime_mode="active",
+    )
+    task = ExecutionTask(
+        execution_task_id="optask_codex_agent_r0",
+        idempotency_key="risk-test-codex-agent-r0",
+        description="查看下 sdwnet 运行状态",
+        asset_id="asset_000001",
+        asset_resolution="input_match",
+        objective="查看 sdwnet 运行状态",
+        details=["读取服务与进程状态"],
+        playbook_id=None,
+        capability_id="codex.agent.v1",
+        risk_level="R0",
+        status="planned",
+        current_phase="risk",
+        version=2,
+        last_event_sequence=0,
+        agent_session_id=runtime.session_id,
+    )
+    plan_payload = {
+        "execution_task_id": task.execution_task_id,
+        "objective": task.objective,
+        "asset_ids": [task.asset_id],
+        "steps": [{"sequence": 1, "summary": "读取服务与进程状态"}],
+        "tool_intents": [{"tool_name": "codex.agent.v1"}],
+        "command_scope": {"execution_mode": "codex_agent", "validated_params": {}},
+        "required_privilege": "read",
+        "expected_results": ["获得运行状态"],
+        "verification_rules": [{"kind": "codex_result"}],
+        "stop_conditions": ["tool_failed", "execution_uncertain"],
+        "evidence_revision": None,
+        "context_hash": "context-codex-agent-r0",
+    }
+    plan = ExecutionPlanSnapshot(
+        plan_id="plan_codex_agent_r0",
+        plan_version=1,
+        plan_hash=sha256_hex(canonical_json(plan_payload)),
+        **plan_payload,
+    )
+    task.active_plan_id = plan.plan_id
+    session.add_all([task, plan])
+    session.commit()
+    risk_task = AgentRuntimeRepository(session).enqueue_task(
+        runtime.session_id,
+        "approval",
+        "评估 Codex 任务风险",
+        {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": task.execution_task_id,
+            "plan_id": plan.plan_id,
+        },
+        "execution-risk:codex-agent-r0",
+        max_attempts=2,
+    )
+    return task, risk_task
+
+
 def _seed_capability_workflow(session):
     runtime = AgentRuntimeRepository(session).create_session(
         kind="operator_execution",

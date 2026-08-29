@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
+from center.backend.app.action.execution_capabilities import is_codex_agent_tool
 from center.backend.app.agents.mcp_adapter import MCPBoundContext
 from center.backend.app.agents.mcp_capability import issue_mcp_capability
 from center.backend.app.agents.model_client import MAX_CALLS_PER_SESSION
@@ -176,6 +177,29 @@ class CodexExecutionClient:
             self._mark_uncertain(record, task, plan, grant, codex_run, "required_tool_not_called")
             raise CodexExecutionError("Codex 未创建获批 ActionRun", category="required_tool_not_called")
         result = response.get("result") if isinstance(response.get("result"), dict) else {}
+        if is_codex_agent_tool(record.capability_id):
+            result_status = str((action.result_summary or {}).get("status") or "failed")
+            action.status = "success" if result_status == "success" else "failed"
+            action.ended_at = datetime.now(timezone.utc)
+            grant.status = "consumed"
+            grant.consumed_at = datetime.now(timezone.utc)
+            record.status = "completed" if action.status == "success" else "failed"
+            record.current_phase = "completed"
+            record.failure_category = None if action.status == "success" else "codex_tool_failed"
+            record.version += 1
+            self.session.commit()
+            ExecutionWorkflowRepository(self.session).append_event(
+                record.execution_task_id,
+                producer="execution_verification",
+                event_type="execution.completed" if action.status == "success" else "execution.failed",
+                payload={
+                    "action_run_id": action.action_run_id,
+                    "grant_id": grant.grant_id,
+                    "status": action.status,
+                },
+                correlation_id=record.execution_task_id,
+                causation_id=task.task_id,
+            )
         safe_result = {
             "action_run_id": action.action_run_id,
             "approval_request_id": action.approval_request_id,

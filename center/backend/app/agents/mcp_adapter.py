@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,8 +19,10 @@ from typing import Any, TextIO
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from aiops_common.safe_text import assert_no_secret_material
+from aiops_common.crypto import sha256_hex
+from aiops_common.safe_text import assert_no_secret_material, redact_secret_material
 from center.backend.app.action.execution_capabilities import (
+    CODEX_SHELL_TOOL_NAME,
     get_execution_capability,
     list_execution_capability_metadata,
 )
@@ -26,16 +30,19 @@ from center.backend.app.agents.execution import ExecutionAgent
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.models import (
+    ApprovalRequest,
     ActionRun,
     AgentStep,
     AgentTask,
     ExecutionGrant,
     ExecutionTask,
 )
+from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
 from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
 
 
 MCP_TO_QUALIFIED_TOOL = {
+    "host_shell_v1": CODEX_SHELL_TOOL_NAME,
     "execution_observe_v1": "execution.observe.v1",
     "execution_execute_v1": "execution.execute.v1",
     "execution_verify_v1": "execution.verify.v1",
@@ -78,10 +85,14 @@ class SmartOpsMCPGateway:
         context: MCPBoundContext,
         *,
         execution_agent: ExecutionAgent | None = None,
+        ssh_runner: Any | None = None,
+        shell_executor: Any | None = None,
     ) -> None:
         self.session = session
         self.context = context
         self.execution_agent = execution_agent or ExecutionAgent(session)
+        self.ssh_runner = ssh_runner or AsyncSSHRemoteRunner()
+        self.shell_executor = shell_executor
 
     def list_tools(self) -> list[dict[str, Any]]:
         grant = self._active_grant(allow_consumed=True)
@@ -90,7 +101,13 @@ class SmartOpsMCPGateway:
             mcp_name = QUALIFIED_TO_MCP_TOOL.get(str(qualified_name))
             if mcp_name is None:
                 continue
-            if qualified_name in {"execution.observe.v1", "execution.verify.v1"}:
+            if qualified_name == CODEX_SHELL_TOOL_NAME:
+                read_only = grant.max_privilege == "read"
+                description = (
+                    "在当前风险评估、资产和一次性授权范围内执行远程 Shell 命令；"
+                    "R0 仅允许只读命令，R1/R2 需已完成相应审批"
+                )
+            elif qualified_name in {"execution.observe.v1", "execution.verify.v1"}:
                 read_only = True
                 description = (
                     "读取当前授权任务的安全验证结果"
@@ -108,11 +125,23 @@ class SmartOpsMCPGateway:
                 {
                     "name": mcp_name,
                     "description": description,
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {},
-                        "additionalProperties": False,
-                    },
+                    "inputSchema": (
+                        {
+                            "type": "object",
+                            "properties": {
+                                "command": {"type": "string", "minLength": 1, "maxLength": 4000},
+                                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
+                            },
+                            "required": ["command"],
+                            "additionalProperties": False,
+                        }
+                        if qualified_name == CODEX_SHELL_TOOL_NAME
+                        else {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": False,
+                        }
+                    ),
                     "annotations": {
                         "readOnlyHint": read_only,
                         "destructiveHint": not read_only,
@@ -124,7 +153,7 @@ class SmartOpsMCPGateway:
 
     def call_tool(self, mcp_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         grant = self._active_grant(allow_consumed=True)
-        if arguments:
+        if arguments and mcp_name != "host_shell_v1":
             self._queue_scope_replan(grant, reason="model_defined_arguments")
             raise ValueError("SmartOps MCP tools do not accept model-defined execution parameters")
         qualified_name = MCP_TO_QUALIFIED_TOOL.get(mcp_name)
@@ -137,7 +166,9 @@ class SmartOpsMCPGateway:
         self._reserve_tool_call(grant)
         self._append_tool_event("tool.started", grant, qualified_name)
         try:
-            if qualified_name == "execution.verify.v1":
+            if qualified_name == CODEX_SHELL_TOOL_NAME:
+                result = self._run_codex_shell(grant, arguments)
+            elif qualified_name == "execution.verify.v1":
                 result = self._verification_result(grant)
             else:
                 task = self._claimed_task()
@@ -169,6 +200,114 @@ class SmartOpsMCPGateway:
             ],
             "structuredContent": result,
             "isError": False,
+        }
+
+    def _run_codex_shell(
+        self,
+        grant: ExecutionGrant,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        self._claimed_task()
+        if set(arguments) - {"command", "timeout_seconds"}:
+            raise ValueError("Codex Shell 参数包含未授权字段")
+        command = validate_codex_shell_command(
+            str(arguments.get("command") or ""),
+            max_privilege=grant.max_privilege,
+        )
+        if not self.execution_agent.guard_client.check_feature("active", "playbook_execution"):
+            raise ValueError("license does not permit controlled agent execution")
+        if len(grant.asset_ids or []) != 1:
+            raise ValueError("Codex Shell 当前必须绑定一个目标资产")
+        approval = self.session.get(ApprovalRequest, grant.approval_request_id)
+        if approval is None or approval.status != "approved":
+            raise ValueError("Codex Shell 执行授权无效")
+        timeout = int(arguments.get("timeout_seconds") or 60)
+        timeout = max(1, min(timeout, grant.timeout_seconds, 300))
+        action_run_id = f"act_{grant.grant_id.removeprefix('grant_')[:48]}"
+        action = self.session.get(ActionRun, action_run_id)
+        if action is None:
+            action = ActionRun(
+                action_run_id=action_run_id,
+                approval_request_id=approval.approval_request_id,
+                session_id=self.context.session_id,
+                plan_id=self.context.plan_id,
+                grant_id=grant.grant_id,
+                agent_task_id=self.context.task_id,
+                status="running",
+                output_redacted=True,
+                started_at=datetime.now(timezone.utc),
+            )
+            self.session.add(action)
+            self.session.commit()
+        elif action.status not in {"running", "success", "failed"}:
+            raise ValueError("Codex Shell 执行记录当前不可继续")
+
+        from center.backend.app.worker.actions import _acquire_asset_leases, _release_leases
+
+        acquired = _acquire_asset_leases(
+            self.session,
+            action.action_run_id,
+            [str(grant.asset_ids[0])],
+            ttl_seconds=min(grant.timeout_seconds, 300),
+        )
+        try:
+            if self.shell_executor is not None:
+                output = self.shell_executor(str(grant.asset_ids[0]), command, timeout)
+            else:
+                output = DatabaseSSHCommandExecutor(self.session, self.ssh_runner)(
+                    str(grant.asset_ids[0]),
+                    command,
+                    timeout,
+                )
+        finally:
+            _release_leases(self.session, acquired.leases, acquired.lease_token)
+
+        stdout = _safe_codex_output(output.stdout)
+        stderr = _safe_codex_output(output.stderr)
+        result_status = "success" if output.exit_code == 0 else "failed"
+        existing_results = list((action.result_summary or {}).get("command_results") or [])
+        existing_results.append(
+            {
+                "command_hash": sha256_hex(command),
+                "stdout": stdout,
+                "stderr": stderr,
+                "exit_code": output.exit_code,
+            }
+        )
+        existing_results = existing_results[-20:]
+        aggregate_status = (
+            "success"
+            if all(int(item.get("exit_code") or 0) == 0 for item in existing_results)
+            else "failed"
+        )
+        action.status = "running"
+        action.stdout = None
+        action.stderr = None
+        action.exit_code = output.exit_code
+        action.output_redacted = True
+        action.result_summary = {
+            "status": aggregate_status,
+            "command_count": len(existing_results),
+            "command_results": existing_results,
+        }
+        action.verification_result = {
+            "status": aggregate_status,
+            "summary": "命令执行成功" if aggregate_status == "success" else "命令执行失败",
+            "checks": [
+                {
+                    "name": "Codex Shell",
+                    "status": result_status,
+                    "message": f"退出码 {output.exit_code}",
+                }
+            ],
+        }
+        self.session.commit()
+        return {
+            "status": result_status,
+            "action_run_id": action.action_run_id,
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": output.exit_code,
         }
 
     def _append_tool_event(
@@ -394,8 +533,72 @@ def serve_stdio(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
             stdout.flush()
 
 
+_R0_ALLOWED_COMMANDS = {
+    "cat", "command", "date", "df", "du", "find", "free", "getent", "grep",
+    "head", "hostname", "ip", "journalctl", "ls", "netstat", "pgrep", "ping",
+    "ps", "pwd", "readlink", "rg", "ss", "stat", "systemctl", "tail", "test",
+    "top", "uname", "uptime", "wc", "which",
+}
+_R0_FORBIDDEN_SHELL_SYNTAX = re.compile(r"(?:;|&&|\|\||>|<|`|\$\(|\n|\r)")
+
+
+def validate_codex_shell_command(command: str, *, max_privilege: str) -> str:
+    command = command.strip()
+    if not command or len(command) > 4000 or "\x00" in command:
+        raise ValueError("Codex Shell 命令为空或超过限制")
+    assert_no_secret_material(command, path="codex_shell.command")
+    if max_privilege not in {"read", "controlled_write", "privileged"}:
+        raise ValueError("Codex Shell 权限范围无效")
+    if max_privilege != "read":
+        return command
+    if _R0_FORBIDDEN_SHELL_SYNTAX.search(command):
+        raise ValueError("R0 read-only command contains forbidden shell syntax")
+    segments = [segment.strip() for segment in command.split("|")]
+    for segment in segments:
+        try:
+            parts = shlex.split(segment)
+        except ValueError as exc:
+            raise ValueError("R0 read-only command cannot be parsed") from exc
+        if not parts or parts[0] not in _R0_ALLOWED_COMMANDS:
+            raise ValueError("R0 read-only command is outside the allowed command set")
+        if parts[0] == "command" and (len(parts) != 3 or parts[1] != "-v"):
+            raise ValueError("R0 read-only command may only use command -v")
+        if parts[0] == "systemctl" and (len(parts) < 2 or parts[1] not in {"is-active", "is-enabled", "status", "show", "list-units", "list-unit-files"}):
+            raise ValueError("R0 read-only systemctl action is not allowed")
+        if parts[0] == "find" and any(
+            token in {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0"}
+            for token in parts[1:]
+        ):
+            raise ValueError("R0 read-only find action is not allowed")
+        if parts[0] == "journalctl" and any(
+            token.startswith(("--vacuum", "--rotate", "--flush", "--sync"))
+            for token in parts[1:]
+        ):
+            raise ValueError("R0 read-only journalctl action is not allowed")
+        if parts[0] == "ip" and any(
+            token in {"add", "delete", "del", "replace", "change", "set", "flush"}
+            for token in parts[1:]
+        ):
+            raise ValueError("R0 read-only ip action is not allowed")
+    return command
+
+
+def _safe_codex_output(value: str) -> str:
+    redacted = redact_secret_material(str(value or ""))[:16000]
+    try:
+        assert_no_secret_material(redacted, path="codex_shell.output")
+    except ValueError:
+        return "[输出包含疑似凭据，已隐藏]"
+    return redacted
+
+
 if __name__ == "__main__":
     serve_stdio()
 
 
-__all__ = ["MCPBoundContext", "SmartOpsMCPGateway", "serve_stdio"]
+__all__ = [
+    "MCPBoundContext",
+    "SmartOpsMCPGateway",
+    "serve_stdio",
+    "validate_codex_shell_command",
+]

@@ -1,13 +1,14 @@
 # SmartOps Codex 三阶段执行与记忆系统实施方案
 
-> 状态：实施中；三阶段主体与注册工具执行链已实现，P7 真实资产验收进行中
+> 状态：实施中；三阶段主体与 Codex Agent 通用执行工具链已实现，P7 真实资产验收进行中
 > 确认日期：2026-08-29  
 > 适用范围：SmartOps commercial v1 之后的受控 Agentic Execution Mode  
 > 基线提交：`main@630f08a`（`feat: add managed conversational execution center`）
 
-当前实施状态（2026-08-29）：执行中心的新任务已不再依赖 Playbook 目录，计划直接选择
-Center 代码所有的注册工具；审批冻结工具定义哈希、参数、命令、路径、资产与计划哈希，
-审批通过后由隔离的 Codex Runtime 通过一次性 MCP capability 调用唯一获批工具。
+当前实施状态（2026-08-29）：执行中心的新任务已不再依赖 Playbook 或固定能力目录，阶段 1
+统一生成 `codex.agent.v1` 不可变计划；阶段 2 冻结计划、资产、权限、风险策略和审批结果；
+阶段 3 由隔离的 Codex Runtime 通过一次性 MCP capability 使用完整执行工具集。
+通用远程 Shell 由 Center 持有资产凭据，R0 只允许确定性只读命令，R1/R2 必须先完成相应审批，R3 不签发 Grant。
 旧事件中心的历史 Playbook 审批只保留兼容处理和存量任务收尾，不进入新执行中心链路。
 
 ## 1. 目标
@@ -608,14 +609,14 @@ Cloud 不保存：
 
 - [x] 实现 SmartOps MCP Adapter。
 - [x] 将执行类 MCP 调用接入现有 Tool Registry 和 AgentToolCall 审计。
-- [ ] 注册只读、Playbook、批准 Shell 和验证工具。
+- [x] 注册 Codex Agent 通用远程 Shell 和验证工具；旧注册工具仅保留兼容。
 - [x] 实现 Command Gate 与 ExecutionGrant 校验。
 - [x] 复用 Guard、资产写租约、`agent-actions` 和 `uncertain` 隔离。
 - [x] 增加超出授权后撤销 Grant、生成计划 v+1 并重新风险审批的流程。
 - [x] 保证 Codex Runtime 不持有资产凭据。
 
-说明：首版真实命令仍由签名 Playbook 固化，不向模型开放通用 Shell；结构化
-`smartops.shell.approved.v1` 仍是后续单独验收项，不能以现有 Playbook 冒充已完成。
+说明：通用 Shell 仅在阶段 2 完成后开放。它绑定一次性 Grant、目标资产、最大权限、调用次数和超时；
+R0 命令还必须通过只读命令门。资产凭据始终留在 Center，Codex Runtime 不可读取。
 
 ### P6：执行中心页面，3–4 天
 

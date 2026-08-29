@@ -38,8 +38,10 @@ from center.backend.app.action.playbook_executor import (
     unavailable_playbook_executor,
 )
 from center.backend.app.action.execution_capabilities import (
+    CodexAgentApprovalSnapshot,
     ExecutionToolApprovalSnapshot,
     execute_capability,
+    verify_codex_agent_snapshot,
     verify_execution_tool_snapshot,
 )
 from center.backend.app.agents.approval import ApprovalSnapshot, _strip_secret_fields
@@ -254,6 +256,20 @@ def _reverify_snapshot_before_execution(
     snapshot_raw = approval.action_snapshot
     if not isinstance(snapshot_raw, dict) or not snapshot_raw:
         return  # 旧审批无快照，向后兼容
+
+    if snapshot_raw.get("schema_version") == "codex_agent_v1":
+        snapshot = CodexAgentApprovalSnapshot.model_validate(snapshot_raw)
+        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
+        if plan is None or approval.plan_id != plan.plan_id:
+            raise ValueError("approval execution plan is missing")
+        verify_codex_agent_snapshot(
+            snapshot,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            asset_ids=list(plan.asset_ids or []),
+            max_privilege=plan.required_privilege,
+        )
+        return
 
     if snapshot_raw.get("schema_version") == "execution_tool_v1":
         snapshot = ExecutionToolApprovalSnapshot.model_validate(snapshot_raw)

@@ -64,6 +64,13 @@ export type ActionRunRow = {
     checks?: Array<{ name?: string; status?: string }>;
     filesystems?: Array<Record<string, string>>;
     directory_entries?: string[];
+    command_count?: number;
+    command_results?: Array<{
+      command_hash?: string;
+      stdout?: string;
+      stderr?: string;
+      exit_code?: number;
+    }>;
     error_category?: string;
     tool_invoked?: boolean;
   };

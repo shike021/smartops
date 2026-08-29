@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 ExecutionPhase = Literal["precheck", "execute", "postcheck"]
+CODEX_AGENT_TOOL_NAME = "codex.agent.v1"
+CODEX_SHELL_TOOL_NAME = "host.shell.v1"
+CODEX_EXECUTION_TOOL_NAMES = (CODEX_SHELL_TOOL_NAME, "execution.verify.v1")
 
 
 class ExecutionCapabilityError(ValueError):
@@ -32,6 +35,20 @@ class ExecutionToolApprovalSnapshot(BaseModel):
     params_hash: str
     asset_ids: list[str] = Field(min_length=1)
     risk_level: Literal["R0", "R1", "R2"]
+
+
+class CodexAgentApprovalSnapshot(BaseModel):
+    """Immutable authorization boundary for phase-three Codex execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["codex_agent_v1"] = "codex_agent_v1"
+    execution_task_id: str
+    plan_id: str
+    plan_hash: str
+    asset_ids: list[str] = Field(min_length=1)
+    risk_level: Literal["R0", "R1", "R2"]
+    max_privilege: Literal["read", "controlled_write", "privileged"]
 
 
 @dataclass(frozen=True)
@@ -321,6 +338,99 @@ def list_execution_capability_metadata() -> list[dict[str, Any]]:
         }
         for item in _CAPABILITIES
     ]
+
+
+def list_planning_capability_metadata() -> list[dict[str, Any]]:
+    """Return specialized tools plus the general phase-three Codex executor."""
+
+    return [
+        *list_execution_capability_metadata(),
+        {
+            "tool_name": CODEX_AGENT_TOOL_NAME,
+            "name": "Codex Agent 通用执行",
+            "description": "在风险评估和授权完成后，由 Codex Agent 使用获批工具集完成任务",
+            "asset_types": ["*"],
+            "risk_level": "dynamic",
+            "risk_label": "按任务评估",
+            "requires_approval": False,
+            "is_read_only": False,
+            "required_privilege": "dynamic",
+            "definition_hash": sha256_hex(CODEX_AGENT_TOOL_NAME),
+            "parameter_schema": {},
+        },
+    ]
+
+
+def codex_agent_baseline(description: str) -> tuple[Literal["R0", "R1", "R2", "R3"], str]:
+    """Compute the deterministic floor before model risk advice is applied."""
+
+    normalized = " ".join(description.strip().casefold().split())
+    r3_tokens = (
+        "rm -rf", "格式化", "mkfs", "清空数据", "删除数据", "销毁", "恢复出厂",
+        "drop database", "truncate table",
+    )
+    if any(token in normalized for token in r3_tokens):
+        return "R3", "privileged"
+    r2_tokens = (
+        "重启系统", "关机", "reboot", "shutdown", "防火墙", "iptables", "nftables",
+        "路由表", "用户权限", "修改密码", "sudoers", "安装软件", "卸载软件",
+    )
+    if any(token in normalized for token in r2_tokens):
+        return "R2", "privileged"
+    r1_tokens = (
+        "修改", "写入", "创建", "删除", "更新", "安装", "卸载", "重启", "停止",
+        "启动", "重载", "reload", "restart", "stop ", "start ", "enable", "disable",
+        "chmod", "chown", "kill ", "mv ", "cp ", "touch ", "mkdir ",
+    )
+    if any(token in normalized for token in r1_tokens):
+        return "R1", "controlled_write"
+    read_tokens = (
+        "查看", "查询", "检查", "获取", "显示", "列出", "读取", "状态", "延时", "连通性",
+        "status", "show", "list", "read", "inspect", "check", "usage", "ping",
+    )
+    if any(token in normalized for token in read_tokens):
+        return "R0", "read"
+    # Ambiguous operations never fall through to automatic R0 authorization.
+    return "R1", "controlled_write"
+
+
+def build_codex_agent_snapshot(
+    *,
+    execution_task_id: str,
+    plan_id: str,
+    plan_hash: str,
+    asset_ids: list[str],
+    risk_level: Literal["R0", "R1", "R2"],
+    max_privilege: Literal["read", "controlled_write", "privileged"],
+) -> CodexAgentApprovalSnapshot:
+    return CodexAgentApprovalSnapshot(
+        execution_task_id=execution_task_id,
+        plan_id=plan_id,
+        plan_hash=plan_hash,
+        asset_ids=list(asset_ids),
+        risk_level=risk_level,
+        max_privilege=max_privilege,
+    )
+
+
+def verify_codex_agent_snapshot(
+    snapshot: CodexAgentApprovalSnapshot,
+    *,
+    plan_id: str,
+    plan_hash: str,
+    asset_ids: list[str],
+    max_privilege: str,
+) -> None:
+    if snapshot.plan_id != plan_id or snapshot.plan_hash != plan_hash:
+        raise ExecutionCapabilityError("Codex Agent 审批快照与当前计划不一致")
+    if sorted(snapshot.asset_ids) != sorted(asset_ids):
+        raise ExecutionCapabilityError("Codex Agent 审批快照的资产范围已变化")
+    if snapshot.max_privilege != max_privilege:
+        raise ExecutionCapabilityError("Codex Agent 审批后的权限范围已变化")
+
+
+def is_codex_agent_tool(tool_name: str | None) -> bool:
+    return tool_name == CODEX_AGENT_TOOL_NAME
 
 
 def execute_capability(

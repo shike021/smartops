@@ -12,8 +12,10 @@ from aiops_common.agent_contracts import ExecutionTaskPlan
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.action.execution_capabilities import (
+    codex_agent_baseline,
     get_execution_capability,
-    list_execution_capability_metadata,
+    is_codex_agent_tool,
+    list_planning_capability_metadata,
     normalize_execution_tool_name,
 )
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
@@ -59,7 +61,7 @@ class PhaseContextBuilder:
 
         capabilities = _eligible_capabilities(
             task.description,
-            list_execution_capability_metadata(),
+            list_planning_capability_metadata(),
         )
         if not capabilities:
             raise ExecutionTaskError("当前没有与任务匹配的已注册执行工具", 409)
@@ -82,6 +84,7 @@ class PhaseContextBuilder:
                 for asset in assets
             ],
             "asset_memory": self._asset_memory([asset.asset_id for asset in assets]),
+            "execution_mode": "three_phase_codex_agent",
             "capability_catalog": [
                 {
                     "tool_name": str(item["tool_name"]),
@@ -284,10 +287,25 @@ class ExecutionPlanningAgent:
             raise ExecutionTaskError("AI 返回的资产与输入匹配结果不一致", 502)
         if selected_capability is None:
             raise ExecutionTaskError("AI 返回了未注册的执行工具", 502)
-        if selected_asset["asset_type"] not in selected_capability["asset_types"]:
+        supported_types = set(selected_capability["asset_types"])
+        if "*" not in supported_types and selected_asset["asset_type"] not in supported_types:
             raise ExecutionTaskError("AI 返回的执行工具与目标资产类型不兼容", 502)
-        params = _derive_capability_params(record.description, tool_name)
-        get_execution_capability(tool_name).render_commands(params)
+        if is_codex_agent_tool(tool_name):
+            params: dict[str, str] = {}
+            baseline_risk, required_privilege = codex_agent_baseline(record.description)
+            command_scope = {
+                "execution_mode": "codex_agent",
+                "task_description_hash": sha256_hex(record.description),
+                "validated_params": {},
+            }
+            verification_rules = [{"kind": "codex_result"}]
+        else:
+            params = _derive_capability_params(record.description, tool_name)
+            get_execution_capability(tool_name).render_commands(params)
+            baseline_risk = str(selected_capability["risk_level"])
+            required_privilege = str(selected_capability["required_privilege"])
+            command_scope = {"capability_id": tool_name, "validated_params": params}
+            verification_rules = [{"kind": "tool_result", "tool_name": tool_name}]
 
         record.asset_id = plan.asset_id
         record.asset_resolution = record.asset_resolution or "ai_description"
@@ -295,7 +313,7 @@ class ExecutionPlanningAgent:
         record.details = list(plan.details)
         record.playbook_id = None
         record.capability_id = tool_name
-        record.risk_level = str(selected_capability["risk_level"])
+        record.risk_level = baseline_risk
         snapshot, _ = ExecutionWorkflowRepository(self.session).create_plan(
             record.execution_task_id,
             expected_task_version=record.version,
@@ -308,10 +326,10 @@ class ExecutionPlanningAgent:
                     "tool_name": tool_name,
                 }
             ],
-            command_scope={"capability_id": tool_name, "validated_params": params},
-            required_privilege=str(selected_capability["required_privilege"]),
+            command_scope=command_scope,
+            required_privilege=required_privilege,
             expected_results=list(plan.details),
-            verification_rules=[{"kind": "tool_result", "tool_name": tool_name}],
+            verification_rules=verification_rules,
             stop_conditions=["tool_failed", "approval_scope_exceeded", "execution_uncertain"],
             created_by_run_id=codex_run.codex_run_id,
         )

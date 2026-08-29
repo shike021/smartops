@@ -12,8 +12,12 @@ from aiops_common.agent_contracts import RiskProposal
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
 from center.backend.app.action.execution_capabilities import (
+    CODEX_AGENT_TOOL_NAME,
+    CODEX_EXECUTION_TOOL_NAMES,
+    build_codex_agent_snapshot,
     build_execution_tool_snapshot,
     get_execution_capability,
+    is_codex_agent_tool,
 )
 from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
 from center.backend.app.agents.model_client import AgentModelClient
@@ -184,7 +188,9 @@ class ExecutionRiskApprovalAgent:
 
         capability_risk = record.risk_level or "R3"
         tool_names = [str(item.get("tool_name")) for item in (plan.tool_intents or [])]
-        if record.capability_id:
+        if is_codex_agent_tool(record.capability_id):
+            tool_risk = capability_risk
+        elif record.capability_id:
             tool_risks = [get_execution_capability(name).risk_level for name in tool_names]
             tool_risk = max(tool_risks, key=RISK_ORDER.__getitem__) if tool_risks else "R3"
         else:
@@ -368,6 +374,39 @@ class ExecutionRiskApprovalAgent:
             self.session.refresh(approval)
             return approval
         tool_name = _plan_tool_name(plan)
+        if is_codex_agent_tool(tool_name):
+            snapshot = build_codex_agent_snapshot(
+                execution_task_id=record.execution_task_id,
+                plan_id=plan.plan_id,
+                plan_hash=plan.plan_hash,
+                asset_ids=[str(value) for value in plan.asset_ids],
+                risk_level="R0",
+                max_privilege=plan.required_privilege,
+            )
+            approval = ApprovalRequest(
+                approval_request_id=ApprovalRepository(self.session).next_approval_id(),
+                incident_id=record.execution_task_id,
+                playbook_id=None,
+                capability_id=tool_name,
+                risk_level="R0",
+                status="approved",
+                channel_id="policy",
+                approval_group="自动授权策略",
+                requested_by_user_id=record.requested_by_user_id,
+                agent_task_id=task.task_id,
+                plan_id=plan.plan_id,
+                plan_hash=plan.plan_hash,
+                policy_version=assessment.policy_version,
+                policy_hash=assessment.policy_hash,
+                params={"asset_id": plan.asset_ids[0]},
+                action_snapshot=snapshot.model_dump(mode="json"),
+                decided_at=datetime.now(timezone.utc),
+            )
+            self.session.add(approval)
+            record.approval_request_id = approval.approval_request_id
+            self.session.commit()
+            self.session.refresh(approval)
+            return approval
         snapshot = build_execution_tool_snapshot(
             execution_task_id=record.execution_task_id,
             plan_id=plan.plan_id,
@@ -468,6 +507,58 @@ class ExecutionRiskApprovalAgent:
                 }
             )
         tool_name = _plan_tool_name(plan)
+        if is_codex_agent_tool(tool_name):
+            snapshot = build_codex_agent_snapshot(
+                execution_task_id=record.execution_task_id,
+                plan_id=plan.plan_id,
+                plan_hash=plan.plan_hash,
+                asset_ids=[str(value) for value in plan.asset_ids],
+                risk_level=assessment.effective_risk,
+                max_privilege=plan.required_privilege,
+            )
+            approval = ApprovalRepository(self.session).create(
+                ApprovalRepository(self.session).next_approval_id(),
+                record.execution_task_id,
+                ApprovalRequestCreate(
+                    capability_id=tool_name,
+                    risk_level="R2" if assessment.effective_risk == "R2" else "R1",
+                    channel_id="console",
+                    approval_group="系统管理员" if assessment.effective_risk == "R2" else "运维审批组",
+                    params={"asset_id": plan.asset_ids[0]},
+                    action_snapshot=snapshot.model_dump(mode="json"),
+                ),
+                requested_by_user_id=record.requested_by_user_id,
+                agent_task_id=task.task_id,
+            )
+            approval.plan_id = plan.plan_id
+            approval.plan_hash = plan.plan_hash
+            approval.policy_version = assessment.policy_version
+            approval.policy_hash = assessment.policy_hash
+            record.approval_request_id = approval.approval_request_id
+            record.status = "pending_approval"
+            record.current_phase = "approval"
+            record.version += 1
+            self.session.commit()
+            ExecutionWorkflowRepository(self.session).append_event(
+                record.execution_task_id,
+                producer="approval",
+                event_type="approval.requested",
+                payload={
+                    "approval_request_id": approval.approval_request_id,
+                    "risk_level": assessment.effective_risk,
+                    "plan_id": plan.plan_id,
+                },
+                correlation_id=record.execution_task_id,
+                causation_id=task.task_id,
+            )
+            return AgentDispatchResult.waiting_external(
+                {
+                    "execution_task_id": record.execution_task_id,
+                    "outcome": "pending_approval",
+                    "risk_level": assessment.effective_risk,
+                    "approval_request_id": approval.approval_request_id,
+                }
+            )
         snapshot = build_execution_tool_snapshot(
             execution_task_id=record.execution_task_id,
             plan_id=plan.plan_id,
@@ -611,11 +702,17 @@ def issue_execution_grant(
 ) -> ExecutionGrant:
     now = datetime.now(timezone.utc)
     tool_names = sorted({str(item["tool_name"]) for item in (plan.tool_intents or [])})
+    codex_agent_execution = is_codex_agent_tool(record.capability_id)
+    if codex_agent_execution:
+        tool_names = list(CODEX_EXECUTION_TOOL_NAMES)
     if not record.capability_id:
         tool_names = sorted(set(tool_names) | {"execution.verify.v1"})
     params = dict((plan.command_scope or {}).get("validated_params") or {})
     network_targets = [str(params["target"])] if params.get("target") else []
-    if record.capability_id:
+    if codex_agent_execution:
+        allowed_paths = []
+        allowed_commands = []
+    elif record.capability_id:
         capability = get_execution_capability(_plan_tool_name(plan))
         allowed_paths = [str(params["path"])] if params.get("path") else []
         allowed_commands = [step.command for step in capability.render_commands(params)]
@@ -633,7 +730,7 @@ def issue_execution_grant(
         "allowed_paths": allowed_paths,
         "allowed_network_targets": network_targets,
         "max_privilege": plan.required_privilege,
-        "max_tool_calls": 1 if record.capability_id else 4,
+        "max_tool_calls": 16 if codex_agent_execution else 1 if record.capability_id else 4,
         "timeout_seconds": 300,
         "issued_by": issued_by,
         "approval_request_id": approval.approval_request_id if approval else None,
@@ -657,7 +754,7 @@ def issue_execution_grant(
         allowed_paths=allowed_paths,
         allowed_network_targets=network_targets,
         max_privilege=plan.required_privilege,
-        max_tool_calls=1 if record.capability_id else 4,
+        max_tool_calls=16 if codex_agent_execution else 1 if record.capability_id else 4,
         timeout_seconds=300,
         expires_at=now + timedelta(minutes=15),
         issued_by=issued_by,
@@ -692,6 +789,8 @@ def _plan_tool_name(plan: ExecutionPlanSnapshot) -> str:
     names = [name for name in names if name]
     if len(names) != 1:
         raise ValueError("不可变计划必须且只能选择一个已注册执行工具")
+    if names[0] == CODEX_AGENT_TOOL_NAME and (plan.command_scope or {}).get("execution_mode") == "codex_agent":
+        return names[0]
     capability_id = str((plan.command_scope or {}).get("capability_id") or "")
     if capability_id != names[0]:
         raise ValueError("不可变计划的执行工具范围不一致")
