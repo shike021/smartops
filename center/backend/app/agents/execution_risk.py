@@ -11,6 +11,10 @@ from sqlalchemy.orm import Session
 from aiops_common.agent_contracts import RiskProposal
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
+from center.backend.app.action.execution_capabilities import (
+    build_execution_tool_snapshot,
+    get_execution_capability,
+)
 from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
 from center.backend.app.agents.model_client import AgentModelClient
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
@@ -57,15 +61,19 @@ class RiskPolicyEngine:
         *,
         suggested_risk: str,
         tool_risk: str,
-        playbook_risk: str,
+        capability_risk: str | None = None,
+        playbook_risk: str | None = None,
         command_policy_risk: str,
         asset_criticality_risk: str,
         actor_permission_risk: str,
     ) -> RiskPolicyResult:
+        registered_risk = capability_risk or playbook_risk
+        if registered_risk is None:
+            raise ValueError("risk policy requires a registered capability risk")
         factors = {
             "suggested_risk": suggested_risk,
             "tool_registry_risk": tool_risk,
-            "playbook_risk": playbook_risk,
+            "capability_risk": registered_risk,
             "command_policy_risk": command_policy_risk,
             "asset_criticality_risk": asset_criticality_risk,
             "actor_permission_risk": actor_permission_risk,
@@ -174,14 +182,22 @@ class ExecutionRiskApprovalAgent:
         if not set(proposal.affected_assets).issubset(set(plan.asset_ids)):
             raise ValueError("risk proposal referenced assets outside the plan")
 
-        playbook_risk = record.risk_level or "R3"
+        capability_risk = record.risk_level or "R3"
         tool_names = [str(item.get("tool_name")) for item in (plan.tool_intents or [])]
-        tool_risk = "R0" if tool_names and all(name == "execution.observe.v1" for name in tool_names) else playbook_risk
-        command_policy_risk = "R0" if plan.required_privilege == "read" else playbook_risk
+        if record.capability_id:
+            tool_risks = [get_execution_capability(name).risk_level for name in tool_names]
+            tool_risk = max(tool_risks, key=RISK_ORDER.__getitem__) if tool_risks else "R3"
+        else:
+            tool_risk = (
+                "R0"
+                if tool_names and all(name == "execution.observe.v1" for name in tool_names)
+                else capability_risk
+            )
+        command_policy_risk = "R0" if plan.required_privilege == "read" else capability_risk
         policy = RiskPolicyEngine().assess(
             suggested_risk=proposal.suggested_risk,
             tool_risk=tool_risk,
-            playbook_risk=playbook_risk,
+            capability_risk=capability_risk,
             command_policy_risk=command_policy_risk,
             asset_criticality_risk="R0",
             actor_permission_risk="R0",
@@ -316,21 +332,57 @@ class ExecutionRiskApprovalAgent:
         if existing is not None:
             return existing
         params = dict((plan.command_scope or {}).get("validated_params") or {})
-        params["asset_id"] = plan.asset_ids[0]
-        snapshot_request = ApprovalAgentRequest(
-            incident_id=record.execution_task_id,
-            playbook_id=record.playbook_id or "",
-            risk_level="R1",
+        if not record.capability_id:
+            params["asset_id"] = plan.asset_ids[0]
+            snapshot_request = ApprovalAgentRequest(
+                incident_id=record.execution_task_id,
+                playbook_id=record.playbook_id or "",
+                risk_level="R1",
+                params=params,
+                channel_id="policy",
+                approval_group="自动授权策略",
+                evidence_revision=plan.evidence_revision or 1,
+                actor_user_id=record.requested_by_user_id,
+            )
+            approval = ApprovalRequest(
+                approval_request_id=ApprovalRepository(self.session).next_approval_id(),
+                incident_id=record.execution_task_id,
+                playbook_id=record.playbook_id or "",
+                risk_level="R0",
+                status="approved",
+                channel_id="policy",
+                approval_group="自动授权策略",
+                requested_by_user_id=record.requested_by_user_id,
+                agent_task_id=task.task_id,
+                plan_id=plan.plan_id,
+                plan_hash=plan.plan_hash,
+                policy_version=assessment.policy_version,
+                policy_hash=assessment.policy_hash,
+                params=params,
+                action_snapshot=build_approval_snapshot(snapshot_request).model_dump(mode="json"),
+                decided_at=datetime.now(timezone.utc),
+            )
+            self.session.add(approval)
+            record.approval_request_id = approval.approval_request_id
+            self.session.commit()
+            self.session.refresh(approval)
+            return approval
+        tool_name = _plan_tool_name(plan)
+        snapshot = build_execution_tool_snapshot(
+            execution_task_id=record.execution_task_id,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            tool_name=tool_name,
             params=params,
-            channel_id="policy",
-            approval_group="自动授权策略",
-            evidence_revision=plan.evidence_revision or 1,
-            actor_user_id=record.requested_by_user_id,
+            asset_ids=[str(value) for value in plan.asset_ids],
+            risk_level="R0",
         )
+        approval_params = {"asset_id": plan.asset_ids[0], **params}
         approval = ApprovalRequest(
             approval_request_id=ApprovalRepository(self.session).next_approval_id(),
             incident_id=record.execution_task_id,
-            playbook_id=record.playbook_id or "",
+            playbook_id=None,
+            capability_id=tool_name,
             risk_level="R0",
             status="approved",
             channel_id="policy",
@@ -341,8 +393,8 @@ class ExecutionRiskApprovalAgent:
             plan_hash=plan.plan_hash,
             policy_version=assessment.policy_version,
             policy_hash=assessment.policy_hash,
-            params=params,
-            action_snapshot=build_approval_snapshot(snapshot_request).model_dump(mode="json"),
+            params=approval_params,
+            action_snapshot=snapshot.model_dump(mode="json"),
             decided_at=datetime.now(timezone.utc),
         )
         self.session.add(approval)
@@ -359,27 +411,82 @@ class ExecutionRiskApprovalAgent:
         assessment: RiskAssessment,
     ) -> AgentDispatchResult:
         params = dict((plan.command_scope or {}).get("validated_params") or {})
-        params["asset_id"] = plan.asset_ids[0]
-        request = ApprovalAgentRequest(
-            incident_id=record.execution_task_id,
-            playbook_id=record.playbook_id or "",
-            risk_level=assessment.effective_risk,
+        if not record.capability_id:
+            params["asset_id"] = plan.asset_ids[0]
+            request = ApprovalAgentRequest(
+                incident_id=record.execution_task_id,
+                playbook_id=record.playbook_id or "",
+                risk_level=assessment.effective_risk,
+                params=params,
+                channel_id="console",
+                approval_group="系统管理员" if assessment.effective_risk == "R2" else "运维审批组",
+                evidence_revision=plan.evidence_revision or 1,
+                actor_user_id=record.requested_by_user_id,
+            )
+            snapshot = build_approval_snapshot(request)
+            approval = ApprovalRepository(self.session).create(
+                ApprovalRepository(self.session).next_approval_id(),
+                record.execution_task_id,
+                ApprovalRequestCreate(
+                    playbook_id=request.playbook_id,
+                    risk_level="R2" if assessment.effective_risk == "R2" else "R1",
+                    channel_id=request.channel_id,
+                    approval_group=request.approval_group,
+                    params=request.params,
+                    action_snapshot=snapshot.model_dump(mode="json"),
+                ),
+                requested_by_user_id=record.requested_by_user_id,
+                agent_task_id=task.task_id,
+            )
+            approval.plan_id = plan.plan_id
+            approval.plan_hash = plan.plan_hash
+            approval.policy_version = assessment.policy_version
+            approval.policy_hash = assessment.policy_hash
+            record.approval_request_id = approval.approval_request_id
+            record.status = "pending_approval"
+            record.current_phase = "approval"
+            record.version += 1
+            self.session.commit()
+            ExecutionWorkflowRepository(self.session).append_event(
+                record.execution_task_id,
+                producer="approval",
+                event_type="approval.requested",
+                payload={
+                    "approval_request_id": approval.approval_request_id,
+                    "risk_level": assessment.effective_risk,
+                    "plan_id": plan.plan_id,
+                },
+                correlation_id=record.execution_task_id,
+                causation_id=task.task_id,
+            )
+            return AgentDispatchResult.waiting_external(
+                {
+                    "execution_task_id": record.execution_task_id,
+                    "outcome": "pending_approval",
+                    "risk_level": assessment.effective_risk,
+                    "approval_request_id": approval.approval_request_id,
+                }
+            )
+        tool_name = _plan_tool_name(plan)
+        snapshot = build_execution_tool_snapshot(
+            execution_task_id=record.execution_task_id,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            tool_name=tool_name,
             params=params,
-            channel_id="console",
-            approval_group="系统管理员" if assessment.effective_risk == "R2" else "运维审批组",
-            evidence_revision=plan.evidence_revision or 1,
-            actor_user_id=record.requested_by_user_id,
+            asset_ids=[str(value) for value in plan.asset_ids],
+            risk_level=assessment.effective_risk,
         )
-        snapshot = build_approval_snapshot(request)
+        approval_params = {"asset_id": plan.asset_ids[0], **params}
         approval = ApprovalRepository(self.session).create(
             ApprovalRepository(self.session).next_approval_id(),
             record.execution_task_id,
             ApprovalRequestCreate(
-                playbook_id=request.playbook_id,
+                capability_id=tool_name,
                 risk_level="R2" if assessment.effective_risk == "R2" else "R1",
-                channel_id=request.channel_id,
-                approval_group=request.approval_group,
-                params=request.params,
+                channel_id="console",
+                approval_group="系统管理员" if assessment.effective_risk == "R2" else "运维审批组",
+                params=approval_params,
                 action_snapshot=snapshot.model_dump(mode="json"),
             ),
             requested_by_user_id=record.requested_by_user_id,
@@ -475,7 +582,7 @@ class ExecutionRiskApprovalAgent:
                 "required_privilege": plan.required_privilege,
                 "verification_rules": list(plan.verification_rules),
             },
-            "deterministic_baseline": {"playbook_risk": record.risk_level or "R3"},
+            "deterministic_baseline": {"capability_risk": record.risk_level or "R3"},
             "output_contract": {
                 "affected_assets": {
                     "allowed_exact_values": list(plan.asset_ids),
@@ -503,12 +610,18 @@ def issue_execution_grant(
     approval: ApprovalRequest | None = None,
 ) -> ExecutionGrant:
     now = datetime.now(timezone.utc)
-    tool_names = sorted(
-        {str(item["tool_name"]) for item in (plan.tool_intents or [])}
-        | {"execution.verify.v1"}
-    )
+    tool_names = sorted({str(item["tool_name"]) for item in (plan.tool_intents or [])})
+    if not record.capability_id:
+        tool_names = sorted(set(tool_names) | {"execution.verify.v1"})
     params = dict((plan.command_scope or {}).get("validated_params") or {})
     network_targets = [str(params["target"])] if params.get("target") else []
+    if record.capability_id:
+        capability = get_execution_capability(_plan_tool_name(plan))
+        allowed_paths = [str(params["path"])] if params.get("path") else []
+        allowed_commands = [step.command for step in capability.render_commands(params)]
+    else:
+        allowed_paths = []
+        allowed_commands = []
     payload = {
         "execution_task_id": record.execution_task_id,
         "plan_id": plan.plan_id,
@@ -516,11 +629,11 @@ def issue_execution_grant(
         "risk_assessment_id": assessment.risk_assessment_id,
         "asset_ids": list(plan.asset_ids),
         "allowed_tools": tool_names,
-        "allowed_commands": [],
-        "allowed_paths": [],
+        "allowed_commands": allowed_commands,
+        "allowed_paths": allowed_paths,
         "allowed_network_targets": network_targets,
         "max_privilege": plan.required_privilege,
-        "max_tool_calls": 4,
+        "max_tool_calls": 1 if record.capability_id else 4,
         "timeout_seconds": 300,
         "issued_by": issued_by,
         "approval_request_id": approval.approval_request_id if approval else None,
@@ -540,11 +653,11 @@ def issue_execution_grant(
         risk_assessment_id=assessment.risk_assessment_id,
         asset_ids=list(plan.asset_ids),
         allowed_tools=tool_names,
-        allowed_commands=[],
-        allowed_paths=[],
+        allowed_commands=allowed_commands,
+        allowed_paths=allowed_paths,
         allowed_network_targets=network_targets,
         max_privilege=plan.required_privilege,
-        max_tool_calls=4,
+        max_tool_calls=1 if record.capability_id else 4,
         timeout_seconds=300,
         expires_at=now + timedelta(minutes=15),
         issued_by=issued_by,
@@ -572,6 +685,17 @@ def issue_execution_grant(
     session.commit()
     session.refresh(grant)
     return grant
+
+
+def _plan_tool_name(plan: ExecutionPlanSnapshot) -> str:
+    names = [str(item.get("tool_name") or "") for item in (plan.tool_intents or [])]
+    names = [name for name in names if name]
+    if len(names) != 1:
+        raise ValueError("不可变计划必须且只能选择一个已注册执行工具")
+    capability_id = str((plan.command_scope or {}).get("capability_id") or "")
+    if capability_id != names[0]:
+        raise ValueError("不可变计划的执行工具范围不一致")
+    return names[0]
 
 
 def approve_execution_plan(

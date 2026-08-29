@@ -113,7 +113,7 @@ const eventText: Record<string, string> = {
 const featureText: Record<string, string> = {
   collection: '采集',
   ai_analysis: 'AI 分析',
-  playbook_execution: 'Playbook 执行',
+  playbook_execution: 'Agent 受控执行',
   weekly_report: '周报',
 };
 
@@ -347,7 +347,7 @@ function App() {
           <Form.Item name="max_assets" label="资产额度" rules={[{ required: true }]}><InputNumber min={1} max={500} className="full-width" /></Form.Item>
           <Form.Item name="expires_in_days" label="有效天数" rules={[{ required: true }]}><InputNumber min={1} className="full-width" /></Form.Item>
           <Form.Item name="enabled_features" label="启用功能"><Checkbox.Group options={featureOptions()} /></Form.Item>
-          <Form.Item name="allowed_modes" label="允许模式"><Checkbox.Group options={[{ value: 'playbook', label: 'Playbook 模式' }]} /></Form.Item>
+          <Form.Item name="allowed_modes" label="允许模式"><Checkbox.Group options={[{ value: 'playbook', label: '受控执行模式' }]} /></Form.Item>
         </Form>
       </Modal>
     </ConfigProvider>

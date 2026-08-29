@@ -15,6 +15,7 @@ export type ExecutionTaskRow = {
   objective?: string | null;
   details: string[];
   playbook_id?: string | null;
+  capability_id?: string | null;
   risk_level?: string | null;
   status: string;
   runtime_status?: string;
@@ -39,7 +40,7 @@ type ExecutionEvent = {
 
 type TaskDetail = {
   task: ExecutionTaskRow;
-  plan?: { plan_id: string; plan_version: number; steps: Array<{ sequence?: number; summary?: string }>; tool_intents: Array<{ tool_name?: string; playbook_id?: string }> } | null;
+  plan?: { plan_id: string; plan_version: number; steps: Array<{ sequence?: number; summary?: string }>; tool_intents: Array<{ tool_name?: string }> } | null;
   risk?: { suggested_risk: string; effective_risk: string; proposal: { risk_reasons?: string[]; uncertainties?: string[] }; factors: Record<string, string> } | null;
   approval?: ApprovalRow | null;
   grants: Array<{ grant_id: string; allowed_tools: string[]; status: string; expires_at?: string | null }>;
@@ -113,9 +114,9 @@ const eventText: Record<string, string> = {
   'approval.decided': '审批已通过',
   'approval.scope_exceeded': '执行请求超出原授权范围，正在重新规划',
   'execution.authorized': '执行范围已授权',
-  'tool.started': '正在调用获批工具',
-  'tool.completed': '获批工具调用完成',
-  'tool.failed': '获批工具调用失败',
+  'tool.started': 'Codex Agent 正在调用获批工具',
+  'tool.completed': 'Codex Agent 已完成工具调用',
+  'tool.failed': 'Codex Agent 工具调用失败',
   'execution.started': '任务开始执行',
   'verification.completed': '执行验证已完成',
   'execution.completed': '任务执行完成',
@@ -425,7 +426,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
         </> : <div className="execution-chat-empty">
           <span className="execution-empty-mark"><Bot size={28} /></span>
           <strong>需要执行什么运维任务？</strong>
-          <span>输入自然语言描述，SmartOps 会匹配资产和受控 Playbook。</span>
+          <span>输入自然语言描述，SmartOps 会匹配资产和已注册执行工具。</span>
         </div>}
         {error ? <div className="execution-message execution-message-assistant execution-message-error">
           <span className="execution-message-avatar"><Bot size={17} /></span>
@@ -524,7 +525,8 @@ function AssistantPlan({ task, approval, action, detail, runtimeStatus, canAppro
       {task.details?.length ? <ol className="execution-detail-list">{task.details.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ol> : null}
       <div className="execution-plan-meta">
         <span><small>目标资产</small>{task.asset_id || '未确认'}</span>
-        <span><small>执行 Playbook</small>{task.playbook_id || '无'}</span>
+        <span><small>执行工具</small>{task.capability_id || task.playbook_id || '无'}</span>
+        <span><small>执行代理</small>Codex Agent</span>
         <span><small>风险等级</small>{task.risk_level || '无'}</span>
       </div>
       {detail?.risk ? <div className="execution-risk-summary">
@@ -536,15 +538,15 @@ function AssistantPlan({ task, approval, action, detail, runtimeStatus, canAppro
       {waitingApproval ? <div className="execution-approval-box">
         <div>
           <strong>等待人工审批</strong>
-          <span>{canApprove ? '确认后将按以上受控方案执行。' : '需要系统管理员批准后才能执行。'}</span>
+          <span>{canApprove ? '确认后由 Codex Agent 按以上受控方案执行。' : '需要系统管理员批准后，才会交给 Codex Agent 执行。'}</span>
         </div>
         {canApprove ? <div className="execution-approval-actions">
           <Button icon={<X size={15} />} disabled={decisionWorking} onClick={onReject}>拒绝任务</Button>
           <Button type="primary" icon={<Check size={15} />} loading={decisionWorking} onClick={onApprove}>批准并执行</Button>
         </div> : null}
       </div> : null}
-      {runtimeStatus === 'approved' && !action ? <p className="execution-progress-copy">审批已通过，正在创建执行记录…</p> : null}
-      {(runtimeStatus === 'queued' || runtimeStatus === 'running') ? <p className="execution-progress-copy">任务正在本地中心执行，结果会自动回传到这里…</p> : null}
+      {runtimeStatus === 'approved' && !action ? <p className="execution-progress-copy">审批已通过，正在启动 Codex Agent…</p> : null}
+      {(runtimeStatus === 'queued' || runtimeStatus === 'running') ? <p className="execution-progress-copy">Codex Agent 正在本地中心调用获批工具，结果会自动回传到这里…</p> : null}
       {runtimeStatus === 'rejected' ? <p className="execution-stop-copy">任务已被拒绝，没有执行任何操作。</p> : null}
       {unsupported ? <p className="execution-stop-copy">未创建审批单，也不会执行任何操作。</p> : null}
       {approval?.approval_request_id ? <span className="execution-record-id">审批单：{approval.approval_request_id}</span> : null}
@@ -572,6 +574,7 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
   const success = action.status === 'success';
   const finished = terminalStatuses.has(action.status);
   const filesystems = action.result_summary?.filesystems ?? [];
+  const directoryEntries = action.result_summary?.directory_entries ?? [];
   return <div className="execution-message execution-message-assistant execution-result-message">
     <span className="execution-message-avatar"><Bot size={17} /></span>
     <div className="execution-message-content">
@@ -596,6 +599,12 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
           <span>{item.mountpoint ?? item.filesystem ?? '-'}</span>
           <span>{item.used ?? '-'} / {item.size ?? '-'}</span>
           <Tag color="blue">{item.use_percent ?? '-'}</Tag>
+        </div>)}
+      </div> : null}
+      {directoryEntries.length ? <div className="execution-filesystem-table">
+        <strong>目录内容</strong>
+        {directoryEntries.map((item, index) => <div key={`${item}-${index}`}>
+          <span>{item}</span>
         </div>)}
       </div> : null}
       {finished && !action.output_redacted ? <div className="execution-output-grid">

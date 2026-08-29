@@ -41,7 +41,7 @@ def test_cloud_ai_prompt_plans_execution_task_without_commands() -> None:
     assert isinstance(payload, dict)
     messages = payload["messages"]
     assert isinstance(messages, list)
-    assert "registered Playbook" in messages[0]["content"]
+    assert "registered execution tool" in messages[0]["content"]
     assert "Never return shell commands" in messages[0]["content"]
     assert "unsupported" in messages[0]["content"]
     assert "For outcome=planned" in messages[0]["content"]

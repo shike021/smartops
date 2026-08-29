@@ -362,6 +362,9 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         assert runtime["environment"]["SMARTOPS_AGENT_MODEL_TRANSPORT"] == (
             "${SMARTOPS_AGENT_MODEL_TRANSPORT:-center_codex}"
         )
+        assert runtime["environment"]["SMARTOPS_CODEX_EXECUTION_ENABLED"] == (
+            "${SMARTOPS_CODEX_EXECUTION_ENABLED:-true}"
+        )
         assert set(runtime["environment"]) == {
             "DATABASE_URL",
             "REDIS_URL",
@@ -371,6 +374,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
             "SMARTOPS_AGENT_RUNTIME_MODE",
             "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE",
             "SMARTOPS_AGENT_MODEL_TRANSPORT",
+            "SMARTOPS_CODEX_EXECUTION_ENABLED",
         }
         assert services["center-backend"]["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == (
             "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"

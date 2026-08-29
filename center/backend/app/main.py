@@ -1196,6 +1196,15 @@ def list_playbooks() -> dict[str, list[dict[str, object]]]:
     return {"items": list_playbook_metadata()}
 
 
+@app.get("/api/execution-capabilities")
+def list_execution_capabilities() -> dict[str, list[dict[str, object]]]:
+    from center.backend.app.action.execution_capabilities import (
+        list_execution_capability_metadata,
+    )
+
+    return {"items": list_execution_capability_metadata()}
+
+
 @app.get("/api/execution-tasks")
 def list_execution_tasks(
     session: Session = Depends(get_session),
@@ -2371,7 +2380,7 @@ def _finalize_approval_agent_task(session: Session, approval_request_id: str, st
 
 
 def _execution_agent_active() -> bool:
-    """检查执行验证 Agent 是否应接管 Playbook 执行。
+    """检查执行验证 Agent 是否应接管受控工具执行。
 
     仅在有效配置和审批阶段都达到 active 时接管执行链路。
     """
@@ -2402,7 +2411,7 @@ def _enqueue_execution_task(
     task = repository.enqueue_task(
         approval_task.session_id,
         "execution_verification",
-        "执行 Playbook",
+        "由 Codex Agent 调用获批执行工具",
         {
             "workflow_kind": "operator_execution" if grant_id else "legacy_approval",
             "approval_request_id": approval.approval_request_id,

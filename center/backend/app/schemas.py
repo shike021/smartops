@@ -457,12 +457,19 @@ class CollectionJobCreate(BaseModel):
 
 
 class ApprovalRequestCreate(BaseModel):
-    playbook_id: str
+    playbook_id: str | None = None
+    capability_id: str | None = None
     risk_level: Literal["R1", "R2"]
     channel_id: str
     approval_group: str
     params: dict[str, Any] = Field(default_factory=dict)
     action_snapshot: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def validate_execution_reference(self) -> "ApprovalRequestCreate":
+        if bool(self.playbook_id) == bool(self.capability_id):
+            raise ValueError("审批必须且只能绑定一个执行工具或旧版 Playbook")
+        return self
 
 
 class ExecutionTaskCreate(BaseModel):

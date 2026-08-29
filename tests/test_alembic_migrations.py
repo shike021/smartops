@@ -70,6 +70,7 @@ def test_execution_tasks_migration_creates_durable_task_table(tmp_path: Path) ->
         "objective",
         "details",
         "playbook_id",
+        "capability_id",
         "risk_level",
         "status",
         "approval_request_id",

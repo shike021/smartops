@@ -185,6 +185,15 @@ class TestDispatcherRegistration:
 
         assert dispatcher._handlers["execution_verification"]._codex_executor is None
 
+    def test_cloud_managed_planning_can_enable_codex_phase_three(self, db_session: Session, monkeypatch) -> None:
+        _seed_license(db_session, _claims())
+        monkeypatch.setenv("SMARTOPS_AGENT_MODEL_TRANSPORT", "cloud_managed_test")
+        monkeypatch.setenv("SMARTOPS_CODEX_EXECUTION_ENABLED", "true")
+
+        dispatcher = get_agent_dispatcher(db_session)
+
+        assert dispatcher._handlers["execution_verification"]._codex_executor is not None
+
     def test_diagnosis_not_registered_without_ai_analysis(self, db_session: Session) -> None:
         _seed_license(db_session, _claims(enabled_features=["collection"]))
         dispatcher = get_agent_dispatcher(db_session)

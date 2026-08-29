@@ -257,9 +257,9 @@ const authTypeText: Record<string, string> = {
 const featureText: Record<string, string> = {
   collection: '采集',
   ai_analysis: 'AI 分析',
-  playbook_execution: 'Playbook 执行',
+  playbook_execution: 'Agent 受控执行',
   weekly_report: '周报',
-  playbook: 'Playbook 模式',
+  playbook: '受控执行模式',
 };
 
 const channelTypeText: Record<string, string> = {

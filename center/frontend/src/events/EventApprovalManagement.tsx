@@ -32,7 +32,8 @@ export type LatestAnalysis = {
 export type ApprovalRow = {
   approval_request_id: string;
   incident_id: string;
-  playbook_id: string;
+  playbook_id?: string | null;
+  capability_id?: string | null;
   risk_level: string;
   status: string;
   channel_id: string;
@@ -56,7 +57,7 @@ export type ActionRunRow = {
   session_id?: string | null;
   plan_id?: string | null;
   grant_id?: string | null;
-  result_summary?: { status?: string; check_count?: number; filesystems?: Array<Record<string, string>> };
+  result_summary?: { status?: string; check_count?: number; filesystems?: Array<Record<string, string>>; directory_entries?: string[] };
   output_redacted?: boolean;
 };
 

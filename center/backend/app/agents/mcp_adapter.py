@@ -18,6 +18,10 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from aiops_common.safe_text import assert_no_secret_material
+from center.backend.app.action.execution_capabilities import (
+    get_execution_capability,
+    list_execution_capability_metadata,
+)
 from center.backend.app.agents.execution import ExecutionAgent
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.db.session import SessionLocal
@@ -36,6 +40,12 @@ MCP_TO_QUALIFIED_TOOL = {
     "execution_execute_v1": "execution.execute.v1",
     "execution_verify_v1": "execution.verify.v1",
 }
+MCP_TO_QUALIFIED_TOOL.update(
+    {
+        str(item["tool_name"]).replace(".", "_"): str(item["tool_name"])
+        for item in list_execution_capability_metadata()
+    }
+)
 QUALIFIED_TO_MCP_TOOL = {value: key for key, value in MCP_TO_QUALIFIED_TOOL.items()}
 
 
@@ -80,15 +90,24 @@ class SmartOpsMCPGateway:
             mcp_name = QUALIFIED_TO_MCP_TOOL.get(str(qualified_name))
             if mcp_name is None:
                 continue
-            read_only = qualified_name in {"execution.observe.v1", "execution.verify.v1"}
+            if qualified_name in {"execution.observe.v1", "execution.verify.v1"}:
+                read_only = True
+                description = (
+                    "读取当前授权任务的安全验证结果"
+                    if qualified_name == "execution.verify.v1"
+                    else "按当前不可变计划执行已授权的 SmartOps 只读工具"
+                )
+            elif qualified_name == "execution.execute.v1":
+                read_only = False
+                description = "按当前不可变计划执行已授权的旧版兼容工具"
+            else:
+                capability = get_execution_capability(str(qualified_name))
+                read_only = capability.is_read_only
+                description = capability.description
             tools.append(
                 {
                     "name": mcp_name,
-                    "description": (
-                        "读取当前授权任务的安全验证结果"
-                        if qualified_name == "execution.verify.v1"
-                        else "按当前不可变计划执行已授权的 SmartOps 工具"
-                    ),
+                    "description": description,
                     "inputSchema": {
                         "type": "object",
                         "properties": {},

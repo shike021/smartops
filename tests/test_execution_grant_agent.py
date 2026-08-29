@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from center.backend.app.agents.approval import ApprovalAgentRequest, build_approval_snapshot
+from center.backend.app.action.execution_capabilities import build_execution_tool_snapshot
 from center.backend.app.agents.execution import ExecutionAgent, finalize_execution_task
 from center.backend.app.agents.codex_execution import CodexExecutionClient, CodexExecutionError
 from center.backend.app.agents.mcp_adapter import MCPBoundContext, SmartOpsMCPGateway
@@ -134,6 +135,44 @@ def test_mcp_gateway_enforces_persisted_grant_tool_call_budget() -> None:
         assert event_types == ["tool.started", "tool.completed"]
         with pytest.raises(ValueError, match="tool call limit"):
             gateway.call_tool("execution_verify_v1", {})
+
+
+def test_codex_mcp_invokes_registered_capability_after_approval() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    action_messages: list[str] = []
+    with factory() as session:
+        task, grant, agent_task = _seed_capability_granted_execution(session)
+        claimed = AgentRuntimeRepository(session).claim_task(agent_task.task_id)
+        assert claimed is not None
+        gateway = SmartOpsMCPGateway(
+            session,
+            MCPBoundContext(
+                session_id=task.agent_session_id,
+                task_id=agent_task.task_id,
+                execution_task_id=task.execution_task_id,
+                plan_id=task.active_plan_id,
+                grant_id=grant.grant_id,
+            ),
+            execution_agent=ExecutionAgent(
+                session,
+                guard_client=_AllowGuard(),
+                action_enqueuer=action_messages.append,
+            ),
+        )
+
+        tools = {item["name"] for item in gateway.list_tools()}
+        assert "host_filesystem_list_v1" in tools
+        response = gateway.call_tool("host_filesystem_list_v1", {})
+
+        assert response["isError"] is False
+        action = session.scalar(select(ActionRun))
+        assert action is not None
+        assert action.plan_id == task.active_plan_id
+        assert action.grant_id == grant.grant_id
+        assert action_messages == [action.action_run_id]
+        session.refresh(grant)
+        assert grant.status == "consumed"
 
 
 def test_mcp_scope_violation_revokes_grant_and_queues_fresh_plan() -> None:
@@ -395,6 +434,128 @@ def _seed_granted_execution(session):
             "grant_id": grant.grant_id,
         },
         "execution-grant-agent-test",
+        max_attempts=1,
+    )
+    return task, grant, agent_task
+
+
+def _seed_capability_granted_execution(session):
+    runtime = AgentRuntimeRepository(session).create_session(
+        kind="operator_execution",
+        goal="查看 root 目录",
+        trigger_source="console",
+        asset_ids=["asset_000001"],
+        runtime_mode="active",
+    )
+    task = ExecutionTask(
+        execution_task_id="optask_capability_grant",
+        idempotency_key="capability-grant-agent-test",
+        description="查看 /root 目录有什么文件",
+        asset_id="asset_000001",
+        asset_resolution="input_match",
+        objective="查看 root 目录",
+        details=["列出目录内容"],
+        playbook_id=None,
+        capability_id="host.filesystem_list.v1",
+        risk_level="R0",
+        status="execution_queued",
+        current_phase="execution",
+        version=4,
+        last_event_sequence=0,
+        agent_session_id=runtime.session_id,
+        active_plan_id="plan_capability_grant",
+    )
+    plan = ExecutionPlanSnapshot(
+        plan_id="plan_capability_grant",
+        execution_task_id=task.execution_task_id,
+        plan_version=1,
+        plan_hash="1" * 64,
+        objective=task.objective,
+        asset_ids=[task.asset_id],
+        steps=[{"sequence": 1, "summary": "列出目录内容"}],
+        tool_intents=[{"tool_name": "host.filesystem_list.v1"}],
+        command_scope={
+            "capability_id": "host.filesystem_list.v1",
+            "validated_params": {"path": "/root"},
+        },
+        required_privilege="read",
+        expected_results=["获得目录条目"],
+        verification_rules=[{"kind": "tool_result", "tool_name": "host.filesystem_list.v1"}],
+        stop_conditions=["tool_failed"],
+        context_hash="2" * 64,
+    )
+    assessment = RiskAssessment(
+        risk_assessment_id="risk_capability_grant",
+        execution_task_id=task.execution_task_id,
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        suggested_risk="R0",
+        effective_risk="R0",
+        proposal={"risk_reasons": ["只读"]},
+        factors={"capability_risk": "R0"},
+        policy_version="execution-risk-v1",
+        policy_hash="3" * 64,
+        context_hash="4" * 64,
+    )
+    snapshot = build_execution_tool_snapshot(
+        execution_task_id=task.execution_task_id,
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        tool_name=task.capability_id,
+        params={"path": "/root"},
+        asset_ids=[task.asset_id],
+        risk_level="R0",
+    )
+    approval = ApprovalRequest(
+        approval_request_id="apr_capability_grant",
+        incident_id=task.execution_task_id,
+        playbook_id=None,
+        capability_id=task.capability_id,
+        risk_level="R0",
+        status="approved",
+        channel_id="policy",
+        approval_group="自动授权策略",
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        policy_version=assessment.policy_version,
+        policy_hash=assessment.policy_hash,
+        params={"asset_id": task.asset_id, "path": "/root"},
+        action_snapshot=snapshot.model_dump(mode="json"),
+    )
+    task.approval_request_id = approval.approval_request_id
+    grant = ExecutionGrant(
+        grant_id="grant_capability_test",
+        execution_task_id=task.execution_task_id,
+        plan_id=plan.plan_id,
+        plan_hash=plan.plan_hash,
+        risk_assessment_id=assessment.risk_assessment_id,
+        asset_ids=[task.asset_id],
+        allowed_tools=["host.filesystem_list.v1"],
+        allowed_commands=["find /root -mindepth 1 -maxdepth 1 -printf '%f\\n'"],
+        allowed_paths=["/root"],
+        allowed_network_targets=[],
+        max_privilege="read",
+        max_tool_calls=1,
+        timeout_seconds=300,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        issued_by="risk_policy:auto",
+        approval_request_id=approval.approval_request_id,
+        grant_hash="5" * 64,
+        status="active",
+    )
+    session.add_all([task, plan, assessment, approval, grant])
+    session.commit()
+    agent_task = AgentRuntimeRepository(session).enqueue_task(
+        runtime.session_id,
+        "execution_verification",
+        "通过 Codex MCP 执行目录查看",
+        {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": task.execution_task_id,
+            "plan_id": plan.plan_id,
+            "grant_id": grant.grant_id,
+        },
+        "execution-capability-grant-test",
         max_attempts=1,
     )
     return task, grant, agent_task

@@ -30,7 +30,8 @@ export type RelatedIncident = {
 export type RelatedApproval = {
   approval_request_id: string;
   incident_id: string;
-  playbook_id: string;
+  playbook_id?: string | null;
+  capability_id?: string | null;
   status: string;
 };
 
@@ -149,7 +150,7 @@ export function AssetRelatedRecords({ kind, assetId, collectionJobs, collectionR
       action: relatedActions.find((action) => action.approval_request_id === approval.approval_request_id),
     }));
     return <Table rowKey="approval_request_id" size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }} dataSource={rows} locale={{ emptyText: empty('审批执行记录') }} columns={[
-      { title: 'Playbook', dataIndex: 'playbook_id' },
+      { title: '执行项', render: (_, row) => row.capability_id || row.playbook_id || '-' },
       { title: '审批状态', dataIndex: 'status', render: (value: string) => <Tag color={statusColor(value)}>{statusText[value] ?? value}</Tag> },
       { title: '执行状态', render: (_, row) => row.action ? <Tag color={statusColor(row.action.status)}>{statusText[row.action.status] ?? row.action.status}</Tag> : '-' },
       { title: '验证结果', render: (_, row) => row.action?.verification_result?.summary ?? '-' },

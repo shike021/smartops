@@ -25,6 +25,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from center.backend.app.action.execution_capabilities import (
+    ExecutionToolApprovalSnapshot,
+    get_execution_capability,
+    list_execution_capability_metadata,
+    verify_execution_tool_snapshot,
+)
 from center.backend.app.agents.approval import ApprovalSnapshot
 from center.backend.app.agents.repository import (
     AgentRuntimeRepository,
@@ -129,6 +135,43 @@ class ExecutionAgent:
                 object_refs={"action_run_id": output["action_run_id"]},
             ),
         )
+        for metadata in list_execution_capability_metadata():
+            tool_name = str(metadata["tool_name"])
+            name, version = tool_name.rsplit(".", 1)
+            risk_level = str(metadata["risk_level"])
+            required_roles = (
+                frozenset()
+                if risk_level == "R0"
+                else frozenset({"operations_user", "system_admin"})
+                if risk_level == "R1"
+                else frozenset({"system_admin"})
+            )
+            self.tool_registry.register(
+                ToolDefinition(
+                    name=name,
+                    version=version,
+                    description=str(metadata["description"]),
+                    risk_level=risk_level,
+                    side_effect=not bool(metadata["is_read_only"]),
+                    allowed_agents=frozenset({"execution_verification"}),
+                    required_roles=required_roles,
+                    timeout_seconds=60,
+                    idempotent=True,
+                    audit_category=f"agent.execution.{name.replace('.', '_')}",
+                ),
+                input_schema=ExecutionRequest,
+                handler=self._run_execution,
+                safe_summary=lambda output: ToolResult(
+                    status="success",
+                    output_summary={
+                        "action_run_id": output["action_run_id"],
+                        "approval_request_id": output["approval_request_id"],
+                        "status": output["status"],
+                        "is_new": output.get("is_new", False),
+                    },
+                    object_refs={"action_run_id": output["action_run_id"]},
+                ),
+            )
         self.tool_registry.register(
             ToolDefinition(
                 name="execution.observe",
@@ -211,13 +254,17 @@ class ExecutionAgent:
                 return AgentDispatchResult.waiting_external(output_summary)
             return AgentDispatchResult.completed(output_summary)
         tool_names = [name for name in list(grant.allowed_tools or []) if name != "execution.verify.v1"]
-        if len(tool_names) != 1 or tool_names[0] not in {
-            "execution.observe.v1",
-            "execution.execute.v1",
-        }:
+        if len(tool_names) != 1:
             raise ValueError("execution grant tool scope is unsupported")
         tool_name = tool_names[0]
-        expected_risk = "R0" if tool_name == "execution.observe.v1" else grant_risk(self.session, grant)
+        if record.capability_id:
+            if tool_name != record.capability_id:
+                raise ValueError("execution grant tool does not match the task capability")
+            expected_risk = get_execution_capability(tool_name).risk_level
+        elif tool_name in {"execution.observe.v1", "execution.execute.v1"}:
+            expected_risk = "R0" if tool_name == "execution.observe.v1" else grant_risk(self.session, grant)
+        else:
+            raise ValueError("execution grant tool scope is unsupported")
         actor_user_id = approval.decided_by_user_id or record.requested_by_user_id
         actor_role = None
         if actor_user_id is not None:
@@ -318,10 +365,9 @@ class ExecutionAgent:
             or sorted(grant.asset_ids or []) != sorted(plan.asset_ids or [])
         ):
             raise ValueError("execution grant does not match the active plan")
-        plan_tools = sorted(
-            {str(item.get("tool_name")) for item in (plan.tool_intents or [])}
-            | {"execution.verify.v1"}
-        )
+        plan_tools = sorted({str(item.get("tool_name")) for item in (plan.tool_intents or [])})
+        if not record.capability_id:
+            plan_tools = sorted(set(plan_tools) | {"execution.verify.v1"})
         if sorted(grant.allowed_tools or []) != plan_tools:
             raise ValueError("execution grant tool scope does not match the plan")
         approval = self.session.get(ApprovalRequestModel, grant.approval_request_id)
@@ -361,7 +407,7 @@ class ExecutionAgent:
 
         # 2. Guard 许可证能力检查
         if not self.guard_client.check_feature("active", "playbook_execution"):
-            raise ValueError("license does not permit playbook execution")
+            raise ValueError("license does not permit controlled agent execution")
 
         # 3. 幂等：检查是否已有同 action_run_id 的 ActionRun
         existing = _find_existing_action_run(self.session, request)
@@ -422,6 +468,33 @@ def _verify_approval_snapshot(
             {"approval_request_id": approval.approval_request_id},
             source="agent",
             result="warning",
+        )
+        return
+
+    if snapshot_raw.get("schema_version") == "execution_tool_v1":
+        snapshot = ExecutionToolApprovalSnapshot.model_validate(snapshot_raw)
+        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
+        if plan is None or approval.plan_id != plan.plan_id:
+            raise ValueError("approval execution plan is missing")
+        params = {
+            str(key): value
+            for key, value in (approval.params or {}).items()
+            if key not in {"asset_id", "target_asset_id", "asset_ids"}
+        }
+        verify_execution_tool_snapshot(
+            snapshot,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            params=params,
+        )
+        record_audit(
+            session,
+            "agent_execution_snapshot_verified",
+            {
+                "approval_request_id": approval.approval_request_id,
+                "tool_name": snapshot.tool_name,
+            },
+            source="agent",
         )
         return
 

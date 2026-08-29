@@ -195,8 +195,11 @@ TaskDetail = Annotated[str, Field(min_length=1, max_length=500)]
 class ExecutionTaskPlan(BaseModel):
     """AI 生成的只读任务草稿。
 
-    模型只能从 Center 提供的资产和 Playbook 目录中选择标识，不能输出命令、
+    模型只能从 Center 提供的资产和执行工具目录中选择标识，不能输出命令、
     参数、审批结论或凭据；Center 会再次验证目录归属和资产类型兼容性。
+
+    playbook_id 仅用于兼容尚未升级的 Cloud 规划响应；Center 会把它规范化为
+    tool_name，新任务不会再创建 Playbook 执行记录。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -205,6 +208,7 @@ class ExecutionTaskPlan(BaseModel):
     asset_id: str | None = Field(default=None, min_length=1, max_length=128)
     objective: str = Field(min_length=1, max_length=1000)
     details: list[TaskDetail] = Field(min_length=1, max_length=10)
+    tool_name: str | None = Field(default=None, min_length=1, max_length=128)
     playbook_id: str | None = Field(default=None, min_length=1, max_length=128)
     reason: str = Field(default="", max_length=500)
     clarification_question: str | None = Field(default=None, min_length=1, max_length=500)
@@ -212,26 +216,32 @@ class ExecutionTaskPlan(BaseModel):
     @model_validator(mode="after")
     def _validate_outcome(self) -> "ExecutionTaskPlan":
         if self.outcome == "planned":
-            if not self.asset_id or not self.playbook_id:
-                raise ValueError("planned execution task requires asset_id and playbook_id")
+            if not self.asset_id or not (self.tool_name or self.playbook_id):
+                raise ValueError("planned execution task requires asset_id and tool_name")
+            if self.tool_name and self.playbook_id and self.tool_name != self.playbook_id:
+                raise ValueError("tool_name and legacy playbook_id must identify the same tool")
             if self.reason:
                 raise ValueError("planned execution task must not include reason")
             if self.clarification_question is not None:
                 raise ValueError("planned execution task must not request clarification")
             return self
         if self.outcome == "clarification":
-            if self.playbook_id is not None:
-                raise ValueError("clarification must not select a Playbook")
+            if self.tool_name is not None or self.playbook_id is not None:
+                raise ValueError("clarification must not select an execution tool")
             if not self.reason or not self.clarification_question:
                 raise ValueError("clarification requires reason and clarification_question")
             return self
-        if self.playbook_id is not None:
-            raise ValueError("unsupported execution task must not select a Playbook")
+        if self.tool_name is not None or self.playbook_id is not None:
+            raise ValueError("unsupported execution task must not select an execution tool")
         if not self.reason:
             raise ValueError("unsupported execution task requires reason")
         if self.clarification_question is not None:
             raise ValueError("unsupported execution task must not request clarification")
         return self
+
+    @property
+    def selected_tool_name(self) -> str | None:
+        return self.tool_name or self.playbook_id
 
 
 class RiskProposal(BaseModel):

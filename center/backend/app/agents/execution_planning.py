@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 from aiops_common.agent_contracts import ExecutionTaskPlan
 from aiops_common.crypto import canonical_json, sha256_hex
 from aiops_common.safe_text import assert_no_secret_material
-from center.backend.app.action.playbook_executor import (
-    list_playbook_metadata,
-    load_registered_playbook,
+from center.backend.app.action.execution_capabilities import (
+    get_execution_capability,
+    list_execution_capability_metadata,
+    normalize_execution_tool_name,
 )
 from center.backend.app.agents.repository import AgentRuntimeRepository, ClaimedAgentTask
 from center.backend.app.agents.runtime import AgentDispatchResult
@@ -21,8 +22,8 @@ from center.backend.app.models import AgentCodexRun, AgentSession, Asset, AssetM
 from center.backend.app.services.execution_tasks import (
     ExecutionTaskError,
     ExecutionTaskPlanner,
-    _derive_playbook_params,
-    _eligible_playbooks,
+    _derive_capability_params,
+    _eligible_capabilities,
 )
 from center.backend.app.services.execution_workflow import (
     ExecutionWorkflowConflict,
@@ -56,12 +57,12 @@ class PhaseContextBuilder:
         if not assets:
             raise ExecutionTaskError("当前没有可用于任务规划的资产", 409)
 
-        playbooks = _eligible_playbooks(
+        capabilities = _eligible_capabilities(
             task.description,
-            list_playbook_metadata(),
+            list_execution_capability_metadata(),
         )
-        if not playbooks:
-            raise ExecutionTaskError("当前没有与任务匹配的受控执行 Playbook", 409)
+        if not capabilities:
+            raise ExecutionTaskError("当前没有与任务匹配的已注册执行工具", 409)
 
         context = {
             "execution_task_id": task.execution_task_id,
@@ -81,23 +82,37 @@ class PhaseContextBuilder:
                 for asset in assets
             ],
             "asset_memory": self._asset_memory([asset.asset_id for asset in assets]),
+            "capability_catalog": [
+                {
+                    "tool_name": str(item["tool_name"]),
+                    "name": str(item["name"]),
+                    "description": str(item["description"]),
+                    "asset_types": [str(value) for value in (item.get("asset_types") or [])],
+                    "risk_level": str(item["risk_level"]),
+                    "is_read_only": bool(item.get("is_read_only")),
+                    "required_privilege": str(item["required_privilege"]),
+                }
+                for item in capabilities
+            ],
+            "tool_catalog": [
+                {
+                    "tool_name": str(item["tool_name"]),
+                    "risk_level": str(item["risk_level"]),
+                    "description": str(item["description"]),
+                }
+                for item in capabilities
+            ],
+            # 兼容尚未升级的 Cloud 规划端。这里的值已经是注册工具名，
+            # Center 收到 legacy playbook_id 后会立即规范化为 tool_name。
             "playbook_catalog": [
                 {
-                    "playbook_id": str(item["playbook_id"]),
+                    "playbook_id": str(item["tool_name"]),
                     "name": str(item["name"]),
                     "asset_types": [str(value) for value in (item.get("asset_types") or [])],
                     "risk_level": str(item["risk_level"]),
                     "is_read_only": bool(item.get("is_read_only")),
                 }
-                for item in playbooks
-            ],
-            "tool_catalog": [
-                {
-                    "tool_name": "execution.execute.v1",
-                    "playbook_id": str(item["playbook_id"]),
-                    "risk_level": str(item["risk_level"]),
-                }
-                for item in playbooks
+                for item in capabilities
             ],
         }
         assert_no_secret_material(context, path="planning_phase_context")
@@ -255,30 +270,32 @@ class ExecutionPlanningAgent:
         phase_context: PhaseContext,
         plan: ExecutionTaskPlan,
     ) -> AgentDispatchResult:
-        assert plan.asset_id and plan.playbook_id
+        assert plan.asset_id and plan.selected_tool_name
         assets = {item["asset_id"]: item for item in phase_context.context["asset_catalog"]}
-        playbooks = {
-            item["playbook_id"]: item for item in phase_context.context["playbook_catalog"]
+        capabilities = {
+            item["tool_name"]: item for item in phase_context.context["capability_catalog"]
         }
+        tool_name = normalize_execution_tool_name(plan.selected_tool_name)
         selected_asset = assets.get(plan.asset_id)
-        selected_playbook = playbooks.get(plan.playbook_id)
+        selected_capability = capabilities.get(tool_name)
         if selected_asset is None:
             raise ExecutionTaskError("AI 返回了资产目录之外的资产", 502)
         if record.asset_id and record.asset_id != plan.asset_id:
             raise ExecutionTaskError("AI 返回的资产与输入匹配结果不一致", 502)
-        if selected_playbook is None:
-            raise ExecutionTaskError("AI 返回了未注册的 Playbook", 502)
-        if selected_asset["asset_type"] not in selected_playbook["asset_types"]:
-            raise ExecutionTaskError("AI 返回的 Playbook 与目标资产类型不兼容", 502)
-        params = _derive_playbook_params(record.description, plan.playbook_id)
-        load_registered_playbook(plan.playbook_id).render_commands(params)
+        if selected_capability is None:
+            raise ExecutionTaskError("AI 返回了未注册的执行工具", 502)
+        if selected_asset["asset_type"] not in selected_capability["asset_types"]:
+            raise ExecutionTaskError("AI 返回的执行工具与目标资产类型不兼容", 502)
+        params = _derive_capability_params(record.description, tool_name)
+        get_execution_capability(tool_name).render_commands(params)
 
         record.asset_id = plan.asset_id
         record.asset_resolution = record.asset_resolution or "ai_description"
         record.objective = plan.objective
         record.details = list(plan.details)
-        record.playbook_id = plan.playbook_id
-        record.risk_level = str(selected_playbook["risk_level"])
+        record.playbook_id = None
+        record.capability_id = tool_name
+        record.risk_level = str(selected_capability["risk_level"])
         snapshot, _ = ExecutionWorkflowRepository(self.session).create_plan(
             record.execution_task_id,
             expected_task_version=record.version,
@@ -288,19 +305,13 @@ class ExecutionPlanningAgent:
             steps=[{"sequence": index + 1, "summary": detail} for index, detail in enumerate(plan.details)],
             tool_intents=[
                 {
-                    "tool_name": (
-                        "execution.observe.v1"
-                        if bool(selected_playbook["is_read_only"])
-                        and str(selected_playbook["risk_level"]) == "R0"
-                        else "execution.execute.v1"
-                    ),
-                    "playbook_id": plan.playbook_id,
+                    "tool_name": tool_name,
                 }
             ],
-            command_scope={"playbook_id": plan.playbook_id, "validated_params": params},
-            required_privilege="read" if bool(selected_playbook["is_read_only"]) else "controlled_write",
+            command_scope={"capability_id": tool_name, "validated_params": params},
+            required_privilege=str(selected_capability["required_privilege"]),
             expected_results=list(plan.details),
-            verification_rules=[{"kind": "playbook_postcheck", "playbook_id": plan.playbook_id}],
+            verification_rules=[{"kind": "tool_result", "tool_name": tool_name}],
             stop_conditions=["tool_failed", "approval_scope_exceeded", "execution_uncertain"],
             created_by_run_id=codex_run.codex_run_id,
         )

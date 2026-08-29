@@ -37,6 +37,11 @@ from center.backend.app.action.playbook_executor import (
     execute_playbook,
     unavailable_playbook_executor,
 )
+from center.backend.app.action.execution_capabilities import (
+    ExecutionToolApprovalSnapshot,
+    execute_capability,
+    verify_execution_tool_snapshot,
+)
 from center.backend.app.agents.approval import ApprovalSnapshot, _strip_secret_fields
 from center.backend.app.agents.execution import _resolve_playbook_path, finalize_execution_task
 from center.backend.app.agents.repository import AgentRuntimeRepository
@@ -46,6 +51,7 @@ from center.backend.app.models import (
     ActionRun,
     ApprovalRequest as ApprovalRequestModel,
     AssetActionLease,
+    ExecutionPlanSnapshot,
 )
 from center.backend.app.services.audit import record_audit
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor
@@ -137,10 +143,10 @@ def _execute_action_run(
     lease_token = acquired.lease_token
 
     try:
-        # 5. 构建 Playbook 执行器
+        # 5. 构建受控 SSH 执行器
         executor = _build_playbook_executor(session, asset_ids, ssh_runner)
 
-        # 6. 执行 Playbook: precheck → execute → postcheck
+        # 6. 执行已冻结的注册工具；旧审批仅走只读兼容分支
         params = _playbook_params(approval.params or {})
         current_phase = "precheck"
 
@@ -149,12 +155,20 @@ def _execute_action_run(
             current_phase = phase
 
         try:
-            summary = execute_playbook(
-                approval.playbook_id,
-                params=params,
-                executor=executor,
-                phase_callback=track_phase,
-            )
+            if approval.capability_id:
+                summary = execute_capability(
+                    approval.capability_id,
+                    params=params,
+                    executor=executor,
+                    phase_callback=track_phase,
+                )
+            else:
+                summary = execute_playbook(
+                    approval.playbook_id or "",
+                    params=params,
+                    executor=executor,
+                    phase_callback=track_phase,
+                )
         except Exception as exc:
             if current_phase in {"execute", "postcheck"}:
                 uncertain_summary = {
@@ -240,6 +254,20 @@ def _reverify_snapshot_before_execution(
     snapshot_raw = approval.action_snapshot
     if not isinstance(snapshot_raw, dict) or not snapshot_raw:
         return  # 旧审批无快照，向后兼容
+
+    if snapshot_raw.get("schema_version") == "execution_tool_v1":
+        snapshot = ExecutionToolApprovalSnapshot.model_validate(snapshot_raw)
+        plan = session.get(ExecutionPlanSnapshot, snapshot.plan_id)
+        if plan is None or approval.plan_id != plan.plan_id:
+            raise ValueError("approval execution plan is missing")
+        params = _playbook_params(approval.params or {})
+        verify_execution_tool_snapshot(
+            snapshot,
+            plan_id=plan.plan_id,
+            plan_hash=plan.plan_hash,
+            params=params,
+        )
+        return
 
     snapshot = ApprovalSnapshot.model_validate(snapshot_raw)
 
@@ -582,28 +610,38 @@ def _step_to_check(step: dict[str, Any], *, include_details: bool = True) -> dic
 
 def _safe_action_result_summary(status: str, steps: list[Any]) -> dict[str, Any]:
     filesystems: list[dict[str, str]] = []
+    directory_entries: list[str] = []
     for step in steps:
-        if not isinstance(step, dict) or not str(step.get("command") or "").startswith("df "):
+        if not isinstance(step, dict):
             continue
-        lines = str(step.get("stdout") or "").splitlines()[1:21]
-        for line in lines:
-            columns = line.split()
-            if len(columns) < 6:
-                continue
-            filesystems.append(
-                {
-                    "filesystem": columns[0][:128],
-                    "size": columns[1][:32],
-                    "used": columns[2][:32],
-                    "available": columns[3][:32],
-                    "use_percent": columns[4][:16],
-                    "mountpoint": columns[-1][:256],
-                }
+        command = str(step.get("command") or "")
+        if command.startswith("df "):
+            lines = str(step.get("stdout") or "").splitlines()[1:21]
+            for line in lines:
+                columns = line.split()
+                if len(columns) < 6:
+                    continue
+                filesystems.append(
+                    {
+                        "filesystem": columns[0][:128],
+                        "size": columns[1][:32],
+                        "used": columns[2][:32],
+                        "available": columns[3][:32],
+                        "use_percent": columns[4][:16],
+                        "mountpoint": columns[-1][:256],
+                    }
+                )
+        if command.startswith("find ") and " -mindepth 1 -maxdepth 1 " in command:
+            directory_entries.extend(
+                line[:255]
+                for line in str(step.get("stdout") or "").splitlines()[:200]
+                if line and not any(character in line for character in ("\r", "\x00"))
             )
     return {
         "status": "success" if status == "success" else "failed",
         "check_count": len([step for step in steps if isinstance(step, dict)]),
         "filesystems": filesystems,
+        "directory_entries": directory_entries,
     }
 
 

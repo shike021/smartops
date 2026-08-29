@@ -1,15 +1,14 @@
 # SmartOps Codex 三阶段执行与记忆系统实施方案
 
-> 状态：实施中；P0–P6 主体已实现，P7 真实模型验收待 Cloud API Key 模型
+> 状态：实施中；三阶段主体与注册工具执行链已实现，P7 真实资产验收进行中
 > 确认日期：2026-08-29  
 > 适用范围：SmartOps commercial v1 之后的受控 Agentic Execution Mode  
 > 基线提交：`main@630f08a`（`feat: add managed conversational execution center`）
 
-当前实施状态（2026-08-29）：代码已合入 `main`，Center 测试机 `192.168.88.98`
-保持 `off` 模式运行；Cloud 与 Center Responses 中继、隔离 Codex Runtime、数据库迁移和
-公开 `/v1/responses` 路由已部署。Cloud 当前只有旧的设备码模型，尚无已测试健康且绑定
-许可证的 `api_key + openai_compatible` 模型，因此 `shadow/diagnosis/active` 真实模型验收
-暂不放行，不能把“服务健康”误报为“端到端完成”。
+当前实施状态（2026-08-29）：执行中心的新任务已不再依赖 Playbook 目录，计划直接选择
+Center 代码所有的注册工具；审批冻结工具定义哈希、参数、命令、路径、资产与计划哈希，
+审批通过后由隔离的 Codex Runtime 通过一次性 MCP capability 调用唯一获批工具。
+旧事件中心的历史 Playbook 审批只保留兼容处理和存量任务收尾，不进入新执行中心链路。
 
 ## 1. 目标
 
@@ -50,7 +49,7 @@
 - `shadow` 只记录新系统的计划和风险判断，不创建新审批、不执行。
 - `diagnosis` 允许计划、风险分析和 R0 只读观测，不允许写操作。
 - `active` 才允许审批 Agent 和执行验证 Agent 接管完整流程。
-- 现有固定 Playbook 审批执行路径保留，作为兼容模式和受控工具实现。
+- 新执行中心不再创建 Playbook 任务；旧事件审批路径仅作存量兼容，后续按独立迁移窗口下线。
 
 ## 3. 目标拓扑
 

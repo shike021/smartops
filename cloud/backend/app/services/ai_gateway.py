@@ -380,36 +380,42 @@ def _validate_execution_task_plan(decision: dict[str, Any], context: dict[str, A
         for item in (context.get("asset_catalog") or [])
         if isinstance(item, dict) and item.get("asset_id")
     }
-    playbooks = {
+    capabilities = {
+        str(item.get("tool_name")): item
+        for item in (context.get("capability_catalog") or context.get("tool_catalog") or [])
+        if isinstance(item, dict) and item.get("tool_name")
+    }
+    legacy_playbooks = {
         str(item.get("playbook_id")): item
         for item in (context.get("playbook_catalog") or [])
         if isinstance(item, dict) and item.get("playbook_id")
     }
     asset_id = str(decision.get("asset_id") or "")
     playbook_id = str(decision.get("playbook_id") or "")
+    tool_name = str(decision.get("tool_name") or playbook_id)
     outcome = str(decision.get("outcome") or "")
     asset = assets.get(asset_id) if asset_id else None
-    playbook = playbooks.get(playbook_id) if playbook_id else None
+    capability = capabilities.get(tool_name) or legacy_playbooks.get(tool_name)
     if asset_id and asset is None:
         raise CloudAIProviderError("execution task selected an unknown asset", retryable=False)
     resolved_asset_id = context.get("resolved_asset_id")
     if resolved_asset_id and asset_id and asset_id != str(resolved_asset_id):
         raise CloudAIProviderError("execution task replaced the resolved asset", retryable=False)
     if outcome == "unsupported":
-        if playbook_id:
-            raise CloudAIProviderError("unsupported execution task selected a Playbook", retryable=False)
+        if tool_name:
+            raise CloudAIProviderError("unsupported execution task selected an execution tool", retryable=False)
         return
     if outcome == "clarification":
-        if playbook_id:
-            raise CloudAIProviderError("clarification execution task selected a Playbook", retryable=False)
+        if tool_name:
+            raise CloudAIProviderError("clarification execution task selected an execution tool", retryable=False)
         return
     if asset is None:
         raise CloudAIProviderError("execution task selected an unknown asset", retryable=False)
-    if playbook is None:
-        raise CloudAIProviderError("execution task selected an unknown Playbook", retryable=False)
-    supported_types = {str(value) for value in (playbook.get("asset_types") or [])}
+    if capability is None:
+        raise CloudAIProviderError("execution task selected an unknown execution tool", retryable=False)
+    supported_types = {str(value) for value in (capability.get("asset_types") or [])}
     if str(asset.get("asset_type") or "") not in supported_types:
-        raise CloudAIProviderError("execution task selected an incompatible Playbook", retryable=False)
+        raise CloudAIProviderError("execution task selected an incompatible execution tool", retryable=False)
 
 
 def _validate_execution_risk_proposal(decision: dict[str, Any], context: dict[str, Any]) -> None:

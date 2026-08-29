@@ -32,8 +32,18 @@ def _managed_model_url() -> str:
 
 
 def codex_execution_enabled() -> bool:
-    """Only the Center Codex transport may run the MCP-backed execution loop."""
-    return configured_agent_model_transport() == "center_codex"
+    """Return the explicit post-approval Codex MCP execution switch.
+
+    Planning/risk transport and execution orchestration are separate concerns:
+    test-stage planning may still use Cloud managed AI while the approved task
+    is executed by the Center Codex Runtime through a scoped MCP capability.
+    """
+    value = os.getenv("SMARTOPS_CODEX_EXECUTION_ENABLED", "false").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError("SMARTOPS_CODEX_EXECUTION_ENABLED must be true or false")
 
 
 def _licensed_claims(session: Any) -> tuple[LicenseClaims, Any] | None:

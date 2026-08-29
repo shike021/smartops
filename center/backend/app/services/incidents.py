@@ -215,6 +215,7 @@ class ApprovalRepository:
             approval_request_id=approval_request_id,
             incident_id=incident_id,
             playbook_id=payload.playbook_id,
+            capability_id=payload.capability_id,
             risk_level=payload.risk_level,
             status="pending",
             channel_id=payload.channel_id,
@@ -226,11 +227,12 @@ class ApprovalRepository:
         )
         self.session.add(approval)
         record_audit(self.session, "approval_requested", {"approval_request_id": approval_request_id, "incident_id": incident_id})
+        execution_name = payload.capability_id or payload.playbook_id or "受控执行项"
         enqueue_policy_email(
             self.session,
             "pending_approval",
-            f"SmartOps 待审批：{payload.playbook_id}",
-            f"事件 {incident_id} 请求执行 {payload.playbook_id}，风险等级 {payload.risk_level}，请登录本地中心处理。",
+            f"SmartOps 待审批：{execution_name}",
+            f"事件 {incident_id} 请求执行 {execution_name}，风险等级 {payload.risk_level}，请登录本地中心处理。",
             idempotency_key=f"pending_approval:{approval_request_id}",
         )
         self.session.commit()
@@ -428,6 +430,7 @@ def approval_to_dict(approval: ApprovalRequest, public_approval_token: str | Non
         "approval_request_id": approval.approval_request_id,
         "incident_id": approval.incident_id,
         "playbook_id": approval.playbook_id,
+        "capability_id": approval.capability_id,
         "risk_level": approval.risk_level,
         "status": approval.status,
         "channel_id": approval.channel_id,

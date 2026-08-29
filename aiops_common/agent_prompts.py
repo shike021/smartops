@@ -10,7 +10,7 @@ def agent_system_prompt(workload: AgentWorkload) -> str:
         "You must return exactly one JSON object matching the required schema. "
         "Never return shell commands, credentials, API keys, or approval decisions. "
         "All user-facing text values must use Simplified Chinese. "
-        "Keep JSON keys, technical identifiers, and Playbook IDs unchanged."
+        "Keep JSON keys and technical identifiers unchanged."
     )
     if workload == "ops_supervisor":
         return (
@@ -29,13 +29,14 @@ def agent_system_prompt(workload: AgentWorkload) -> str:
     if workload == "execution_task_planning":
         return (
             f"{base}\nYou plan one controlled SmartOps execution task. Return outcome=planned only when one "
-            "registered Playbook actually performs the request. Select identifiers only from the supplied catalogs. "
+            "registered execution tool actually performs the request. Select identifiers only from the supplied catalogs. "
             "If resolved_asset_id exists, use it. If the asset is ambiguous or required information is missing, return "
-            "outcome=clarification with a concise question. If no Playbook supports the request, return "
+            "outcome=clarification with a concise question. If no registered tool supports the request, return "
             "outcome=unsupported. Follow the cross-field contract exactly: For outcome=planned, asset_id and "
-            "playbook_id are required, reason must be an empty string, and clarification_question must be null. "
-            "For outcome=clarification, playbook_id must be null while reason and clarification_question must both "
-            "be non-empty. For outcome=unsupported, playbook_id and clarification_question must be null while reason "
+            "tool_name are required, playbook_id must be null, reason must be an empty string, and "
+            "clarification_question must be null. For outcome=clarification, tool_name and playbook_id must be null "
+            "while reason and clarification_question must both be non-empty. For outcome=unsupported, tool_name, "
+            "playbook_id, and clarification_question must be null while reason "
             "must be non-empty. Never return commands, parameters, credentials, or approval decisions."
         )
     if workload == "execution_risk_assessment":

@@ -13,6 +13,11 @@ from sqlalchemy.orm import Session
 from aiops_common.agent_contracts import AgentModelResponse, ExecutionTaskPlan
 from aiops_common.playbooks import PlaybookError, validate_network_target
 from aiops_common.safe_text import assert_no_secret_material
+from center.backend.app.action.execution_capabilities import (
+    ExecutionCapabilityError,
+    get_execution_capability,
+    list_execution_capability_metadata,
+)
 from center.backend.app.action.playbook_executor import list_playbook_metadata, load_registered_playbook
 from center.backend.app.agents.approval import (
     ApprovalAgent,
@@ -152,12 +157,16 @@ class ExecutionTaskService:
         resolved_asset = self._match_asset(asset_ref, assets) if asset_ref else None
         asynchronous = self.runtime_mode in {"shadow", "diagnosis", "active"}
         all_playbooks = [
-            item
-            for item in list_playbook_metadata()
-            if asynchronous or bool(item.get("requires_approval"))
+            item for item in list_playbook_metadata() if bool(item.get("requires_approval"))
         ]
         playbooks = _eligible_playbooks(payload.description, all_playbooks)
-        if not playbooks:
+        capabilities = _eligible_capabilities(
+            payload.description,
+            list_execution_capability_metadata(),
+        )
+        if asynchronous and not capabilities:
+            raise ExecutionTaskError("当前没有与任务匹配的已注册执行工具", 409)
+        if not asynchronous and not playbooks:
             raise ExecutionTaskError("当前没有与任务匹配的受控执行 Playbook", 409)
 
         record = ExecutionTask(
@@ -503,6 +512,7 @@ def execution_task_to_dict(record: ExecutionTask) -> dict[str, Any]:
         "objective": record.objective,
         "details": list(record.details or []),
         "playbook_id": record.playbook_id,
+        "capability_id": record.capability_id,
         "risk_level": record.risk_level,
         "status": record.status,
         "approval_request_id": record.approval_request_id,
@@ -572,3 +582,45 @@ def _derive_playbook_params(description: str, playbook_id: str) -> dict[str, str
         except PlaybookError:
             continue
     raise ExecutionTaskError("请在任务描述中填写要检测的 IP 地址或域名", 422)
+
+
+def _eligible_capabilities(
+    description: str,
+    capabilities: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    normalized = _normalize(description)
+    expected: str | None = None
+    if any(token in normalized for token in ("硬盘", "磁盘", "filesystem usage", "disk usage", "df -h")):
+        expected = "host.disk_usage.v1"
+    elif any(token in normalized for token in ("目录", "列出文件", "有哪些文件", "list directory")):
+        expected = "host.filesystem_list.v1"
+    elif _is_ping_intent(normalized):
+        expected = "host.network_latency.v1"
+    else:
+        for service in ("nginx", "caddy"):
+            if service not in normalized:
+                continue
+            action = "reload" if any(token in normalized for token in ("reload", "重载", "重新加载")) else "config_test"
+            expected = f"{service}.{action}.v1"
+            break
+    if expected is None:
+        return capabilities
+    return [item for item in capabilities if item.get("tool_name") == expected]
+
+
+def _derive_capability_params(description: str, tool_name: str) -> dict[str, str]:
+    if tool_name == "host.network_latency.v1":
+        legacy = _derive_playbook_params(description, "host_ping_check")
+        return get_execution_capability(tool_name).validate_params(legacy)
+    if tool_name == "host.filesystem_list.v1":
+        candidates = re.findall(r"(?<![A-Za-z0-9._-])(/[A-Za-z0-9._/-]*)", description)
+        if not candidates:
+            raise ExecutionTaskError("请在任务描述中填写要查看的绝对目录路径", 422)
+        try:
+            return get_execution_capability(tool_name).validate_params({"path": candidates[0]})
+        except ExecutionCapabilityError as exc:
+            raise ExecutionTaskError("任务描述中的目录路径不符合安全规则", 422) from exc
+    try:
+        return get_execution_capability(tool_name).validate_params({})
+    except ExecutionCapabilityError as exc:
+        raise ExecutionTaskError("任务参数未通过已注册执行工具校验", 422) from exc

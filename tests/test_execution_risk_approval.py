@@ -155,6 +155,110 @@ def test_active_r1_assessment_creates_plan_bound_approval_without_grant() -> Non
         assert session.get(ExecutionTask, execution_task.execution_task_id).status == "pending_approval"
 
 
+def test_r0_registered_tool_auto_approval_freezes_tool_and_command_scope() -> None:
+    engine, factory = create_sqlite_memory_session_factory()
+    initialize_database(engine)
+    model = _RiskModel(
+        RiskProposal(
+            suggested_risk="R0",
+            risk_reasons=["仅查看指定目录"],
+            affected_assets=["asset_000001"],
+            change_scope="只读目录查询",
+            possible_failures=["目录不存在或权限不足"],
+            required_approval_role=None,
+        )
+    )
+    with factory() as session:
+        execution_task, risk_task = _seed_capability_workflow(session)
+        claimed = AgentRuntimeRepository(session).claim_task(risk_task.task_id)
+        assert claimed is not None
+
+        result = ExecutionRiskApprovalAgent(session, model_client=model).run(claimed)
+
+        assert result.output_summary["outcome"] == "auto_authorized"
+        approval = session.scalar(select(ApprovalRequest))
+        grant = session.scalar(select(ExecutionGrant))
+        assert approval is not None
+        assert approval.playbook_id is None
+        assert approval.capability_id == "host.filesystem_list.v1"
+        assert approval.action_snapshot["schema_version"] == "execution_tool_v1"
+        assert approval.action_snapshot["validated_params"] == {"path": "/root"}
+        assert grant is not None
+        assert grant.allowed_tools == ["host.filesystem_list.v1"]
+        assert grant.max_tool_calls == 1
+        assert grant.allowed_commands == [
+            "find /root -mindepth 1 -maxdepth 1 -printf '%f\\n'"
+        ]
+        assert grant.allowed_paths == ["/root"]
+        assert execution_task.playbook_id is None
+
+
+def _seed_capability_workflow(session):
+    runtime = AgentRuntimeRepository(session).create_session(
+        kind="operator_execution",
+        goal="查看目录",
+        trigger_source="console",
+        asset_ids=["asset_000001"],
+        runtime_mode="active",
+    )
+    task = ExecutionTask(
+        execution_task_id="optask_capability_r0",
+        idempotency_key="risk-test-capability-r0",
+        description="查看 /root 目录有什么文件",
+        asset_id="asset_000001",
+        asset_resolution="input_match",
+        objective="查看 root 目录内容",
+        details=["列出目录内容"],
+        playbook_id=None,
+        capability_id="host.filesystem_list.v1",
+        risk_level="R0",
+        status="planned",
+        current_phase="risk",
+        version=2,
+        last_event_sequence=0,
+        agent_session_id=runtime.session_id,
+    )
+    plan_payload = {
+        "execution_task_id": task.execution_task_id,
+        "objective": task.objective,
+        "asset_ids": [task.asset_id],
+        "steps": [{"sequence": 1, "summary": "列出目录内容"}],
+        "tool_intents": [{"tool_name": "host.filesystem_list.v1"}],
+        "command_scope": {
+            "capability_id": "host.filesystem_list.v1",
+            "validated_params": {"path": "/root"},
+        },
+        "required_privilege": "read",
+        "expected_results": ["获得目录条目"],
+        "verification_rules": [{"kind": "tool_result", "tool_name": "host.filesystem_list.v1"}],
+        "stop_conditions": ["tool_failed"],
+        "evidence_revision": None,
+        "context_hash": "context-capability-r0",
+    }
+    plan = ExecutionPlanSnapshot(
+        plan_id="plan_capability_r0",
+        plan_version=1,
+        plan_hash=sha256_hex(canonical_json(plan_payload)),
+        **plan_payload,
+    )
+    task.active_plan_id = plan.plan_id
+    session.add_all([task, plan])
+    session.commit()
+    risk_task = AgentRuntimeRepository(session).enqueue_task(
+        runtime.session_id,
+        "approval",
+        "评估目录查看风险",
+        {
+            "workflow_kind": "operator_execution",
+            "execution_task_id": task.execution_task_id,
+            "plan_id": plan.plan_id,
+        },
+        "execution-risk:capability-r0",
+        max_attempts=2,
+    )
+    return task, risk_task
+
+
 def _seed_planned_workflow(session, *, risk_level: str, tool_name: str):
     runtime = AgentRuntimeRepository(session).create_session(
         kind="operator_execution",

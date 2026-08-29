@@ -35,8 +35,11 @@ def issue_mcp_capability(context: MCPBoundContext, *, lifetime_seconds: int = 30
 def verify_mcp_capability(token: str) -> MCPBoundContext:
     try:
         encoded, encoded_signature = token.split(".", 1)
+        decoded_signature = _decode(encoded_signature)
+        if _encode(decoded_signature) != encoded_signature:
+            raise MCPCapabilityError("MCP capability signature encoding is invalid")
         expected = hmac.new(_signing_key(), encoded.encode("ascii"), hashlib.sha256).digest()
-        if not hmac.compare_digest(expected, _decode(encoded_signature)):
+        if not hmac.compare_digest(expected, decoded_signature):
             raise MCPCapabilityError("MCP capability signature is invalid")
         payload: Any = json.loads(_decode(encoded))
     except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:

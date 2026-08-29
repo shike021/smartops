@@ -296,7 +296,8 @@ class ApprovalRequest(Base):
 
     approval_request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     incident_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    playbook_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    playbook_id: Mapped[str | None] = mapped_column(String(128))
+    capability_id: Mapped[str | None] = mapped_column(String(128))
     risk_level: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     channel_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -309,7 +310,7 @@ class ApprovalRequest(Base):
     policy_version: Mapped[str | None] = mapped_column(String(64))
     policy_hash: Mapped[str | None] = mapped_column(String(64))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
-    # 审批时冻结的执行快照，包含 playbook/params 哈希，供执行 Agent 重验
+    # 审批时冻结的执行快照，包含工具定义、参数和计划哈希，供执行 Agent 重验
     action_snapshot: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -630,6 +631,7 @@ class ExecutionTask(Base):
     objective: Mapped[str | None] = mapped_column(Text)
     details: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
     playbook_id: Mapped[str | None] = mapped_column(String(128))
+    capability_id: Mapped[str | None] = mapped_column(String(128))
     risk_level: Mapped[str | None] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="planning")
     approval_request_id: Mapped[str | None] = mapped_column(
