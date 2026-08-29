@@ -128,6 +128,60 @@ def test_openai_compatible_strict_planning_retries_with_schema_without_echoing_i
     assert "invalid-output-must-not-be-echoed" not in second_system
 
 
+def test_strict_planning_accepts_wildcard_codex_agent_capability() -> None:
+    def transport(
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, object],
+        timeout: int,
+    ) -> dict[str, object]:
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "outcome": "planned",
+                                "asset_id": "asset_000001",
+                                "objective": "查看目标主机磁盘使用量",
+                                "details": ["读取文件系统容量和使用率"],
+                                "tool_name": "codex.agent.v1",
+                                "playbook_id": None,
+                                "reason": "",
+                                "clarification_question": None,
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+
+    provider = OpenAICompatibleCloudAIProvider(
+        OpenAICompatibleCloudAIConfig(
+            endpoint="https://openrouter.example/v1",
+            api_key="secret",
+            model="ops-model",
+            structured_output_mode="json_object",
+        ),
+        transport=transport,
+    )
+
+    result = provider.analyze_with_usage(
+        {
+            "task_description": "查看目标 Linux 主机硬盘容量和使用量",
+            "resolved_asset_id": "asset_000001",
+            "asset_catalog": [{"asset_id": "asset_000001", "asset_type": "linux"}],
+            "capability_catalog": [
+                {"tool_name": "codex.agent.v1", "asset_types": ["*"]}
+            ],
+        },
+        workload="execution_task_planning",
+        strict_validation=True,
+    )[0]
+
+    assert result["tool_name"] == "codex.agent.v1"
+
+
 def test_cloud_ai_risk_prompt_requires_exact_plan_asset_ids() -> None:
     captured: dict[str, object] = {}
 

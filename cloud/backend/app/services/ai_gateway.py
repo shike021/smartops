@@ -460,7 +460,7 @@ def _validate_execution_task_plan(decision: dict[str, Any], context: dict[str, A
     if capability is None:
         raise CloudAIProviderError("execution task selected an unknown execution tool", retryable=False)
     supported_types = {str(value) for value in (capability.get("asset_types") or [])}
-    if str(asset.get("asset_type") or "") not in supported_types:
+    if "*" not in supported_types and str(asset.get("asset_type") or "") not in supported_types:
         raise CloudAIProviderError("execution task selected an incompatible execution tool", retryable=False)
 
 
