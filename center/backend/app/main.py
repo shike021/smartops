@@ -1088,9 +1088,15 @@ def codex_mcp_gateway(
     try:
         gateway = SmartOpsMCPGateway(session, context)
         if method == "initialize":
+            params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+            requested_protocol = params.get("protocolVersion")
             result = {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {}},
+                "protocolVersion": (
+                    requested_protocol
+                    if isinstance(requested_protocol, str) and requested_protocol
+                    else "2025-06-18"
+                ),
+                "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "smartops-center", "version": "1.0.0"},
             }
         elif method == "tools/list":

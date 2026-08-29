@@ -96,10 +96,18 @@ def test_center_http_mcp_requires_capability_and_exposes_only_granted_tools() ->
         initialized = client.post(
             "/api/internal/codex-mcp",
             headers=headers,
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26"},
+            },
         )
         assert initialized.status_code == 200
-        assert initialized.json()["result"]["protocolVersion"] == "2025-06-18"
+        assert initialized.json()["result"]["protocolVersion"] == "2025-03-26"
+        assert initialized.json()["result"]["capabilities"] == {
+            "tools": {"listChanged": False}
+        }
         assert initialized.headers["mcp-session-id"] == "agtask_mcp_http"
 
         listed = client.post(
