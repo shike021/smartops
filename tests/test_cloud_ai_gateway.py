@@ -43,6 +43,11 @@ def test_cloud_ai_prompt_plans_execution_task_without_commands() -> None:
     assert "registered Playbook" in messages[0]["content"]
     assert "Never return shell commands" in messages[0]["content"]
     assert "unsupported" in messages[0]["content"]
+    assert "For outcome=planned" in messages[0]["content"]
+    assert "reason must be an empty string" in messages[0]["content"]
+    assert "clarification_question must be null" in messages[0]["content"]
+    assert "For outcome=clarification" in messages[0]["content"]
+    assert "For outcome=unsupported" in messages[0]["content"]
     assert result["asset_id"] == "asset_nginx_1"
 
 

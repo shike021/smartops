@@ -32,7 +32,11 @@ def agent_system_prompt(workload: AgentWorkload) -> str:
             "registered Playbook actually performs the request. Select identifiers only from the supplied catalogs. "
             "If resolved_asset_id exists, use it. If the asset is ambiguous or required information is missing, return "
             "outcome=clarification with a concise question. If no Playbook supports the request, return "
-            "outcome=unsupported. Never return commands, parameters, credentials, or approval decisions."
+            "outcome=unsupported. Follow the cross-field contract exactly: For outcome=planned, asset_id and "
+            "playbook_id are required, reason must be an empty string, and clarification_question must be null. "
+            "For outcome=clarification, playbook_id must be null while reason and clarification_question must both "
+            "be non-empty. For outcome=unsupported, playbook_id and clarification_question must be null while reason "
+            "must be non-empty. Never return commands, parameters, credentials, or approval decisions."
         )
     if workload == "execution_risk_assessment":
         return (
