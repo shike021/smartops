@@ -12,6 +12,30 @@ from center.backend.app.db.session import SessionLocal
 from center.backend.app.services.licenses import LicenseStatusRepository
 
 
+_AGENT_MODEL_TRANSPORTS = {"center_codex", "cloud_managed_test"}
+
+
+def configured_agent_model_transport() -> str:
+    """Return the explicit model transport without silently changing trust boundaries."""
+    value = os.getenv("SMARTOPS_AGENT_MODEL_TRANSPORT", "center_codex").strip().lower()
+    if value not in _AGENT_MODEL_TRANSPORTS:
+        raise ValueError(
+            "SMARTOPS_AGENT_MODEL_TRANSPORT must be center_codex or cloud_managed_test"
+        )
+    return value
+
+
+def _managed_model_url() -> str:
+    if configured_agent_model_transport() == "cloud_managed_test":
+        return os.getenv("SMARTOPS_CLOUD_URL", "http://localhost:8001")
+    return os.getenv("SMARTOPS_CODEX_RUNTIME_URL", "http://center-codex-runtime:8090")
+
+
+def codex_execution_enabled() -> bool:
+    """Only the Center Codex transport may run the MCP-backed execution loop."""
+    return configured_agent_model_transport() == "center_codex"
+
+
 def _licensed_claims(session: Any) -> tuple[LicenseClaims, Any] | None:
     """Return the persisted license claims when they allow managed AI.
 
@@ -60,7 +84,7 @@ def _build_model_client(
         if not installation_token:
             return None
         return ManagedAgentModelClient(
-            cloud_url=os.getenv("SMARTOPS_CODEX_RUNTIME_URL", "http://center-codex-runtime:8090"),
+            cloud_url=_managed_model_url(),
             installation_token=installation_token,
             session_id=session_id,
             session_factory=session_factory,
@@ -105,7 +129,7 @@ def build_execution_task_planner(session: Any) -> Any | None:
     from center.backend.app.services.execution_tasks import ManagedExecutionTaskPlanner
 
     return ManagedExecutionTaskPlanner(
-        cloud_url=os.getenv("SMARTOPS_CODEX_RUNTIME_URL", "http://center-codex-runtime:8090"),
+        cloud_url=_managed_model_url(),
         installation_token=installation_token,
     )
 
@@ -116,4 +140,6 @@ __all__ = [
     "build_execution_task_planner",
     "build_execution_risk_model_client",
     "build_interaction_model_client",
+    "codex_execution_enabled",
+    "configured_agent_model_transport",
 ]

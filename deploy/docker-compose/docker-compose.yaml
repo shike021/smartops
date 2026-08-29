@@ -107,6 +107,7 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SMARTOPS_CLOUD_URL: ${SMARTOPS_CLOUD_URL}
       SMARTOPS_CODEX_RUNTIME_URL: http://center-codex-runtime:8090
+      SMARTOPS_AGENT_MODEL_TRANSPORT: ${SMARTOPS_AGENT_MODEL_TRANSPORT:-center_codex}
       SMARTOPS_CENTER_ENCRYPTION_KEY: ${SMARTOPS_CENTER_ENCRYPTION_KEY}
       SMARTOPS_AGENT_RUNTIME_MODE: ${SMARTOPS_AGENT_RUNTIME_MODE:-off}
       SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE: ${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}
@@ -123,7 +124,7 @@ services:
       - default
       - codex-runtime
     healthcheck:
-      test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; mode = os.environ['SMARTOPS_AGENT_RUNTIME_MODE']; assert mode in {'off', 'shadow', 'diagnosis', 'active'}; assert os.environ['SMARTOPS_CENTER_ENCRYPTION_KEY']; assert os.environ['SMARTOPS_CLOUD_URL']; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
+      test: ["CMD", "python", "-c", "import os; from redis import Redis; from sqlalchemy import create_engine, text; mode = os.environ['SMARTOPS_AGENT_RUNTIME_MODE']; assert mode in {'off', 'shadow', 'diagnosis', 'active'}; transport = os.environ['SMARTOPS_AGENT_MODEL_TRANSPORT']; assert transport in {'center_codex', 'cloud_managed_test'}; assert os.environ['SMARTOPS_CENTER_ENCRYPTION_KEY']; assert os.environ['SMARTOPS_CLOUD_URL']; connection = create_engine(os.environ['DATABASE_URL']).connect(); connection.execute(text('SELECT 1')); connection.close(); assert Redis.from_url(os.environ['REDIS_URL']).ping()"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -256,13 +257,17 @@ services:
       SMARTOPS_SESSION_TTL_HOURS: ${SMARTOPS_SESSION_TTL_HOURS:-8}
       SMARTOPS_SECURE_COOKIES: ${SMARTOPS_SECURE_COOKIES:-0}
       SMARTOPS_AUTH_DISABLED: ${SMARTOPS_AUTH_DISABLED:-0}
+      SMARTOPS_CLOUD_CODEX_HOME: /run/smartops-codex
+      SMARTOPS_CODEX_BINARY: codex
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - "127.0.0.1:${CLOUD_BACKEND_PORT:-8001}:8001"
+    tmpfs:
+      - /run/smartops-codex:rw,noexec,nosuid,nodev,size=64m,mode=0700
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import shutil,urllib.request; assert shutil.which('codex'); urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5

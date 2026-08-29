@@ -157,6 +157,7 @@ def get_agent_dispatcher(
         build_execution_task_planner,
         build_execution_risk_model_client,
         build_interaction_model_client,
+        codex_execution_enabled,
     )
     from center.backend.app.agents.observation import ObservationAgent
     from center.backend.app.agents.supervisor import SupervisorAgent
@@ -174,7 +175,11 @@ def get_agent_dispatcher(
             ),
             "execution_verification": ExecutionAgent(
                 session,
-                codex_executor=(CodexExecutionClient(session) if ai_runtime_registration_enabled(session) else None),
+                codex_executor=(
+                    CodexExecutionClient(session)
+                    if ai_runtime_registration_enabled(session) and codex_execution_enabled()
+                    else None
+                ),
             ),
             "observation": ObservationAgent(
                 session,

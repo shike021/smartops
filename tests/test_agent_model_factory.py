@@ -9,7 +9,10 @@ from aiops_common.license import LicenseClaims
 from center.backend.app.agents.model_factory import (
     ai_runtime_registration_enabled,
     build_diagnosis_model_client,
+    build_execution_task_planner,
     build_interaction_model_client,
+    codex_execution_enabled,
+    configured_agent_model_transport,
 )
 from center.backend.app.agents.worker import get_agent_dispatcher
 from center.backend.app.db.session import create_sqlite_memory_session_factory, initialize_database
@@ -120,6 +123,31 @@ class TestBuildDiagnosisModelClient:
         assert client._installation_token == "test-installation-token"
         assert client._session_id == "ags_1"
 
+    def test_cloud_managed_test_transport_routes_analysis_to_cloud(self, monkeypatch) -> None:
+        engine, session_factory = create_sqlite_memory_session_factory()
+        initialize_database(engine)
+        with session_factory() as session:
+            _seed_license(session, _claims())
+        monkeypatch.setenv("SMARTOPS_AGENT_MODEL_TRANSPORT", "cloud_managed_test")
+        monkeypatch.setenv("SMARTOPS_CLOUD_URL", "https://ops-cs.example.test")
+
+        client = build_diagnosis_model_client("ags_cloud", session_factory=session_factory)
+        with session_factory() as session:
+            planner = build_execution_task_planner(session)
+
+        assert client is not None
+        assert client._cloud_url == "https://ops-cs.example.test"
+        assert planner is not None
+        assert planner.cloud_url == "https://ops-cs.example.test"
+        assert configured_agent_model_transport() == "cloud_managed_test"
+        assert codex_execution_enabled() is False
+
+    def test_invalid_transport_fails_closed(self, monkeypatch) -> None:
+        monkeypatch.setenv("SMARTOPS_AGENT_MODEL_TRANSPORT", "unexpected")
+
+        with pytest.raises(ValueError, match="SMARTOPS_AGENT_MODEL_TRANSPORT"):
+            configured_agent_model_transport()
+
 
 class TestBuildInteractionModelClient:
     def test_constructs_client_with_valid_license(self, monkeypatch) -> None:
@@ -148,6 +176,14 @@ class TestDispatcherRegistration:
         assert dispatcher.has_handler("supervisor") is True
         assert dispatcher.has_handler("diagnosis") is True
         assert dispatcher.has_handler("interaction") is True
+
+    def test_cloud_managed_test_uses_deterministic_phase_three(self, db_session: Session, monkeypatch) -> None:
+        _seed_license(db_session, _claims())
+        monkeypatch.setenv("SMARTOPS_AGENT_MODEL_TRANSPORT", "cloud_managed_test")
+
+        dispatcher = get_agent_dispatcher(db_session)
+
+        assert dispatcher._handlers["execution_verification"]._codex_executor is None
 
     def test_diagnosis_not_registered_without_ai_analysis(self, db_session: Session) -> None:
         _seed_license(db_session, _claims(enabled_features=["collection"]))

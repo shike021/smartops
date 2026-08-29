@@ -7,7 +7,7 @@
 
 - 正式固定版本：`@openai/codex@0.150.1`（`codex-cli 0.150.1`）
 - 初始协议探针：桌面内置 `codex-cli 0.150.0-alpha.12.2`
-- 正式构建来源：Center Backend Dockerfile 的固定 npm 版本；Cloud 镜像不包含 Codex。
+- 正式阶段三执行来源：Center Backend Dockerfile 的固定 npm 版本。Cloud 镜像在测试兼容模式下也包含同一固定版本，仅用于 ChatGPT 网页验证后的托管分析，不承载 Center MCP 工具循环。
 - Schema 命令：`codex app-server generate-json-schema --experimental --out <temporary-directory>`
 - 正式版本生成结果：411 个 JSON Schema 文件。
 - 正式版本相对路径 Schema 清单摘要：`b878ec0fa08715e6ab0612354adc595bc12a108178360054d04cbe031c6beb91`

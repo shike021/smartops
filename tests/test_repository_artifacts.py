@@ -359,6 +359,9 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
         assert runtime["environment"]["SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE"] == (
             "${SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE:-off}"
         )
+        assert runtime["environment"]["SMARTOPS_AGENT_MODEL_TRANSPORT"] == (
+            "${SMARTOPS_AGENT_MODEL_TRANSPORT:-center_codex}"
+        )
         assert set(runtime["environment"]) == {
             "DATABASE_URL",
             "REDIS_URL",
@@ -367,6 +370,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
             "SMARTOPS_CENTER_ENCRYPTION_KEY",
             "SMARTOPS_AGENT_RUNTIME_MODE",
             "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE",
+            "SMARTOPS_AGENT_MODEL_TRANSPORT",
         }
         assert services["center-backend"]["environment"]["SMARTOPS_AGENT_RUNTIME_MODE"] == (
             "${SMARTOPS_AGENT_RUNTIME_MODE:-off}"
@@ -388,6 +392,8 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
             "REDIS_URL",
             ".ping()",
             "SMARTOPS_AGENT_RUNTIME_MODE",
+            "SMARTOPS_AGENT_MODEL_TRANSPORT",
+            "cloud_managed_test",
             "SMARTOPS_CENTER_ENCRYPTION_KEY",
             "SMARTOPS_CLOUD_URL",
         ):
@@ -395,6 +401,7 @@ def test_agent_runtime_is_an_independent_packaged_service() -> None:
 
     assert "SMARTOPS_AGENT_RUNTIME_MODE=off" in env_example
     assert "SMARTOPS_AGENT_RUNTIME_APPROVED_STAGE=off" in env_example
+    assert "SMARTOPS_AGENT_MODEL_TRANSPORT=center_codex" in env_example
     assert manifest["agent_runtime_service"] == "center-agent-runtime"
     assert manifest["agent_runtime_queue"] == "agent-runtime"
     assert "agent_runtime_service" in build_script
