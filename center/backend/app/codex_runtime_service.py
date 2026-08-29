@@ -153,7 +153,7 @@ class StdioCodexRuntimeExecutor:
             raise CodexRuntimeError("Codex 未调用已授权工具", category="required_tool_not_called")
         serialized = envelope.get("payload_json")
         try:
-            payload = json.loads(serialized) if isinstance(serialized, str) else None
+            payload = json.loads(serialized) if isinstance(serialized, str) else serialized
         except json.JSONDecodeError as exc:
             raise CodexRuntimeError("Codex 执行摘要无效", category="invalid_response") from exc
         if not isinstance(payload, dict) or not isinstance(payload.get("summary"), str):

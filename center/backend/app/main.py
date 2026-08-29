@@ -1095,6 +1095,10 @@ def codex_mcp_gateway(
             }
         elif method == "tools/list":
             result = {"tools": gateway.list_tools()}
+        elif method == "resources/list":
+            result = {"resources": []}
+        elif method == "resources/templates/list":
+            result = {"resourceTemplates": []}
         elif method == "tools/call":
             params = payload.get("params") or {}
             result = gateway.call_tool(

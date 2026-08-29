@@ -4,6 +4,8 @@ from fastapi.testclient import TestClient
 
 from aiops_common.agent_contracts import AgentModelRequest, ExecutionTaskPlan
 from center.backend.app.codex_runtime_service import (
+    CodexExecutionRequest,
+    StdioCodexRuntimeExecutor,
     _responses_base_url,
     get_runtime_executor,
     runtime_app,
@@ -75,6 +77,42 @@ def test_runtime_facade_rejects_missing_installation_token() -> None:
 def test_runtime_uses_cloud_responses_base_url() -> None:
     assert _responses_base_url("https://ops-cs.jswangsu.com") == "https://ops-cs.jswangsu.com/v1"
     assert _responses_base_url("https://cloud.example/prefix/v1") == "https://cloud.example/prefix/v1"
+
+
+def test_execution_accepts_valid_object_payload_from_compatible_responses_provider(monkeypatch) -> None:
+    runtime = StdioCodexRuntimeExecutor()
+    monkeypatch.setattr(
+        runtime,
+        "_run_turn",
+        lambda **_kwargs: (
+            {"payload_json": {"summary": "磁盘使用量检查完成"}},
+            {"total_tokens": 42},
+            1,
+            "thread-compatible",
+            "turn-compatible",
+        ),
+    )
+
+    result, usage, thread_id, turn_id = runtime.execute(
+        CodexExecutionRequest(
+            request_id="exec_compatible",
+            execution_task_id="optask_compatible",
+            plan_id="plan_compatible",
+            grant_id="grant_compatible",
+            objective="查看磁盘使用量",
+            steps=[],
+            allowed_tools=["host.shell.v1"],
+            verification_rules=[],
+            stop_conditions=[],
+        ),
+        installation_token="installation-token",
+        mcp_capability="mcp-capability",
+    )
+
+    assert result == {"summary": "磁盘使用量检查完成", "tool_call_count": 1}
+    assert usage == {"total_tokens": 42}
+    assert thread_id == "thread-compatible"
+    assert turn_id == "turn-compatible"
 
 
 def test_center_compose_isolates_codex_from_external_network_and_routes_responses_through_center() -> None:

@@ -65,6 +65,8 @@ Before action dispatch, require persisted active license capability, approved im
 
 Operator-created execution tasks use a strict three-phase boundary: requirement analysis creates an immutable Codex Agent plan; risk assessment applies the deterministic R0-R3 floor and any required human approval; only phase three receives the SmartOps MCP execution tool set. The general remote Shell tool never receives asset credentials, is bound to one ExecutionGrant and asset scope, and enforces a read-only command gate for R0. R1/R2 require their corresponding approval and R3 is never granted.
 
+The phase-three HTTP MCP adapter exposes only grant-scoped tools. Resource and resource-template discovery return explicit empty collections so clients may complete optional discovery without widening the execution surface. Compatible Responses providers may return the validated `payload_json` value as either serialized JSON or an object; the runtime still requires a completed MCP tool call and validates the final safe summary.
+
 ## Managed AI Contract
 
 - Agent calls use the shared typed request/response envelope in `aiops_common`.

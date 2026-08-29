@@ -110,12 +110,18 @@ def test_center_http_mcp_requires_capability_and_exposes_only_granted_tools() ->
         assert [item["name"] for item in listed.json()["result"]["tools"]] == [
             "execution_verify_v1"
         ]
+        resources = client.post(
+            "/api/internal/codex-mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {}},
+        )
+        assert resources.json()["result"] == {"resources": []}
         rejected = client.post(
             "/api/internal/codex-mcp",
             headers=headers,
             json={
                 "jsonrpc": "2.0",
-                "id": 3,
+                "id": 4,
                 "method": "tools/call",
                 "params": {"name": "shell", "arguments": {}},
             },
