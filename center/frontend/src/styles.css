@@ -1433,6 +1433,28 @@ body {
   gap: 8px;
 }
 
+.execution-structured-result-title {
+  display: block;
+  margin-top: 18px;
+  color: #dbe8ff;
+}
+
+.execution-result-error {
+  display: grid;
+  gap: 7px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 93, 108, 0.42);
+  border-radius: 10px;
+  background: rgba(100, 25, 35, 0.22);
+  color: #f3b8c0;
+}
+
+.execution-result-error span,
+.execution-result-error small {
+  color: #a9b8d2;
+}
+
 .execution-filesystem-table > div {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) minmax(120px, auto) auto;

@@ -1135,7 +1135,10 @@ def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
         "execution-message-user",
         "execution-message-assistant",
         "标准输出",
+        "结构化执行结果",
         "验证结果",
+        "未获得可确认的工具输出",
+        "error_category",
         "EventSource",
     ):
         assert required in source

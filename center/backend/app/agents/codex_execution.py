@@ -277,6 +277,16 @@ class CodexExecutionClient:
             .order_by(ActionRun.created_at.desc())
             .limit(1)
         )
+        tool_invoked = action is not None
+        verification_result = {
+            "status": "uncertain" if tool_invoked else "not_executed",
+            "summary": (
+                "Codex 执行链路中断，工具结果无法确认"
+                if tool_invoked
+                else "Codex 执行运行时请求失败，未获得可确认的工具输出"
+            ),
+            "checks": [],
+        }
         if action is None:
             action = ActionRun(
                 action_run_id=f"act_{grant.grant_id.removeprefix('grant_')[:48]}",
@@ -286,14 +296,24 @@ class CodexExecutionClient:
                 grant_id=grant.grant_id,
                 agent_task_id=task.task_id,
                 status="uncertain",
-                result_summary={"status": "uncertain", "error_category": category[:64]},
+                verification_result=verification_result,
+                result_summary={
+                    "status": "uncertain",
+                    "error_category": category[:64],
+                    "tool_invoked": False,
+                },
                 output_redacted=True,
                 ended_at=datetime.now(timezone.utc),
             )
             self.session.add(action)
         else:
             action.status = "uncertain"
-            action.result_summary = {"status": "uncertain", "error_category": category[:64]}
+            action.verification_result = verification_result
+            action.result_summary = {
+                "status": "uncertain",
+                "error_category": category[:64],
+                "tool_invoked": True,
+            }
             action.output_redacted = True
             action.ended_at = datetime.now(timezone.utc)
         if persisted is not None:

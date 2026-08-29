@@ -77,10 +77,42 @@ def test_operator_execution_consumes_grant_and_queues_linked_action_once() -> No
                 {"name": "命令执行", "status": "success", "message": "检查通过"},
             ],
         }
+        action.result_summary = {
+            "status": "success",
+            "check_count": 2,
+            "filesystems": [
+                {
+                    "filesystem": "/dev/sda1",
+                    "size": "100G",
+                    "used": "40G",
+                    "available": "60G",
+                    "use_percent": "40%",
+                    "mountpoint": "/",
+                }
+            ],
+            "directory_entries": [],
+        }
         session.commit()
         assert finalize_execution_task(session, action.action_run_id, "success") is True
         session.expire_all()
         assert session.get(ExecutionTask, task.execution_task_id).status == "completed"
+        persisted_action = session.get(ActionRun, action.action_run_id)
+        assert persisted_action is not None
+        assert persisted_action.result_summary["filesystems"] == [
+            {
+                "filesystem": "/dev/sda1",
+                "size": "100G",
+                "used": "40G",
+                "available": "60G",
+                "use_percent": "40%",
+                "mountpoint": "/",
+            }
+        ]
+        assert persisted_action.result_summary["verification_status"] == "success"
+        assert persisted_action.result_summary["checks"] == [
+            {"name": "命令可用性", "status": "success"},
+            {"name": "命令执行", "status": "success"},
+        ]
         memory = session.scalar(select(AssetMemory))
         assert memory is not None
         assert memory.category == "verified_action"
@@ -298,6 +330,16 @@ def test_codex_execution_transport_failure_is_uncertain_and_never_retryable(monk
         assert session.get(ExecutionTask, task.execution_task_id).status == "uncertain"
         action = session.scalar(select(ActionRun).where(ActionRun.grant_id == grant.grant_id))
         assert action is not None and action.status == "uncertain"
+        assert action.verification_result == {
+            "status": "not_executed",
+            "summary": "Codex 执行运行时请求失败，未获得可确认的工具输出",
+            "checks": [],
+        }
+        assert action.result_summary == {
+            "status": "uncertain",
+            "error_category": "codex_runtime_rejected",
+            "tool_invoked": False,
+        }
         assert session.get(ExecutionGrant, grant.grant_id).status == "consumed"
 
 

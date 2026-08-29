@@ -127,6 +127,14 @@ const eventText: Record<string, string> = {
   'execution.reconciled': '不确定结果已由管理员确认',
 };
 
+const executionErrorText: Record<string, string> = {
+  codex_runtime_rejected: 'Codex 执行运行时未能完成请求，本次未获得可确认的工具输出。',
+  codex_runtime_unavailable: 'Codex 执行运行时当前不可用，本次未获得可确认的工具输出。',
+  required_tool_not_called: 'Codex 未调用获批工具，本次没有产生资产执行结果。',
+  invalid_response: 'Codex 返回结果无法通过校验，本次未获得可确认的工具输出。',
+  approval_scope_exceeded: '执行请求超出原审批范围，系统已停止执行并重新规划。',
+};
+
 function postBody(body: unknown): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
@@ -575,6 +583,11 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
   const finished = terminalStatuses.has(action.status);
   const filesystems = action.result_summary?.filesystems ?? [];
   const directoryEntries = action.result_summary?.directory_entries ?? [];
+  const errorCategory = action.result_summary?.error_category;
+  const hasStructuredResult = filesystems.length > 0 || directoryEntries.length > 0;
+  const resultMessage = action.verification_result?.summary
+    || (errorCategory ? executionErrorText[errorCategory] : undefined)
+    || (finished ? '暂无验证摘要' : '等待执行验证');
   return <div className="execution-message execution-message-assistant execution-result-message">
     <span className="execution-message-avatar"><Bot size={17} /></span>
     <div className="execution-message-content">
@@ -585,7 +598,7 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
       <h3>{finished ? (success ? '任务执行完成' : '任务执行结束') : '任务执行中'}</h3>
       <div className={`execution-result-summary${success ? ' is-success' : ''}`}>
         <strong>验证结果</strong>
-        <span>{action.verification_result?.summary || (finished ? '暂无验证摘要' : '等待执行验证')}</span>
+        <span>{resultMessage}</span>
         <small>退出码：{action.exit_code ?? '-'}</small>
       </div>
       {checks.length ? <div className="execution-verification-list">{checks.map((check) => <div key={check.name}>
@@ -593,6 +606,7 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
         <strong>{check.name}</strong>
         <span>{check.message}</span>
       </div>)}</div> : null}
+      {hasStructuredResult ? <strong className="execution-structured-result-title">结构化执行结果</strong> : null}
       {filesystems.length ? <div className="execution-filesystem-table">
         <strong>文件系统使用量</strong>
         {filesystems.map((item, index) => <div key={`${item.filesystem ?? 'fs'}-${index}`}>
@@ -606,6 +620,11 @@ function ExecutionResult({ action }: { action: ActionRunRow }) {
         {directoryEntries.map((item, index) => <div key={`${item}-${index}`}>
           <span>{item}</span>
         </div>)}
+      </div> : null}
+      {errorCategory ? <div className="execution-result-error">
+        <strong>未获得可确认的工具输出</strong>
+        <span>{executionErrorText[errorCategory] ?? '执行链路异常，请检查运行时状态后重新提交任务。'}</span>
+        <small>故障类别：{errorCategory}</small>
       </div> : null}
       {finished && !action.output_redacted ? <div className="execution-output-grid">
         <details open={Boolean(action.stdout)}>

@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from aiops_common.safe_text import assert_no_secret_material, redact_secret_material
 from center.backend.app.action.execution_capabilities import (
     ExecutionToolApprovalSnapshot,
     get_execution_capability,
@@ -726,6 +727,7 @@ def finalize_execution_task(
     execution_task.failure_category = None if status == "success" else f"execution_{status}"
     execution_task.version += 1
     safe_result = {
+        **_safe_structured_action_result(action_run.result_summary or {}),
         "status": status,
         "verification_status": str((action_run.verification_result or {}).get("status") or "unknown"),
         "checks": [
@@ -737,6 +739,7 @@ def finalize_execution_task(
             if isinstance(item, dict)
         ],
     }
+    assert_no_secret_material(safe_result, path="execution_result_summary")
     action_run.result_summary = safe_result
     action_run.output_redacted = True
     session.commit()
@@ -772,6 +775,45 @@ def finalize_execution_task(
     if status == "success":
         _remember_verified_action(session, execution_task, action_run)
     return True
+
+
+def _safe_structured_action_result(result_summary: dict[str, Any]) -> dict[str, Any]:
+    """Preserve only bounded, customer-safe command result fields across finalization."""
+
+    result: dict[str, Any] = {}
+    check_count = result_summary.get("check_count")
+    if isinstance(check_count, int) and 0 <= check_count <= 100:
+        result["check_count"] = check_count
+
+    filesystems: list[dict[str, str]] = []
+    allowed_filesystem_fields = (
+        "filesystem",
+        "size",
+        "used",
+        "available",
+        "use_percent",
+        "mountpoint",
+    )
+    for raw_item in list(result_summary.get("filesystems") or [])[:20]:
+        if not isinstance(raw_item, dict):
+            continue
+        filesystems.append(
+            {
+                key: redact_secret_material(str(raw_item.get(key) or ""))[:256]
+                for key in allowed_filesystem_fields
+            }
+        )
+    if filesystems:
+        result["filesystems"] = filesystems
+
+    directory_entries = [
+        redact_secret_material(str(item))[:255]
+        for item in list(result_summary.get("directory_entries") or [])[:200]
+        if isinstance(item, str) and item.strip()
+    ]
+    if directory_entries:
+        result["directory_entries"] = directory_entries
+    return result
 
 
 def _remember_verified_action(

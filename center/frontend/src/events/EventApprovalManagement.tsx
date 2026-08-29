@@ -57,7 +57,16 @@ export type ActionRunRow = {
   session_id?: string | null;
   plan_id?: string | null;
   grant_id?: string | null;
-  result_summary?: { status?: string; check_count?: number; filesystems?: Array<Record<string, string>>; directory_entries?: string[] };
+  result_summary?: {
+    status?: string;
+    check_count?: number;
+    verification_status?: string;
+    checks?: Array<{ name?: string; status?: string }>;
+    filesystems?: Array<Record<string, string>>;
+    directory_entries?: string[];
+    error_category?: string;
+    tool_invoked?: boolean;
+  };
   output_redacted?: boolean;
 };
 
