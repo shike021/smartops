@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from cloud.backend.app.services.ai_gateway import (
+    CloudAIProviderError,
     OpenAICompatibleCloudAIConfig,
     OpenAICompatibleCloudAIProvider,
     normalize_cloud_ai_analysis,
@@ -49,6 +50,65 @@ def test_cloud_ai_prompt_plans_execution_task_without_commands() -> None:
     assert "For outcome=clarification" in messages[0]["content"]
     assert "For outcome=unsupported" in messages[0]["content"]
     assert result["asset_id"] == "asset_nginx_1"
+
+
+def test_cloud_ai_risk_prompt_requires_exact_plan_asset_ids() -> None:
+    captured: dict[str, object] = {}
+
+    def transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
+        captured["payload"] = payload
+        return {
+            "suggested_risk": "R0",
+            "risk_reasons": ["仅执行只读磁盘使用量检查"],
+            "affected_assets": ["asset_000001"],
+            "change_scope": "读取文件系统使用量",
+            "possible_failures": ["目标主机不可达"],
+            "required_approval_role": None,
+            "uncertainties": [],
+        }
+
+    provider = OpenAICompatibleCloudAIProvider(
+        OpenAICompatibleCloudAIConfig(endpoint="https://provider.example/v1", api_key="secret", model="ops-model"),
+        transport=transport,
+    )
+    result = provider.analyze(
+        {"plan": {"asset_ids": ["asset_000001"]}},
+        workload="execution_risk_assessment",
+    )
+
+    payload = captured["payload"]
+    assert isinstance(payload, dict)
+    messages = payload["messages"]
+    assert isinstance(messages, list)
+    assert "affected_assets" in messages[0]["content"]
+    assert "exact asset IDs from plan.asset_ids" in messages[0]["content"]
+    assert "without hostnames, labels, explanations, or parentheses" in messages[0]["content"]
+    assert result["affected_assets"] == ["asset_000001"]
+
+
+def test_cloud_ai_strict_risk_validation_rejects_decorated_asset_ids() -> None:
+    def transport(url: str, headers: dict[str, str], payload: dict[str, object], timeout: int) -> dict[str, object]:
+        return {
+            "suggested_risk": "R0",
+            "risk_reasons": ["仅执行只读磁盘使用量检查"],
+            "affected_assets": ["asset_000001（wings-97）"],
+            "change_scope": "读取文件系统使用量",
+            "possible_failures": ["目标主机不可达"],
+            "required_approval_role": None,
+            "uncertainties": [],
+        }
+
+    provider = OpenAICompatibleCloudAIProvider(
+        OpenAICompatibleCloudAIConfig(endpoint="https://provider.example/v1", api_key="secret", model="ops-model"),
+        transport=transport,
+    )
+
+    with pytest.raises(CloudAIProviderError, match="outside the immutable plan"):
+        provider.analyze_with_usage(
+            {"plan": {"asset_ids": ["asset_000001"]}},
+            workload="execution_risk_assessment",
+            strict_validation=True,
+        )
 
 
 @pytest.mark.parametrize(

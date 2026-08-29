@@ -79,6 +79,13 @@ def test_active_r0_assessment_issues_scoped_one_time_grant_and_queues_execution(
 
         assert result.state == "completed"
         assert result.output_summary["outcome"] == "auto_authorized"
+        assert model.calls[0]["context"]["output_contract"] == {
+            "affected_assets": {
+                "allowed_exact_values": ["asset_000001"],
+                "copy_ids_verbatim": True,
+                "forbid_labels_or_hostnames": True,
+            }
+        }
         grant = session.scalar(select(ExecutionGrant))
         assert grant is not None
         assert grant.status == "active"

@@ -357,6 +357,16 @@ def _parse_and_validate(
                     "managed AI execution task quality validation failed",
                     retryable=False,
                 ) from exc
+        if strict_validation and workload == "execution_risk_assessment":
+            try:
+                _validate_execution_risk_proposal(result, context or {})
+            except CloudAIProviderError:
+                raise
+            except Exception as exc:
+                raise CloudAIProviderError(
+                    "managed AI execution risk quality validation failed",
+                    retryable=False,
+                ) from exc
         return result
     return normalize_cloud_ai_analysis(payload)
 
@@ -400,6 +410,33 @@ def _validate_execution_task_plan(decision: dict[str, Any], context: dict[str, A
     supported_types = {str(value) for value in (playbook.get("asset_types") or [])}
     if str(asset.get("asset_type") or "") not in supported_types:
         raise CloudAIProviderError("execution task selected an incompatible Playbook", retryable=False)
+
+
+def _validate_execution_risk_proposal(decision: dict[str, Any], context: dict[str, Any]) -> None:
+    from aiops_common.safe_text import assert_no_secret_material
+
+    assert_no_secret_material(decision, path="execution_risk_proposal")
+    plan = context.get("plan")
+    if not isinstance(plan, dict):
+        raise CloudAIProviderError(
+            "execution risk context is missing the immutable plan",
+            retryable=False,
+        )
+    allowed_asset_ids = {
+        str(asset_id)
+        for asset_id in (plan.get("asset_ids") or [])
+        if isinstance(asset_id, str) and asset_id
+    }
+    affected_asset_ids = {
+        str(asset_id)
+        for asset_id in (decision.get("affected_assets") or [])
+        if isinstance(asset_id, str) and asset_id
+    }
+    if not affected_asset_ids.issubset(allowed_asset_ids):
+        raise CloudAIProviderError(
+            "execution risk proposal referenced assets outside the immutable plan",
+            retryable=False,
+        )
 
 
 def _validate_diagnosis_quality(decision: dict[str, Any], context: dict[str, Any]) -> None:

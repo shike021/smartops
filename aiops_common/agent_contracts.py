@@ -244,7 +244,13 @@ class RiskProposal(BaseModel):
         min_length=1,
         max_length=10,
     )
-    affected_assets: list[str] = Field(max_length=20)
+    affected_assets: list[str] = Field(
+        max_length=20,
+        description=(
+            "Exact asset IDs copied unchanged from the immutable plan.asset_ids; "
+            "never append hostnames, labels, explanations, or parentheses."
+        ),
+    )
     change_scope: str = Field(min_length=1, max_length=500)
     possible_failures: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
         max_length=10

@@ -476,6 +476,13 @@ class ExecutionRiskApprovalAgent:
                 "verification_rules": list(plan.verification_rules),
             },
             "deterministic_baseline": {"playbook_risk": record.risk_level or "R3"},
+            "output_contract": {
+                "affected_assets": {
+                    "allowed_exact_values": list(plan.asset_ids),
+                    "copy_ids_verbatim": True,
+                    "forbid_labels_or_hostnames": True,
+                }
+            },
         }
         assert_no_secret_material(context, path="execution_risk_context")
         return context

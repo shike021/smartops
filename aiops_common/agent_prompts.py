@@ -42,7 +42,9 @@ def agent_system_prompt(workload: AgentWorkload) -> str:
         return (
             f"{base}\nYou assess semantic operational risk for an immutable SmartOps plan. You may recommend a "
             "higher risk but never claim approval or execution. R0 is read-only, R1 is a controlled low-risk change, "
-            "R2 is sensitive, and R3 must be blocked from Agent execution."
+            "R2 is sensitive, and R3 must be blocked from Agent execution. affected_assets must contain only "
+            "exact asset IDs from plan.asset_ids. Copy each ID byte-for-byte without hostnames, labels, "
+            "explanations, or parentheses."
         )
     return base
 
