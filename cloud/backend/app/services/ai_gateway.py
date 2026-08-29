@@ -44,6 +44,16 @@ _CODEX_OUTPUT_ENVELOPE_INSTRUCTIONS = (
     "Serialize the complete workload JSON object described above as the string value of payload_json. "
     "The outer response must contain only payload_json, without Markdown or surrounding prose."
 )
+_JSON_OBJECT_SCHEMA_INSTRUCTIONS = (
+    "\n\nEXACT JSON SCHEMA\n"
+    "Return one JSON object that validates exactly against the schema below. "
+    "Do not add undeclared fields and satisfy all required fields and value constraints:\n"
+)
+_STRUCTURED_OUTPUT_RETRY_INSTRUCTIONS = (
+    "\n\nPrevious response failed SmartOps structured-output validation. "
+    "Generate a new response from the original task context and follow the required schema exactly. "
+    "Do not quote, explain, or repeat the previous response."
+)
 
 
 class CloudAIProviderError(Exception):
@@ -111,24 +121,43 @@ class OpenAICompatibleCloudAIProvider:
         skip_validation: bool = False,
         strict_validation: bool = False,
     ) -> tuple[dict[str, Any], dict[str, int | None]]:
-        response_payload = self.transport(
-            _chat_completion_url(self.config.endpoint),
-            {
-                "Authorization": f"Bearer {self.config.api_key}",
-                "Content-Type": "application/json",
-            },
-            self._build_request(context, workload),
-            self.config.timeout_seconds,
-        )
-        if skip_validation:
-            return normalize_cloud_ai_analysis(response_payload), _usage(response_payload)
-        parsed = _parse_and_validate(
-            response_payload,
-            workload,
-            strict_validation=strict_validation,
-            context=context,
-        )
-        return parsed, _usage(response_payload)
+        aggregate_usage: dict[str, int | None] = {
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+        }
+        max_attempts = 2 if strict_validation and not skip_validation else 1
+        for attempt in range(max_attempts):
+            response_payload = self.transport(
+                _chat_completion_url(self.config.endpoint),
+                {
+                    "Authorization": f"Bearer {self.config.api_key}",
+                    "Content-Type": "application/json",
+                },
+                self._build_request(
+                    context,
+                    workload,
+                    include_contract_schema=not skip_validation,
+                    contract_retry=attempt > 0,
+                ),
+                self.config.timeout_seconds,
+            )
+            aggregate_usage = _sum_usage(aggregate_usage, _usage(response_payload))
+            if skip_validation:
+                return normalize_cloud_ai_analysis(response_payload), aggregate_usage
+            try:
+                parsed = _parse_and_validate(
+                    response_payload,
+                    workload,
+                    strict_validation=strict_validation,
+                    context=context,
+                )
+                return parsed, aggregate_usage
+            except CloudAIProviderError as exc:
+                if attempt == 0 and exc.category == "upstream_response_invalid":
+                    continue
+                raise
+        raise AssertionError("unreachable structured response retry state")
 
     def audit_metadata(self) -> dict[str, str]:
         return {
@@ -136,11 +165,28 @@ class OpenAICompatibleCloudAIProvider:
             "model_alias": self.config.model,
         }
 
-    def _build_request(self, context: dict[str, Any], workload: AgentWorkload) -> dict[str, Any]:
+    def _build_request(
+        self,
+        context: dict[str, Any],
+        workload: AgentWorkload,
+        *,
+        include_contract_schema: bool = False,
+        contract_retry: bool = False,
+    ) -> dict[str, Any]:
+        system_prompt = _system_prompt(workload)
+        if include_contract_schema and self.config.structured_output_mode == "json_object":
+            system_prompt += _JSON_OBJECT_SCHEMA_INSTRUCTIONS + json.dumps(
+                _WORKLOAD_RESPONSE_TYPE[workload].model_json_schema(),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        if contract_retry:
+            system_prompt += _STRUCTURED_OUTPUT_RETRY_INSTRUCTIONS
         req: dict[str, Any] = {
             "model": self.config.model,
             "messages": [
-                {"role": "system", "content": _system_prompt(workload)},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False, sort_keys=True)},
             ],
         }

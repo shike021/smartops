@@ -69,6 +69,7 @@ Operator-created execution tasks use a strict three-phase boundary: requirement 
 
 - Agent calls use the shared typed request/response envelope in `aiops_common`.
 - Cloud validates structured output and fails closed when it is invalid.
+- OpenAI-compatible `json_object` routes receive the exact workload schema in the system contract. Strict Agent workloads may make one bounded schema-correction retry without echoing the rejected model output; a second invalid result still fails closed.
 - Request idempotency includes a safe context hash; same key with different context is rejected.
 - Budget reservation is atomic and persisted before calling the upstream model.
 - Usage and cache records contain metadata and safe hashes, never prompts with credentials.

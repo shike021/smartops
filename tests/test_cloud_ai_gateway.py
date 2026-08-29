@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from cloud.backend.app.services.ai_gateway import (
@@ -50,6 +52,80 @@ def test_cloud_ai_prompt_plans_execution_task_without_commands() -> None:
     assert "For outcome=clarification" in messages[0]["content"]
     assert "For outcome=unsupported" in messages[0]["content"]
     assert result["asset_id"] == "asset_nginx_1"
+
+
+def test_openai_compatible_strict_planning_retries_with_schema_without_echoing_invalid_output() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def transport(
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, object],
+        timeout: int,
+    ) -> dict[str, object]:
+        payloads.append(payload)
+        if len(payloads) == 1:
+            content = {
+                "outcome": "planned",
+                "asset_id": "asset_000001",
+                "objective": "查看目标主机磁盘使用量",
+                "details": ["读取文件系统容量和使用率"],
+                "tool_name": "unknown.tool.v1",
+                "playbook_id": None,
+                "reason": "",
+                "clarification_question": None,
+                "diagnostic_marker": "invalid-output-must-not-be-echoed",
+            }
+            usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        else:
+            content = {
+                "outcome": "planned",
+                "asset_id": "asset_000001",
+                "objective": "查看目标主机磁盘使用量",
+                "details": ["读取文件系统容量和使用率"],
+                "tool_name": "codex.agent.v1",
+                "playbook_id": None,
+                "reason": "",
+                "clarification_question": None,
+            }
+            usage = {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}
+        return {
+            "choices": [{"message": {"content": json.dumps(content)}}],
+            "usage": usage,
+        }
+
+    provider = OpenAICompatibleCloudAIProvider(
+        OpenAICompatibleCloudAIConfig(
+            endpoint="https://openrouter.example/v1",
+            api_key="secret",
+            model="ops-model",
+            structured_output_mode="json_object",
+        ),
+        transport=transport,
+    )
+
+    result, usage = provider.analyze_with_usage(
+        {
+            "task_description": "查看目标 Linux 主机硬盘容量和使用量",
+            "resolved_asset_id": "asset_000001",
+            "asset_catalog": [{"asset_id": "asset_000001", "asset_type": "linux"}],
+            "capability_catalog": [
+                {"tool_name": "codex.agent.v1", "asset_types": ["linux"]}
+            ],
+        },
+        workload="execution_task_planning",
+        strict_validation=True,
+    )
+
+    assert result["tool_name"] == "codex.agent.v1"
+    assert usage == {"prompt_tokens": 30, "completion_tokens": 15, "total_tokens": 45}
+    assert len(payloads) == 2
+    first_system = payloads[0]["messages"][0]["content"]
+    second_system = payloads[1]["messages"][0]["content"]
+    assert "EXACT JSON SCHEMA" in first_system
+    assert '"tool_name"' in first_system
+    assert "Previous response failed" in second_system
+    assert "invalid-output-must-not-be-echoed" not in second_system
 
 
 def test_cloud_ai_risk_prompt_requires_exact_plan_asset_ids() -> None:
