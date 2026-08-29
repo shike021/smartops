@@ -62,4 +62,8 @@ Wrapper 将 App Server 和 Cloud Responses 代理错误归一为：
 
 P0 的模型、事件流、Thread 恢复、MCP 调用和工具隔离门槛同时成立。后续按实施方案进入 P1；Responses SDK 仅保留为 Runtime Adapter 的应急替代实现。
 
+## 阶段三生产兼容说明
+
+P0 的 MCP 探针使用本地 `stdio` Server。实际阶段三采用 Center HTTP MCP，并且上游模型可能通过运行时元数据启用工具延迟加载。固定版 Codex 在部分模型/兼容 Responses 路由下会隐藏已发现的 MCP 工具，却未向模型提供可用的工具搜索入口。生产 Runtime 因此在一次性 MCP capability 下读取 `tools/list`，严格核对 ExecutionGrant 后，将同一工具 Schema 作为 `deferLoading=false` 的 App Server 动态工具提供给模型；`item/tool/call` 仍转发到 Center MCP `tools/call`。资产凭据、命令门、调用次数、审批和审计边界均未迁出 Center。
+
 协议实现依据：[Codex App Server](https://developers.openai.com/codex/app-server)、[Codex 配置参考](https://developers.openai.com/codex/config-reference)、[Responses API 参考](https://developers.openai.com/api/reference/cli/resources/beta/subresources/responses)。

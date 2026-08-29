@@ -6,6 +6,7 @@ from aiops_common.agent_contracts import AgentModelRequest, ExecutionTaskPlan
 from center.backend.app.codex_runtime_service import (
     CodexExecutionRequest,
     StdioCodexRuntimeExecutor,
+    _MCPDynamicToolBridge,
     _responses_base_url,
     get_runtime_executor,
     runtime_app,
@@ -81,16 +82,22 @@ def test_runtime_uses_cloud_responses_base_url() -> None:
 
 def test_execution_accepts_valid_object_payload_from_compatible_responses_provider(monkeypatch) -> None:
     runtime = StdioCodexRuntimeExecutor()
-    monkeypatch.setattr(
-        runtime,
-        "_run_turn",
-        lambda **_kwargs: (
+    captured: dict[str, object] = {}
+
+    def run_turn(**kwargs):
+        captured.update(kwargs)
+        return (
             {"payload_json": {"summary": "磁盘使用量检查完成"}},
             {"total_tokens": 42},
             1,
             "thread-compatible",
             "turn-compatible",
-        ),
+        )
+
+    monkeypatch.setattr(
+        runtime,
+        "_run_turn",
+        run_turn,
     )
 
     result, usage, thread_id, turn_id = runtime.execute(
@@ -113,6 +120,70 @@ def test_execution_accepts_valid_object_payload_from_compatible_responses_provid
     assert usage == {"total_tokens": 42}
     assert thread_id == "thread-compatible"
     assert turn_id == "turn-compatible"
+    assert captured["allowed_tools"] == ["host.shell.v1"]
+
+
+def test_execution_bridge_exposes_only_grant_scoped_mcp_tools_as_direct_tools(monkeypatch) -> None:
+    bridge = _MCPDynamicToolBridge(
+        "http://center-backend:8000/api/internal/codex-mcp",
+        "capability-token",
+        allowed_tools=["host.shell.v1", "execution.verify.v1"],
+    )
+    calls: list[str] = []
+
+    def post(method: str, _params: dict[str, object]) -> dict[str, object]:
+        calls.append(method)
+        if method == "initialize":
+            return {"protocolVersion": "2025-06-18"}
+        return {
+            "tools": [
+                {
+                    "name": "host_shell_v1",
+                    "description": "执行授权范围内的远程命令",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"command": {"type": "string"}},
+                        "required": ["command"],
+                        "additionalProperties": False,
+                    },
+                },
+                {
+                    "name": "execution_verify_v1",
+                    "description": "读取安全验证结果",
+                    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                },
+            ]
+        }
+
+    monkeypatch.setattr(bridge, "_post", post)
+    monkeypatch.setattr(bridge, "_notify", lambda *_args: None)
+
+    tools = bridge.dynamic_tools()
+
+    assert calls == ["initialize", "tools/list"]
+    assert [tool["name"] for tool in tools] == ["host_shell_v1", "execution_verify_v1"]
+    assert all(tool["type"] == "function" and tool["deferLoading"] is False for tool in tools)
+
+
+def test_execution_bridge_returns_mcp_structured_content_to_codex(monkeypatch) -> None:
+    bridge = _MCPDynamicToolBridge(
+        "http://center-backend:8000/api/internal/codex-mcp",
+        "capability-token",
+        allowed_tools=["host.shell.v1"],
+    )
+    monkeypatch.setattr(
+        bridge,
+        "_post",
+        lambda method, params: {
+            "structuredContent": {"stdout": "filesystem usage", "exit_code": 0},
+            "isError": False,
+        },
+    )
+
+    result = bridge.call({"tool": "host_shell_v1", "arguments": {"command": "df -h"}})
+
+    assert result["success"] is True
+    assert "filesystem usage" in result["contentItems"][0]["text"]
 
 
 def test_center_compose_isolates_codex_from_external_network_and_routes_responses_through_center() -> None:

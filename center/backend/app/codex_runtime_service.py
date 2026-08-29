@@ -9,7 +9,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
@@ -148,6 +150,7 @@ class StdioCodexRuntimeExecutor:
             input_text=json.dumps(safe_input, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
             installation_token=installation_token,
             mcp_capability=mcp_capability,
+            allowed_tools=request.allowed_tools,
         )
         if tool_calls < 1:
             raise CodexRuntimeError("Codex 未调用已授权工具", category="required_tool_not_called")
@@ -169,6 +172,7 @@ class StdioCodexRuntimeExecutor:
         input_text: str,
         installation_token: str,
         mcp_capability: str | None = None,
+        allowed_tools: list[str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, int], int, str, str]:
         binary = os.getenv("SMARTOPS_CODEX_BINARY", "codex")
         if shutil.which(binary) is None:
@@ -185,8 +189,18 @@ class StdioCodexRuntimeExecutor:
             environment = os.environ.copy()
             environment["CODEX_HOME"] = str(home)
             environment["SMARTOPS_CODEX_PROVIDER_TOKEN"] = installation_token
+            dynamic_bridge: _MCPDynamicToolBridge | None = None
+            dynamic_tools: list[dict[str, Any]] | None = None
             if mcp_capability is not None:
-                environment["SMARTOPS_MCP_CAPABILITY"] = mcp_capability
+                if not allowed_tools:
+                    raise CodexRuntimeError("Codex 执行缺少授权工具", category="invalid_execution_grant")
+                mcp_url = os.getenv("SMARTOPS_CENTER_MCP_URL", "http://center-backend:8000/api/internal/codex-mcp")
+                dynamic_bridge = _MCPDynamicToolBridge(
+                    mcp_url,
+                    mcp_capability,
+                    allowed_tools=allowed_tools,
+                )
+                dynamic_tools = dynamic_bridge.dynamic_tools()
             args = [
                 binary,
                 "-c",
@@ -202,22 +216,6 @@ class StdioCodexRuntimeExecutor:
                 "-c",
                 "model_providers.smartops.requires_openai_auth=false",
             ]
-            if mcp_capability is not None:
-                mcp_url = os.getenv("SMARTOPS_CENTER_MCP_URL", "http://center-backend:8000/api/internal/codex-mcp")
-                args.extend(
-                    [
-                        "-c",
-                        f"mcp_servers.smartops.url={json.dumps(mcp_url)}",
-                        "-c",
-                        'mcp_servers.smartops.bearer_token_env_var="SMARTOPS_MCP_CAPABILITY"',
-                        "-c",
-                        "mcp_servers.smartops.required=true",
-                        "-c",
-                        'mcp_servers.smartops.default_tools_approval_mode="approve"',
-                        "-c",
-                        "mcp_servers.smartops.tool_timeout_sec=180",
-                    ]
-                )
             args.extend(["app-server", "--stdio"])
             try:
                 process = subprocess.Popen(
@@ -232,24 +230,33 @@ class StdioCodexRuntimeExecutor:
                 )
             except OSError as exc:
                 raise CodexRuntimeError("Codex App Server 启动失败", category="runtime_unavailable") from exc
-            protocol = _AppServerProtocol(process)
+            protocol = _AppServerProtocol(
+                process,
+                server_request_handler=dynamic_bridge.call if dynamic_bridge is not None else None,
+            )
             try:
                 protocol.request(
                     "initialize",
-                    {"clientInfo": {"name": "smartops-center", "title": "SmartOps Center", "version": "0.1.0"}},
+                    {
+                        "clientInfo": {"name": "smartops-center", "title": "SmartOps Center", "version": "0.1.0"},
+                        "capabilities": {"experimentalApi": True},
+                    },
                     timeout=15,
                 )
                 protocol.notify("initialized", {})
+                thread_params: dict[str, Any] = {
+                    "model": os.getenv("SMARTOPS_CODEX_MODEL", "gpt-5.4"),
+                    "cwd": str(workspace),
+                    "sandbox": "read-only",
+                    "approvalPolicy": "never",
+                    "baseInstructions": instructions,
+                    "ephemeral": False,
+                }
+                if dynamic_tools is not None:
+                    thread_params["dynamicTools"] = dynamic_tools
                 thread_result = protocol.request(
                     "thread/start",
-                    {
-                        "model": os.getenv("SMARTOPS_CODEX_MODEL", "gpt-5.4"),
-                        "cwd": str(workspace),
-                        "sandbox": "read-only",
-                        "approvalPolicy": "never",
-                        "baseInstructions": instructions,
-                        "ephemeral": False,
-                    },
+                    thread_params,
                     timeout=20,
                 )
                 thread = thread_result.get("thread")
@@ -278,9 +285,163 @@ class StdioCodexRuntimeExecutor:
                 protocol.close()
 
 
+class _MCPDynamicToolBridge:
+    """Expose grant-scoped MCP tools as direct App Server dynamic tools.
+
+    Codex 0.150.x can defer HTTP MCP tools behind tool search for some model
+    metadata combinations. The bridge keeps MCP as the authoritative registry
+    and executor while presenting only the current ExecutionGrant's tools as
+    non-deferred dynamic tools to the model.
+    """
+
+    def __init__(self, url: str, capability: str, *, allowed_tools: list[str]) -> None:
+        self.url = url
+        self.capability = capability
+        self.allowed_names = tuple(dict.fromkeys(_qualified_to_mcp_name(item) for item in allowed_tools))
+        self.next_id = 1
+
+    def dynamic_tools(self) -> list[dict[str, Any]]:
+        self._post(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "smartops-codex-runtime", "version": "0.1.0"},
+            },
+        )
+        self._notify("notifications/initialized", {})
+        listed = self._post("tools/list", {})
+        raw_tools = listed.get("tools")
+        if not isinstance(raw_tools, list):
+            raise CodexRuntimeError("SmartOps MCP 工具清单无效", category="mcp_protocol_error")
+        by_name = {
+            str(item.get("name")): item
+            for item in raw_tools
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        }
+        if set(by_name) != set(self.allowed_names):
+            raise CodexRuntimeError("SmartOps MCP 工具与执行授权不一致", category="mcp_scope_mismatch")
+        result: list[dict[str, Any]] = []
+        for name in self.allowed_names:
+            item = by_name[name]
+            description = item.get("description")
+            input_schema = item.get("inputSchema")
+            if not isinstance(description, str) or not isinstance(input_schema, dict):
+                raise CodexRuntimeError("SmartOps MCP 工具定义无效", category="mcp_protocol_error")
+            result.append(
+                {
+                    "type": "function",
+                    "name": name,
+                    "description": description,
+                    "inputSchema": input_schema,
+                    "deferLoading": False,
+                }
+            )
+        return result
+
+    def call(self, params: dict[str, Any]) -> dict[str, Any]:
+        tool = params.get("tool")
+        arguments = params.get("arguments")
+        if not isinstance(tool, str) or tool not in self.allowed_names or not isinstance(arguments, dict):
+            return self._failed_result()
+        try:
+            result = self._post("tools/call", {"name": tool, "arguments": arguments})
+            structured = result.get("structuredContent")
+            if structured is not None:
+                text = json.dumps(structured, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            else:
+                content = result.get("content")
+                text = "\n".join(
+                    str(item.get("text"))
+                    for item in content if isinstance(item, dict) and isinstance(item.get("text"), str)
+                ) if isinstance(content, list) else ""
+            if not text:
+                text = "SmartOps 工具未返回可展示结果"
+            assert_no_secret_material(text, path="codex_dynamic_tool_result")
+            return {
+                "contentItems": [{"type": "inputText", "text": text[:65536]}],
+                "success": result.get("isError") is not True,
+            }
+        except Exception:
+            return self._failed_result()
+
+    def _post(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        request_id = self.next_id
+        self.next_id += 1
+        payload = json.dumps(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        request = urllib_request.Request(
+            self.url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.capability}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(request, timeout=190) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
+        except (OSError, urllib_error.URLError, json.JSONDecodeError) as exc:
+            raise CodexRuntimeError("SmartOps MCP 请求失败", category="mcp_unavailable", retryable=True) from exc
+        if not isinstance(response_payload, dict) or response_payload.get("error") is not None:
+            raise CodexRuntimeError("SmartOps MCP 请求被拒绝", category="mcp_request_rejected")
+        result = response_payload.get("result")
+        if not isinstance(result, dict):
+            raise CodexRuntimeError("SmartOps MCP 响应无效", category="mcp_protocol_error")
+        return result
+
+    def _notify(self, method: str, params: dict[str, Any]) -> None:
+        payload = json.dumps(
+            {"jsonrpc": "2.0", "method": method, "params": params},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        request = urllib_request.Request(
+            self.url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.capability}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib_request.urlopen(request, timeout=15):
+                return
+        except urllib_error.HTTPError as exc:
+            if exc.code == 202:
+                return
+            raise CodexRuntimeError("SmartOps MCP 初始化失败", category="mcp_unavailable", retryable=True) from exc
+        except (OSError, urllib_error.URLError) as exc:
+            raise CodexRuntimeError("SmartOps MCP 初始化失败", category="mcp_unavailable", retryable=True) from exc
+
+    @staticmethod
+    def _failed_result() -> dict[str, Any]:
+        return {
+            "contentItems": [{"type": "inputText", "text": "SmartOps MCP 工具调用失败"}],
+            "success": False,
+        }
+
+
+def _qualified_to_mcp_name(qualified_name: str) -> str:
+    return str(qualified_name).replace(".", "_")
+
+
 class _AppServerProtocol:
-    def __init__(self, process: subprocess.Popen[str]) -> None:
+    def __init__(
+        self,
+        process: subprocess.Popen[str],
+        *,
+        server_request_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> None:
         self.process = process
+        self.server_request_handler = server_request_handler
         self.messages: queue.Queue[dict[str, Any]] = queue.Queue()
         self.next_id = 1
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -306,7 +467,7 @@ class _AppServerProtocol:
             message = self._next(deadline)
             if message.get("id") != request_id:
                 if "id" in message and "method" in message:
-                    self._write({"id": message["id"], "error": {"code": -32000, "message": "client request not allowed"}})
+                    self._handle_server_request(message)
                 continue
             if message.get("error") is not None:
                 raise CodexRuntimeError("Codex App Server 请求失败", category="codex_request_failed")
@@ -330,7 +491,7 @@ class _AppServerProtocol:
         while time.monotonic() < deadline:
             message = self._next(deadline)
             if "id" in message and "method" in message:
-                self._write({"id": message["id"], "error": {"code": -32000, "message": "client request not allowed"}})
+                self._handle_server_request(message)
                 continue
             method = message.get("method")
             params = message.get("params")
@@ -347,6 +508,13 @@ class _AppServerProtocol:
                 if isinstance(item, dict) and item.get("type") == "agentMessage" and isinstance(item.get("text"), str):
                     messages.append(item["text"])
                 elif isinstance(item, dict) and item.get("type") == "mcpToolCall" and item.get("status") == "completed":
+                    tool_calls += 1
+                elif (
+                    isinstance(item, dict)
+                    and item.get("type") == "dynamicToolCall"
+                    and item.get("status") == "completed"
+                    and item.get("success") is True
+                ):
                     tool_calls += 1
             elif method == "thread/tokenUsage/updated":
                 token_usage = params.get("tokenUsage")
@@ -370,6 +538,19 @@ class _AppServerProtocol:
                     raise CodexRuntimeError("Codex 结构化输出无效", category="invalid_response")
                 return envelope, usage, tool_calls
         raise CodexRuntimeError("Codex Turn 超时", category="codex_turn_timeout", retryable=True)
+
+    def _handle_server_request(self, message: dict[str, Any]) -> None:
+        request_id = message.get("id")
+        params = message.get("params")
+        if (
+            message.get("method") == "item/tool/call"
+            and self.server_request_handler is not None
+            and isinstance(params, dict)
+        ):
+            result = self.server_request_handler(params)
+            self._write({"id": request_id, "result": result})
+            return
+        self._write({"id": request_id, "error": {"code": -32000, "message": "client request not allowed"}})
 
     def _next(self, deadline: float) -> dict[str, Any]:
         try:
