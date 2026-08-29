@@ -65,6 +65,9 @@ class PhaseContextBuilder:
         )
         if not capabilities:
             raise ExecutionTaskError("当前没有与任务匹配的已注册执行工具", 409)
+        resolved_asset_types = sorted(
+            {str(asset.asset_type) for asset in assets if asset.asset_type}
+        )
 
         context = {
             "execution_task_id": task.execution_task_id,
@@ -111,7 +114,11 @@ class PhaseContextBuilder:
                 {
                     "playbook_id": str(item["tool_name"]),
                     "name": str(item["name"]),
-                    "asset_types": [str(value) for value in (item.get("asset_types") or [])],
+                    "asset_types": (
+                        resolved_asset_types
+                        if "*" in {str(value) for value in (item.get("asset_types") or [])}
+                        else [str(value) for value in (item.get("asset_types") or [])]
+                    ),
                     "risk_level": str(item["risk_level"]),
                     "is_read_only": bool(item.get("is_read_only")),
                 }

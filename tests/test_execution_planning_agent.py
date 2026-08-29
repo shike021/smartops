@@ -290,6 +290,12 @@ def test_unregistered_operation_is_planned_for_codex_agent_instead_of_unsupporte
             item["tool_name"] == "codex.agent.v1"
             for item in planner.calls[0]["context"]["capability_catalog"]
         )
+        legacy_entry = next(
+            item
+            for item in planner.calls[0]["context"]["playbook_catalog"]
+            if item["playbook_id"] == "codex.agent.v1"
+        )
+        assert legacy_entry["asset_types"] == ["host_linux"]
         session.expire_all()
         persisted = session.get(ExecutionTask, record.execution_task_id)
         assert persisted is not None
