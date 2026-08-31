@@ -4,7 +4,7 @@ from datetime import date
 from email.utils import parseaddr
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from center.backend.app.services.collection_jobs import (
@@ -281,8 +281,23 @@ class AssetBatchItem(BaseModel):
     hostname: str
     ip: str
     login_port: int = Field(default=22, ge=1, le=65535)
-    username: str
-    password: str
+    username: str | None = None
+    password: SecretStr | None = None
+    credential_id: str | None = None
+    platform_id: str | None = None
+    node_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_one_credential_source(self) -> AssetBatchItem:
+        saved_credential = bool(self.credential_id and self.credential_id.strip())
+        manual_username = bool(self.username and self.username.strip())
+        manual_password = bool(self.password and self.password.get_secret_value())
+        if saved_credential and (manual_username or manual_password):
+            raise PydanticCustomError("asset_credential", "已有凭据与手工账号密码只能选择一种")
+        if not saved_credential and not (manual_username and manual_password):
+            raise PydanticCustomError("asset_credential", "请输入账号密码或选择已有凭据")
+        return self
 
 
 class AssetBatchCreate(BaseModel):

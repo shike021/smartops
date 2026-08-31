@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Alert,
+  AutoComplete,
   Descriptions,
   Drawer,
   Form,
@@ -77,7 +78,17 @@ type AssetNode = {
   asset_count: number;
 };
 
-type AssetFormValues = Omit<AssetRow, 'asset_id' | 'asset_type' | 'created_at' | 'health_status' | 'platform_id' | 'credential_id' | 'tags'> & { platform_id: string; tags?: string };
+type AssetFormValues = {
+  hostname: string;
+  ip: string;
+  ssh_port: number;
+  platform_id: string;
+  node_id?: string;
+  tags?: string;
+  login_account?: string;
+  credential_id?: string;
+  password?: string;
+};
 type PlatformFormValues = { platform_id: string; name: string; category: string; protocols: string[]; default_port?: number; field_schema?: string; enabled?: boolean };
 type NodeFormValues = { name: string; parent_id?: string };
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
@@ -201,6 +212,15 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
   const [platformForm] = Form.useForm<PlatformFormValues>();
   const [nodeForm] = Form.useForm<NodeFormValues>();
   const readonly = role !== 'system_admin' && role !== 'operations_user';
+  const selectedCredentialId = Form.useWatch('credential_id', assetForm);
+  const credentialOptions = useMemo(() => credentials
+    .filter((credential) => credential.is_active && credential.auth_type === 'password')
+    .map((credential) => ({
+      key: credential.credential_id,
+      value: credential.username,
+      label: `${credential.name}（${credential.username}）`,
+      credentialId: credential.credential_id,
+    })), [credentials]);
 
   const loadStructure = async () => {
     setStructureLoading(true);
@@ -249,10 +269,17 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
     setAssetEditor(asset);
     if (asset === 'new') {
       assetForm.resetFields();
-      assetForm.setFieldsValue({ ssh_port: 22, platform_id: 'host_linux', os_type: 'linux' });
+      assetForm.setFieldsValue({ ssh_port: 22, platform_id: 'host_linux' });
       return;
     }
-    assetForm.setFieldsValue({ ...asset, platform_id: asset.platform_id ?? asset.asset_type, tags: asset.tags.join('，') });
+    assetForm.setFieldsValue({
+      hostname: asset.hostname,
+      ip: asset.ip,
+      ssh_port: asset.ssh_port,
+      platform_id: asset.platform_id ?? asset.asset_type,
+      node_id: asset.node_id ?? undefined,
+      tags: asset.tags.join('，'),
+    });
   }
 
   function openPlatformEditor(platform: AssetPlatform | 'new') {
@@ -361,6 +388,8 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
 
       <Modal
         title={assetEditor === 'new' ? '新增资产' : `编辑资产：${assetEditor?.hostname ?? ''}`}
+        width={720}
+        rootClassName="asset-editor-modal"
         open={Boolean(assetEditor)}
         confirmLoading={working}
         okText="保存"
@@ -377,20 +406,82 @@ export function AssetManagement({ assets, credentials, collectionJobs, collectio
             platform_id: platformId,
             node_id: values.node_id,
             asset_type: platformId,
-            os_type: values.os_type,
             tags: splitTags(values.tags),
           };
-          const result = assetEditor === 'new'
-            ? await mutate('资产已创建', () => request('/api/assets', jsonRequest('POST', body)))
-            : await mutate('资产已更新', () => request(`/api/assets/${assetEditor?.asset_id}`, jsonRequest('PATCH', body)));
+          let result: unknown;
+          if (assetEditor === 'new') {
+            const credentialId = values.credential_id?.trim();
+            const item = {
+              hostname: values.hostname,
+              ip: values.ip,
+              login_port: values.ssh_port,
+              platform_id: platformId,
+              node_id: values.node_id,
+              tags: splitTags(values.tags),
+              ...(credentialId
+                ? { credential_id: credentialId }
+                : { username: values.login_account?.trim(), password: values.password }),
+            };
+            result = await mutate(
+              '资产已保存，正在自动探测登录方式和系统类型',
+              () => request('/api/assets/batch', jsonRequest('POST', { items: [item] })),
+            );
+          } else {
+            result = await mutate('资产已更新', () => request(`/api/assets/${assetEditor?.asset_id}`, jsonRequest('PATCH', body)));
+          }
           if (result !== null) setAssetEditor(null);
         }}>
           <Form.Item name="hostname" label="名称" rules={[{ required: true, message: '请输入资产名称' }]}><Input /></Form.Item>
-          <Form.Item name="ip" label="地址" rules={[{ required: true, message: '请输入地址' }]}><Input placeholder="10.0.0.10" /></Form.Item>
-          <Form.Item name="ssh_port" label="端口" rules={[{ required: true, message: '请输入端口' }]}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
-          <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} onChange={onPlatformChange} /></Form.Item>
-          <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
-          <Form.Item name="os_type" label="系统类型"><Input /></Form.Item>
+          <div className="asset-form-row asset-form-address-row">
+            <Form.Item name="ip" label="地址" rules={[{ required: true, message: '请输入地址' }]}><Input placeholder="10.0.0.10" /></Form.Item>
+            <Form.Item name="ssh_port" label="端口" rules={[{ required: true, message: '请输入端口' }]}><InputNumber min={1} max={65535} className="asset-number-input" /></Form.Item>
+          </div>
+          {assetEditor === 'new' ? <div className="asset-form-row asset-form-credential-row">
+            <Form.Item
+              name="login_account"
+              label="账号 / 已有凭据"
+              rules={[{ required: true, whitespace: true, message: '请输入账号或选择已有凭据' }]}
+              extra="手动输入账号时需填写密码；选择已有凭据时直接使用已保存的密文。"
+            >
+              <AutoComplete
+                options={credentialOptions}
+                placeholder="输入登录账号，或选择已有凭据"
+                filterOption={(inputValue, option) => String(option?.label ?? '').toLocaleLowerCase().includes(inputValue.toLocaleLowerCase())}
+                onSelect={(_value, option) => {
+                  assetForm.setFieldValue('credential_id', option.credentialId);
+                  assetForm.setFieldValue('password', undefined);
+                }}
+                onChange={(value) => {
+                  const currentId = assetForm.getFieldValue('credential_id');
+                  const current = credentials.find((credential) => credential.credential_id === currentId);
+                  if (!current || current.username !== value) assetForm.setFieldValue('credential_id', undefined);
+                }}
+              />
+            </Form.Item>
+            <Form.Item name="credential_id" hidden><Input /></Form.Item>
+            <Form.Item
+              name="password"
+              label="密码"
+              dependencies={['credential_id']}
+              rules={[({ getFieldValue }) => ({
+                validator: async (_, value) => {
+                  if (getFieldValue('credential_id') || (typeof value === 'string' && value.length > 0)) return;
+                  throw new Error('请输入登录密码');
+                },
+              })]}
+            >
+              <Input.Password
+                autoComplete="new-password"
+                disabled={Boolean(selectedCredentialId)}
+                placeholder={selectedCredentialId ? '使用已保存的密文凭据' : '请输入登录密码'}
+              />
+            </Form.Item>
+          </div> : null}
+          <div className="asset-form-row asset-form-catalog-row">
+            <Form.Item name="platform_id" label="资产平台" rules={[{ required: true, message: '请选择资产平台' }]}><Select options={platforms.map((platform) => ({ value: platform.platform_id, label: platform.name, disabled: !platform.enabled }))} onChange={onPlatformChange} /></Form.Item>
+            <Form.Item name="node_id" label="归属节点"><Select allowClear options={nodes.map((node) => ({ value: node.node_id, label: node.path || node.name }))} /></Form.Item>
+          </div>
+          {assetEditor === 'new' ? <Alert className="asset-discovery-note" type="info" showIcon message="系统类型由登录探测自动识别并回填" /> : null}
           <Form.Item name="tags" label="标签"><Input placeholder="生产，Web 服务" /></Form.Item>
         </Form>
       </Modal>

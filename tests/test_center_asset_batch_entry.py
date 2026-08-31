@@ -178,6 +178,103 @@ def test_batch_entry_rejects_invalid_login_port_atomically(batch_client) -> None
     assert published == []
 
 
+def test_single_asset_entry_reuses_existing_password_credential_and_preserves_selected_catalog(batch_client) -> None:
+    client, session_factory, published = batch_client
+    node = client.post(
+        "/api/asset-nodes",
+        json={"node_id": "node_shanghai", "name": "上海", "parent_id": "node_default"},
+    )
+    assert node.status_code == 201
+    credential = client.post(
+        "/api/credentials",
+        json={
+            "name": "共享运维账号",
+            "username": "ops",
+            "auth_type": "password",
+            "secret": {"password": "existing-secret"},
+        },
+    )
+    assert credential.status_code == 201
+
+    response = client.post(
+        "/api/assets/batch",
+        json={
+            "items": [
+                {
+                    "hostname": "路由器一",
+                    "ip": "192.0.2.80",
+                    "login_port": 2222,
+                    "credential_id": credential.json()["credential_id"],
+                    "platform_id": "routeros",
+                    "node_id": "node_shanghai",
+                    "tags": ["边缘", "生产"],
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["created"] == 1
+    assert published == response.json()["discovery_job_ids"]
+    assert "existing-secret" not in response.text
+    with session_factory() as session:
+        assert session.query(Credential).count() == 1
+        asset = session.get(Asset, response.json()["asset_ids"][0])
+        job = session.get(AssetDiscoveryJob, response.json()["discovery_job_ids"][0])
+        binding = session.get(AssetCredentialBinding, job.binding_id)
+        assert asset is not None
+        assert (asset.platform_id, asset.asset_type, asset.node_id, asset.os_type, asset.tags) == (
+            "routeros",
+            "routeros",
+            "node_shanghai",
+            "unknown",
+            ["边缘", "生产"],
+        )
+        assert asset.credential_id is None
+        assert job.credential_id == credential.json()["credential_id"]
+        assert binding.credential_id == credential.json()["credential_id"]
+        assert (binding.protocol, binding.purpose, binding.is_default) == ("discovery", "discovery", False)
+
+
+def test_batch_entry_requires_exactly_one_manual_or_saved_credential_source(batch_client) -> None:
+    client, session_factory, published = batch_client
+    credential = client.post(
+        "/api/credentials",
+        json={
+            "name": "共享运维账号",
+            "username": "ops",
+            "auth_type": "password",
+            "secret": {"password": "existing-secret"},
+        },
+    ).json()
+
+    missing = client.post(
+        "/api/assets/batch",
+        json={"items": [{"hostname": "缺少凭据", "ip": "192.0.2.81"}]},
+    )
+    conflicting = client.post(
+        "/api/assets/batch",
+        json={
+            "items": [
+                {
+                    "hostname": "重复凭据来源",
+                    "ip": "192.0.2.82",
+                    "credential_id": credential["credential_id"],
+                    "username": "root",
+                    "password": "manual-secret",
+                }
+            ]
+        },
+    )
+
+    assert missing.status_code == 422
+    assert conflicting.status_code == 422
+    with session_factory() as session:
+        assert session.query(Asset).count() == 0
+        assert session.query(AssetDiscoveryJob).count() == 0
+    assert published == []
+
+
 class _ProbeAdapter:
     def __init__(self, protocol: str, port: int, result: ProbeResult) -> None:
         self.protocol = protocol

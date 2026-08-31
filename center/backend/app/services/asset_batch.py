@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from center.backend.app.models import Asset, AssetCredentialBinding, AssetDiscoveryJob, AssetNode, Credential
+from center.backend.app.models import Asset, AssetCredentialBinding, AssetDiscoveryJob, AssetNode, AssetPlatform, Credential
 from center.backend.app.schemas import AssetBatchCreate
 from center.backend.app.services.asset_catalog import DEFAULT_NODE_ID, ensure_asset_catalog
 from center.backend.app.services.audit import record_audit
@@ -41,16 +41,16 @@ class AssetBatchRepository:
                 "hostname": item.hostname.strip(),
                 "ip": item.ip.strip(),
                 "login_port": item.login_port,
-                "username": item.username.strip(),
-                "password": item.password,
+                "username": item.username.strip() if item.username else None,
+                "password": item.password.get_secret_value() if item.password else None,
+                "credential_id": item.credential_id.strip() if item.credential_id else None,
+                "platform_id": item.platform_id.strip() if item.platform_id else None,
+                "node_id": item.node_id.strip() if item.node_id else DEFAULT_NODE_ID,
+                "tags": list(item.tags),
             }
             for index, item in enumerate(payload.items, start=1)
         ]
         self._validate(rows, max_assets)
-
-        node = self.session.get(AssetNode, DEFAULT_NODE_ID)
-        if node is None:
-            raise AssetBatchError("默认资产节点不可用", 409)
 
         batch_id = f"batch_{uuid4().hex}"
         asset_ids: list[str] = []
@@ -58,28 +58,32 @@ class AssetBatchRepository:
         try:
             for row in rows:
                 asset_id = f"asset_{uuid4().hex}"
-                credential_id = f"cred_{uuid4().hex}"
+                credential_id = str(row["credential_id"] or f"cred_{uuid4().hex}")
                 binding_id = f"binding_{uuid4().hex}"
                 discovery_job_id = f"adis_{uuid4().hex}"
-                credential = Credential(
-                    credential_id=credential_id,
-                    name=f"{row['hostname']} 登录凭据",
-                    username=row["username"],
-                    auth_type="password",
-                    encrypted_secret=encrypt_credential_secret("password", {"password": row["password"]}),
-                    is_active=True,
-                )
+                credential = self.session.get(Credential, credential_id)
+                created_credential: Credential | None = None
+                if credential is None:
+                    created_credential = Credential(
+                        credential_id=credential_id,
+                        name=f"{row['hostname']} 登录凭据",
+                        username=str(row["username"]),
+                        auth_type="password",
+                        encrypted_secret=encrypt_credential_secret("password", {"password": str(row["password"])}),
+                        is_active=True,
+                    )
+                platform_id = str(row["platform_id"] or "unknown")
                 asset = Asset(
                     asset_id=asset_id,
                     hostname=row["hostname"],
                     ip=row["ip"],
                     ssh_port=row["login_port"],
-                    asset_type="unknown",
-                    platform_id=None,
-                    node_id=node.node_id,
+                    asset_type=platform_id,
+                    platform_id=str(row["platform_id"]) if row["platform_id"] else None,
+                    node_id=str(row["node_id"]),
                     os_type="unknown",
                     credential_id=None,
-                    tags=[],
+                    tags=list(row["tags"]),
                     health_status="unknown",
                 )
                 binding = AssetCredentialBinding(
@@ -102,7 +106,9 @@ class AssetBatchRepository:
                     max_attempts=2,
                     attempt_summary=[],
                 )
-                self.session.add_all([credential, asset, binding, discovery_job])
+                if created_credential is not None:
+                    self.session.add(created_credential)
+                self.session.add_all([asset, binding, discovery_job])
                 asset_ids.append(asset_id)
                 discovery_job_ids.append(discovery_job_id)
             record_audit(
@@ -137,15 +143,30 @@ class AssetBatchRepository:
             row_number = int(row["row_number"])
             hostname = str(row["hostname"])
             address = str(row["ip"])
-            username = str(row["username"])
-            password = str(row["password"])
+            username = str(row["username"] or "")
+            password = str(row["password"] or "")
+            credential_id = str(row["credential_id"] or "")
+            platform_id = str(row["platform_id"] or "")
+            node_id = str(row["node_id"] or "")
             login_port = int(row["login_port"])
             if not hostname:
                 raise AssetBatchError(f"第 {row_number} 行：资产名称不能为空")
-            if not username:
+            if not credential_id and not username:
                 raise AssetBatchError(f"第 {row_number} 行：登录账号不能为空")
-            if not password:
+            if not credential_id and not password:
                 raise AssetBatchError(f"第 {row_number} 行：登录密码不能为空")
+            if credential_id:
+                credential = self.session.get(Credential, credential_id)
+                if credential is None or not credential.is_active:
+                    raise AssetBatchError(f"第 {row_number} 行：已有凭据不存在或已停用")
+                if credential.auth_type != "password":
+                    raise AssetBatchError(f"第 {row_number} 行：自动登录探测当前仅支持密码凭据")
+            if platform_id:
+                platform = self.session.get(AssetPlatform, platform_id)
+                if platform is None or not platform.enabled:
+                    raise AssetBatchError(f"第 {row_number} 行：资产平台不存在或已停用")
+            if not node_id or self.session.get(AssetNode, node_id) is None:
+                raise AssetBatchError(f"第 {row_number} 行：归属节点不存在")
             if not 1 <= login_port <= 65535:
                 raise AssetBatchError(f"第 {row_number} 行：登录端口必须在 1 到 65535 之间")
             try:

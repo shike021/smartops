@@ -717,6 +717,29 @@ body {
   width: 100%;
 }
 
+.asset-form-row {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.asset-form-row .ant-form-item {
+  min-width: 0;
+}
+
+.asset-form-address-row {
+  grid-template-columns: minmax(0, 3fr) minmax(120px, 1fr);
+}
+
+.asset-form-credential-row,
+.asset-form-catalog-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.asset-discovery-note {
+  margin: -2px 0 18px;
+}
+
 .asset-batch-heading,
 .asset-batch-row {
   display: grid;
@@ -1729,6 +1752,13 @@ body {
 }
 
 @media (max-width: 600px) {
+  .asset-form-address-row,
+  .asset-form-credential-row,
+  .asset-form-catalog-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
   .execution-chat-thread {
     padding: 24px 14px;
   }
