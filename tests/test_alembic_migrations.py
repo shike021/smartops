@@ -127,6 +127,41 @@ def test_asset_login_discovery_migration_is_linear_and_reversible(tmp_path: Path
     assert "asset_endpoints" not in downgraded.get_table_names()
 
 
+def test_firewall_ssh_migration_updates_existing_builtin_platform(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'firewall-ssh.db'}"
+    _upgrade_center_revision(database_url, "f9c2e7b4a105")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO asset_platforms "
+                "(platform_id, name, category, protocols, default_port, field_schema, "
+                "capability_level, builtin, enabled, created_at, updated_at) VALUES "
+                "('firewall', '防火墙', 'network', '[\"SNMP\"]', 161, '{}', "
+                "'managed', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+
+    _upgrade("center", database_url)
+
+    with engine.connect() as connection:
+        protocols = connection.scalar(
+            text("SELECT protocols FROM asset_platforms WHERE platform_id = 'firewall'")
+        )
+        assert protocols is not None
+        assert '"SNMP"' in protocols
+        assert '"SSH"' in protocols
+
+    _downgrade_center_revision(database_url, "f9c2e7b4a105")
+    with engine.connect() as connection:
+        protocols = connection.scalar(
+            text("SELECT protocols FROM asset_platforms WHERE platform_id = 'firewall'")
+        )
+        assert protocols is not None
+        assert '"SNMP"' in protocols
+        assert '"SSH"' not in protocols
+
+
 def test_diagnosis_supervisor_migration_upgrades_and_downgrades(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'diagnosis-supervisor.db'}"
     _upgrade_center_revision(database_url, "a6c2e7f9d401")

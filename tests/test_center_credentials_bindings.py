@@ -296,6 +296,32 @@ def test_platform_without_declared_protocol_rejects_credential_binding(center_cl
     assert "不支持该协议" in bound.json()["detail"]
 
 
+def test_builtin_firewall_accepts_ssh_password_credential_binding(center_client) -> None:
+    client, _ = center_client
+    asset_id = client.post(
+        "/api/assets",
+        json={"hostname": "managed-firewall", "ip": "10.0.0.36", "platform_id": "firewall"},
+    ).json()["asset_id"]
+    credential_id = client.post(
+        "/api/credentials",
+        json={
+            "name": "firewall ssh",
+            "username": "admin",
+            "auth_type": "password",
+            "secret": {"password": "firewall-binding-secret"},
+        },
+    ).json()["credential_id"]
+
+    bound = client.post(
+        f"/api/assets/{asset_id}/credential-bindings",
+        json={"credential_id": credential_id, "protocol": "ssh", "purpose": "default", "is_default": True},
+    )
+
+    assert bound.status_code == 201
+    assert bound.json()["protocol"] == "ssh"
+    assert bound.json()["is_default"] is True
+
+
 def test_asset_delete_is_rejected_when_any_credential_binding_exists(center_client) -> None:
     client, _ = center_client
     credential_id = client.post(

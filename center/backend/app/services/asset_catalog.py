@@ -202,7 +202,7 @@ BUILTIN_PLATFORMS = (
         "platform_id": "firewall",
         "name": "防火墙",
         "category": "network",
-        "protocols": ["SNMP"],
+        "protocols": ["SNMP", "SSH"],
         "default_port": 161,
         "field_schema": {},
         "capability_level": "managed",

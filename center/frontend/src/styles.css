@@ -727,11 +727,11 @@ body {
   min-width: 0;
 }
 
-.asset-form-address-row {
+.asset-form-address-row,
+.asset-form-credential-row {
   grid-template-columns: minmax(0, 3fr) minmax(120px, 1fr);
 }
 
-.asset-form-credential-row,
 .asset-form-catalog-row {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }

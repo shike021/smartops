@@ -19,6 +19,7 @@ def test_asset_platform_catalog_contains_common_operations_assets() -> None:
     assert items["mysql"].default_port == 3306
     assert items["network_device"].protocols == ["SNMP"]
     assert items["network_device"].default_port == 161
+    assert items["firewall"].protocols == ["SNMP", "SSH"]
     assert items["windows_server"].capability_level == "managed"
     assert items["nginx"].capability_level == "execution"
     assert items["routeros"].protocols == ["SSH", "ROUTEROS_API_TLS"]

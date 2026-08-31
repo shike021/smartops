@@ -1670,6 +1670,7 @@ def test_asset_create_form_uses_bindings_instead_of_the_legacy_credential_field(
 
 def test_asset_create_form_uses_compact_discovery_onboarding_layout() -> None:
     source = (ROOT / "center/frontend/src/assets/AssetManagement.tsx").read_text()
+    styles = (ROOT / "center/frontend/src/styles.css").read_text()
 
     for required in (
         'className="asset-form-row asset-form-address-row"',
@@ -1684,6 +1685,12 @@ def test_asset_create_form_uses_compact_discovery_onboarding_layout() -> None:
     ):
         assert required in source
     assert '<Form.Item name="os_type" label="系统类型">' not in source
+    assert (
+        ".asset-form-address-row,\n"
+        ".asset-form-credential-row {\n"
+        "  grid-template-columns: minmax(0, 3fr) minmax(120px, 1fr);\n"
+        "}"
+    ) in styles
 
 
 def test_cloud_ui_visual_baseline_is_product_grade() -> None:
