@@ -225,6 +225,24 @@ body {
   margin-bottom: 14px;
 }
 
+.content-execution {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.content-execution > .top-alert {
+  flex: 0 0 auto;
+}
+
+@media (min-width: 901px) {
+  .content-execution {
+    height: calc(100dvh - 64px);
+  }
+}
+
 .page-actions {
   display: flex;
   justify-content: flex-end;
@@ -1070,17 +1088,27 @@ body {
 .execution-chat-shell {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
-  min-height: calc(100vh - 114px);
+  height: calc(100dvh - 114px);
+  min-height: 0;
   overflow: hidden;
   border: 1px solid var(--ops-border);
   border-radius: 10px;
   background: rgba(7, 12, 23, 0.76);
 }
 
+.content-execution .execution-chat-shell {
+  height: auto;
+  max-height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
 .execution-chat-history {
   display: flex;
   min-width: 0;
+  min-height: 0;
   flex-direction: column;
+  overflow: hidden;
   border-right: 1px solid var(--ops-divider);
   background: rgba(9, 17, 31, 0.92);
 }
@@ -1105,7 +1133,11 @@ body {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0 8px 12px;
+  scrollbar-color: rgba(148, 197, 255, 0.32) transparent;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
 }
 
 .execution-history-item {
@@ -1166,6 +1198,7 @@ body {
   min-width: 0;
   min-height: 0;
   flex-direction: column;
+  overflow: hidden;
   background:
     radial-gradient(circle at 50% 0%, rgba(38, 91, 153, 0.09), transparent 40%),
     #080f1d;
@@ -1175,8 +1208,25 @@ body {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 36px clamp(24px, 7vw, 96px) 28px;
   scroll-behavior: smooth;
+  scrollbar-color: rgba(148, 197, 255, 0.32) transparent;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+.execution-history-list::-webkit-scrollbar,
+.execution-chat-thread::-webkit-scrollbar {
+  width: 8px;
+}
+
+.execution-history-list::-webkit-scrollbar-thumb,
+.execution-chat-thread::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(148, 197, 255, 0.32);
+  background-clip: padding-box;
 }
 
 .execution-chat-empty {
@@ -1583,6 +1633,7 @@ body {
 
 .execution-chat-composer {
   width: min(860px, calc(100% - 40px));
+  flex: 0 0 auto;
   margin: 0 auto 20px;
   padding: 10px 12px 9px;
   border: 1px solid rgba(148, 197, 255, 0.28);
@@ -1642,9 +1693,13 @@ body {
 }
 
 @media (max-width: 900px) {
-  .execution-chat-shell {
+  .execution-chat-shell,
+  .content-execution .execution-chat-shell {
     grid-template-columns: minmax(0, 1fr);
-    min-height: 760px;
+    height: 760px;
+    max-height: none;
+    min-height: 0;
+    flex: 0 0 760px;
   }
 
   .execution-chat-history {

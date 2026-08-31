@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { AutoComplete, Button, Form, Input, Tag } from 'antd';
 import { Bot, Check, Plus, RefreshCw, Send, UserRound, X } from 'lucide-react';
 import type { AssetRow } from '../assets/AssetManagement';
@@ -27,6 +27,7 @@ export type ExecutionTaskRow = {
   active_plan_id?: string | null;
   last_event_sequence?: number;
   failure_category?: string | null;
+  version?: number;
 };
 
 type ExecutionEvent = {
@@ -179,7 +180,8 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const firstLoad = useRef(true);
-  const threadEnd = useRef<HTMLDivElement | null>(null);
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const shouldStickToBottom = useRef(true);
   const streamRef = useRef<EventSource | null>(null);
 
   const loadConversationData = async (silent = false) => {
@@ -228,8 +230,28 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
   const selectedStatus = selectedTask ? taskRuntimeStatus(selectedTask, approvalRows, actionRows) : null;
 
   useEffect(() => {
-    threadEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [selectedTaskId, selectedStatus, error]);
+    shouldStickToBottom.current = true;
+    const frame = window.requestAnimationFrame(() => {
+      const thread = threadScrollRef.current;
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedTaskId]);
+
+  useEffect(() => {
+    if (!shouldStickToBottom.current) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      const thread = threadScrollRef.current;
+      thread?.scrollTo({ top: thread.scrollHeight, behavior: 'smooth' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [detail?.actions.length, detail?.task.version, error, events.length, generating, selectedStatus]);
+
+  const handleThreadScroll = (event: UIEvent<HTMLDivElement>) => {
+    const thread = event.currentTarget;
+    const distanceFromBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+    shouldStickToBottom.current = distanceFromBottom <= 80;
+  };
 
   useEffect(() => {
     streamRef.current?.close();
@@ -401,7 +423,12 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
     </aside>
 
     <section className="execution-chat-main">
-      <div className="execution-chat-thread" aria-live="polite">
+      <div
+        ref={threadScrollRef}
+        className="execution-chat-thread"
+        aria-live="polite"
+        onScroll={handleThreadScroll}
+      >
         {selectedTask ? <>
           <UserMessage task={selectedTask} />
           <ExecutionTimeline events={events} />
@@ -450,7 +477,7 @@ export function ExecutionCenter({ assets, approvals, actionRuns, role, loading, 
             <div className="execution-thinking"><i /><i /><i /> 正在分析任务并匹配执行能力</div>
           </div>
         </div> : null}
-        <div ref={threadEnd} />
+        <div />
       </div>
 
       <Form form={form} className="execution-chat-composer" onFinish={submitTask}>

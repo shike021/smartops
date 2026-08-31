@@ -1147,6 +1147,34 @@ def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
     assert "title={generatedTask ? '任务已生成' : '新建任务'}" not in source
 
 
+def test_center_execution_center_keeps_history_thread_and_composer_in_a_fixed_viewport() -> None:
+    main = (ROOT / "center/frontend/src/main.tsx").read_text()
+    source = (ROOT / "center/frontend/src/execution/ExecutionCenter.tsx").read_text()
+    styles = (ROOT / "center/frontend/src/styles.css").read_text()
+
+    for required in (
+        "content-execution",
+        "threadScrollRef",
+        "shouldStickToBottom",
+        "handleThreadScroll",
+        "ref={threadScrollRef}",
+        "onScroll={handleThreadScroll}",
+    ):
+        assert required in main + source
+
+    for required in (
+        ".content-execution {",
+        "height: calc(100dvh - 64px);",
+        ".content-execution .execution-chat-shell {",
+        ".execution-chat-history {",
+        ".execution-chat-main {",
+        ".execution-chat-composer {",
+        "overflow: hidden;",
+        "flex: 0 0 auto;",
+    ):
+        assert required in styles
+
+
 def test_center_user_management_is_a_real_role_aware_feature_page() -> None:
     main = (ROOT / "center/frontend/src/main.tsx").read_text()
     page_path = ROOT / "center/frontend/src/users/UserManagement.tsx"

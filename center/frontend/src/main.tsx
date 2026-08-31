@@ -564,7 +564,7 @@ function App() {
               </Space>
             </div>
           </Layout.Header>
-          <Layout.Content className="content">
+          <Layout.Content className={`content${activeSection === 'execution' ? ' content-execution' : ''}`}>
             {currentUser.role === 'operations_user' ? <Alert className="top-alert" type="info" showIcon message="当前为运维人员" description="可以管理日常资产、运行巡检、分析事件并发起审批；系统管理和审批决定由系统管理员处理。" /> : null}
             {error ? <Alert className="top-alert" type="warning" showIcon closable message="操作提示" description={error} onClose={() => setError(null)} /> : null}
             {notice ? <Alert className="top-alert" type="success" showIcon closable message={notice} onClose={() => setNotice(null)} /> : null}
