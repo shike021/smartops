@@ -37,10 +37,19 @@ from center.backend.app.schemas import ApprovalRequestCreate
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.execution_workflow import ExecutionWorkflowRepository
 from center.backend.app.services.incidents import ApprovalRepository
+from center.backend.app.services.risk_policies import (
+    DEFAULT_POLICY_HASH,
+    DEFAULT_POLICY_VERSION,
+    RiskPolicySnapshot,
+    active_policy_snapshot,
+    default_policy_snapshot,
+    level_policy,
+    policy_snapshot_by_hash,
+)
 
 
 RISK_ORDER = {"R0": 0, "R1": 1, "R2": 2, "R3": 3}
-POLICY_VERSION = "execution-risk-v1"
+POLICY_VERSION = DEFAULT_POLICY_VERSION
 POLICY_DOCUMENT = {
     "risk_order": ["R0", "R1", "R2", "R3"],
     "r0": "auto_authorize_read_only",
@@ -48,7 +57,7 @@ POLICY_DOCUMENT = {
     "r2": "system_admin_approval_required",
     "r3": "blocked",
 }
-POLICY_HASH = sha256_hex(canonical_json(POLICY_DOCUMENT))
+POLICY_HASH = DEFAULT_POLICY_HASH
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,13 @@ class RiskPolicyResult:
 
 
 class RiskPolicyEngine:
+    def __init__(self, snapshot: RiskPolicySnapshot | None = None) -> None:
+        self.snapshot = snapshot or default_policy_snapshot()
+
+    @classmethod
+    def from_session(cls, session: Session) -> RiskPolicyEngine:
+        return cls(active_policy_snapshot(session))
+
     def assess(
         self,
         *,
@@ -70,6 +86,7 @@ class RiskPolicyEngine:
         command_policy_risk: str,
         asset_criticality_risk: str,
         actor_permission_risk: str,
+        asset_count: int = 1,
     ) -> RiskPolicyResult:
         registered_risk = capability_risk or playbook_risk
         if registered_risk is None:
@@ -85,12 +102,24 @@ class RiskPolicyEngine:
         if any(value not in RISK_ORDER for value in factors.values()):
             raise ValueError("risk policy received an unknown risk level")
         effective = max(factors.values(), key=RISK_ORDER.__getitem__)
+        effective = self._apply_asset_scope(effective, asset_count)
         return RiskPolicyResult(
             effective_risk=effective,
             factors=factors,
-            policy_version=POLICY_VERSION,
-            policy_hash=POLICY_HASH,
+            policy_version=self.snapshot.version,
+            policy_hash=self.snapshot.policy_hash,
         )
+
+    def _apply_asset_scope(self, effective_risk: str, asset_count: int) -> str:
+        if asset_count < 1:
+            raise ValueError("risk policy requires at least one target asset")
+        level = effective_risk
+        while level != "R3":
+            configured = level_policy(self.snapshot.document, level)
+            if asset_count <= int(configured["max_assets"]):
+                return level
+            level = f"R{RISK_ORDER[level] + 1}"
+        return "R3"
 
 
 class ExecutionRiskApprovalAgent:
@@ -200,13 +229,14 @@ class ExecutionRiskApprovalAgent:
                 else capability_risk
             )
         command_policy_risk = "R0" if plan.required_privilege == "read" else capability_risk
-        policy = RiskPolicyEngine().assess(
+        policy = RiskPolicyEngine.from_session(self.session).assess(
             suggested_risk=proposal.suggested_risk,
             tool_risk=tool_risk,
             capability_risk=capability_risk,
             command_policy_risk=command_policy_risk,
             asset_criticality_risk="R0",
             actor_permission_risk="R0",
+            asset_count=len(plan.asset_ids),
         )
         assessment = RiskAssessment(
             risk_assessment_id=f"risk_{uuid4().hex}",
@@ -701,6 +731,8 @@ def issue_execution_grant(
     approval: ApprovalRequest | None = None,
 ) -> ExecutionGrant:
     now = datetime.now(timezone.utc)
+    policy = policy_snapshot_by_hash(session, assessment.policy_hash)
+    limits = level_policy(policy.document, assessment.effective_risk)
     tool_names = sorted({str(item["tool_name"]) for item in (plan.tool_intents or [])})
     codex_agent_execution = is_codex_agent_tool(record.capability_id)
     if codex_agent_execution:
@@ -719,6 +751,9 @@ def issue_execution_grant(
     else:
         allowed_paths = []
         allowed_commands = []
+    default_max_tool_calls = 16 if codex_agent_execution else 1 if record.capability_id else 4
+    max_tool_calls = min(default_max_tool_calls, int(limits["max_tool_calls"]))
+    grant_ttl_minutes = min(15, int(limits["grant_ttl_minutes"]))
     payload = {
         "execution_task_id": record.execution_task_id,
         "plan_id": plan.plan_id,
@@ -730,7 +765,7 @@ def issue_execution_grant(
         "allowed_paths": allowed_paths,
         "allowed_network_targets": network_targets,
         "max_privilege": plan.required_privilege,
-        "max_tool_calls": 16 if codex_agent_execution else 1 if record.capability_id else 4,
+        "max_tool_calls": max_tool_calls,
         "timeout_seconds": 300,
         "issued_by": issued_by,
         "approval_request_id": approval.approval_request_id if approval else None,
@@ -754,9 +789,9 @@ def issue_execution_grant(
         allowed_paths=allowed_paths,
         allowed_network_targets=network_targets,
         max_privilege=plan.required_privilege,
-        max_tool_calls=16 if codex_agent_execution else 1 if record.capability_id else 4,
+        max_tool_calls=max_tool_calls,
         timeout_seconds=300,
-        expires_at=now + timedelta(minutes=15),
+        expires_at=now + timedelta(minutes=grant_ttl_minutes),
         issued_by=issued_by,
         approval_request_id=approval.approval_request_id if approval else None,
         grant_hash=grant_hash,

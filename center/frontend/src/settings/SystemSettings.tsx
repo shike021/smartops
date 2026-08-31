@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Alert, Button, Descriptions, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Descriptions, Space, Tabs, Tag, Typography } from 'antd';
 import { RefreshCcw, ShieldCheck } from 'lucide-react';
+import { RiskPolicySettings } from './RiskPolicySettings';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 
@@ -43,8 +44,8 @@ export function SystemSettings({ config, role, roleLabel, working, request, runA
     if (result) setTestResult(result as AIConfigStatus);
   }
 
-  return (
-    <section className="system-settings" aria-label="系统设置">
+  const baseSettings = (
+    <section className="system-settings" aria-label="基础设置">
       <div className="settings-section">
         <div className="settings-heading">
           <div>
@@ -96,5 +97,16 @@ export function SystemSettings({ config, role, roleLabel, working, request, runA
         </Space>
       </div>
     </section>
+  );
+
+  return (
+    <Tabs
+      className="system-settings-tabs"
+      defaultActiveKey="base"
+      items={[
+        { key: 'base', label: '基础设置', children: baseSettings },
+        { key: 'risk', label: '风险策略', children: <RiskPolicySettings working={working} request={request} runAction={runAction} /> },
+      ]}
+    />
   );
 }

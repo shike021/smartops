@@ -1110,6 +1110,17 @@ def test_center_navigation_matches_product_information_architecture() -> None:
     assert (ROOT / "center/frontend/src/settings/SystemSettings.tsx").exists()
 
 
+def test_center_risk_policy_settings_frontend_exists() -> None:
+    source = (ROOT / "center/frontend/src/settings/RiskPolicySettings.tsx").read_text()
+    assert "风险等级" in source
+    assert "判定规则" in source
+    assert "审批矩阵" in source
+    assert "工具权限" in source
+    assert "策略模拟" in source
+    assert "/api/settings/risk-policy/draft" in source
+    assert "/api/settings/risk-policy/publish" in source
+
+
 def test_center_execution_center_exposes_ai_planned_task_creation() -> None:
     main = (ROOT / "center/frontend/src/main.tsx").read_text()
     page_path = ROOT / "center/frontend/src/execution/ExecutionCenter.tsx"

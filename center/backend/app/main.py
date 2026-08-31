@@ -98,6 +98,8 @@ from center.backend.app.schemas import (
     SMTPConfigurationUpdate,
     SMTPTestRequest,
     NotificationPoliciesUpdate,
+    RiskPolicyDraftUpdate,
+    RiskPolicySimulationRequest,
     UserCreate,
     UserPasswordReset,
     UserUpdate,
@@ -172,6 +174,7 @@ from center.backend.app.services.responses_relay import (
 from center.backend.app.services.audit import audit_log_to_dict, record_audit
 from center.backend.app.services.operations import OperationFilters, OperationRepository, operations_csv
 from center.backend.app.services.reports import WeeklyReportRepository, weekly_report_to_dict
+from center.backend.app.services.risk_policies import RiskPolicyError, RiskPolicyRepository
 from center.backend.app.services.smtp_notifications import SMTPNotificationError, SMTPNotificationRepository, delivery_to_dict, policies_to_dict, smtp_configuration_to_dict, smtp_password, test_smtp_configuration
 from center.backend.app.services.users import UserManagementError, UserRepository, user_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
@@ -222,7 +225,7 @@ def get_asset_discovery_enqueuer() -> Callable[[str], None]:
 def _require_system_admin(request: Request, session: Session) -> None:
     actor = current_user(request, session)
     if actor.role != "system_admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前账号无权管理消息接入")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前账号无权执行系统管理操作")
 
 
 def _verify_im_bridge_token(authorization: str | None) -> None:
@@ -371,6 +374,10 @@ def _raise_user_error(exc: UserManagementError) -> None:
     raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+def _raise_risk_policy_error(exc: RiskPolicyError) -> None:
+    raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 @app.get("/api/users")
 def list_users(request: Request, session: Session = Depends(get_session)) -> dict[str, list[dict[str, object]]]:
     repository = _user_repository(request, session)
@@ -415,6 +422,70 @@ def delete_user(user_id: int, request: Request, session: Session = Depends(get_s
     except UserManagementError as exc:
         _raise_user_error(exc)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/settings/risk-policy")
+def get_risk_policy_settings(request: Request, session: Session = Depends(get_session)) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    return RiskPolicyRepository(session).response()
+
+
+@app.put("/api/settings/risk-policy/draft")
+def save_risk_policy_draft(
+    payload: RiskPolicyDraftUpdate,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    actor = current_user(request, session)
+    try:
+        return RiskPolicyRepository(session).save_draft(payload, actor.id)
+    except RiskPolicyError as exc:
+        _raise_risk_policy_error(exc)
+
+
+@app.post("/api/settings/risk-policy/publish")
+def publish_risk_policy(request: Request, session: Session = Depends(get_session)) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    actor = current_user(request, session)
+    try:
+        return RiskPolicyRepository(session).publish(actor.id)
+    except RiskPolicyError as exc:
+        _raise_risk_policy_error(exc)
+
+
+@app.post("/api/settings/risk-policy/simulate")
+def simulate_risk_policy(
+    payload: RiskPolicySimulationRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_system_admin(request, session)
+    from center.backend.app.agents.execution_risk import RiskPolicyEngine
+
+    snapshot = RiskPolicyRepository(session).simulation_snapshot(payload.use_draft)
+    result = RiskPolicyEngine(snapshot).assess(
+        suggested_risk=payload.suggested_risk,
+        tool_risk=payload.tool_risk,
+        capability_risk=payload.tool_risk,
+        command_policy_risk=payload.command_policy_risk,
+        asset_criticality_risk=payload.asset_criticality_risk,
+        actor_permission_risk=payload.actor_permission_risk,
+        asset_count=payload.asset_count,
+    )
+    decisions = {
+        "R0": "自动授权执行",
+        "R1": "运维人员或系统管理员审批",
+        "R2": "系统管理员审批",
+        "R3": "禁止在线执行",
+    }
+    return {
+        "effective_risk": result.effective_risk,
+        "decision": decisions[result.effective_risk],
+        "factors": result.factors,
+        "policy_version": result.policy_version,
+        "policy_hash": result.policy_hash,
+    }
 
 
 @app.post("/api/license/activate", response_model=LicenseStatusResponse)

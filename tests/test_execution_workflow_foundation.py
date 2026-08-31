@@ -246,7 +246,7 @@ def test_execution_workflow_migration_creates_tables_links_and_single_head(tmp_p
     )
 
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_current_head() == "a7d4c2e9b106"
+    assert scripts.get_current_head() == "b8e2d4f6a901"
     assert len(scripts.get_heads()) == 1
 
     assert ExecutionPlanSnapshot.__tablename__ in inspector.get_table_names()

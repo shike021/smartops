@@ -63,6 +63,36 @@ class UserPasswordReset(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+RiskPolicyLevel = Literal["R0", "R1", "R2", "R3", "R4"]
+ExecutionRiskLevel = Literal["R0", "R1", "R2", "R3"]
+
+
+class RiskLevelPolicyUpdate(BaseModel):
+    level: RiskPolicyLevel
+    name: str = Field(min_length=2, max_length=32)
+    description: str = Field(min_length=4, max_length=240)
+    execution_mode: Literal["auto", "approval", "blocked", "offline"]
+    approval_role: Literal["none", "operations_user", "system_admin", "dual_control", "offline"]
+    max_assets: int = Field(ge=0, le=50)
+    max_tool_calls: int = Field(ge=0, le=16)
+    grant_ttl_minutes: int = Field(ge=0, le=15)
+    max_privilege: Literal["none", "read", "controlled_write", "privileged"]
+
+
+class RiskPolicyDraftUpdate(BaseModel):
+    levels: list[RiskLevelPolicyUpdate] = Field(min_length=5, max_length=5)
+
+
+class RiskPolicySimulationRequest(BaseModel):
+    suggested_risk: ExecutionRiskLevel
+    tool_risk: ExecutionRiskLevel
+    command_policy_risk: ExecutionRiskLevel
+    asset_criticality_risk: ExecutionRiskLevel
+    actor_permission_risk: ExecutionRiskLevel
+    asset_count: int = Field(ge=1, le=1000)
+    use_draft: bool = False
+
+
 class WeeklyReportRunRequest(BaseModel):
     target_date: date | None = None
 

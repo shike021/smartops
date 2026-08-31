@@ -820,6 +820,46 @@ class RiskAssessment(Base):
     )
 
 
+class RiskPolicyVersion(Base):
+    __tablename__ = "risk_policy_versions"
+    __table_args__ = (
+        Index(
+            "uq_risk_policy_versions_one_draft",
+            "status",
+            unique=True,
+            postgresql_where=text("status = 'draft'"),
+            sqlite_where=text("status = 'draft'"),
+        ),
+        Index(
+            "uq_risk_policy_versions_one_published",
+            "status",
+            unique=True,
+            postgresql_where=text("status = 'published'"),
+            sqlite_where=text("status = 'published'"),
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'published', 'superseded')",
+            name="ck_risk_policy_versions_status",
+        ),
+        CheckConstraint("version_number >= 2", name="ck_risk_policy_versions_version_number"),
+    )
+
+    policy_version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    document: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    policy_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
+    published_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_agent_utcnow, onupdate=_agent_utcnow
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class ExecutionGrant(Base):
     __tablename__ = "execution_grants"
     __table_args__ = (
