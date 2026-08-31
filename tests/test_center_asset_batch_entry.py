@@ -11,14 +11,23 @@ from sqlalchemy.orm import Session
 
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import create_sqlite_memory_session_factory, get_session, initialize_database
-from center.backend.app.main import app
-from center.backend.app.models import Asset, AssetCredentialBinding, Credential, SystemAuditLog
+from center.backend.app.main import app, get_asset_discovery_enqueuer
+from center.backend.app.models import (
+    Asset,
+    AssetCredentialBinding,
+    AssetDiscoveryJob,
+    AssetEndpoint,
+    Credential,
+    SystemAuditLog,
+)
+from center.backend.app.scheduler.asset_discovery import dispatch_asset_discovery_jobs
+from center.backend.app.services.asset_discovery import ProbeResult, run_asset_discovery_job
 from center.backend.app.services.credentials import open_credential_secret
 from center.backend.app.state import state
 
 
 @pytest.fixture
-def batch_client() -> Iterator[tuple[TestClient, object]]:
+def batch_client() -> Iterator[tuple[TestClient, object, list[str]]]:
     engine, session_factory = create_sqlite_memory_session_factory()
     initialize_database(engine)
 
@@ -41,42 +50,49 @@ def batch_client() -> Iterator[tuple[TestClient, object]]:
         grace_period_days=7,
     )
     state.last_heartbeat_at = now
+    published: list[str] = []
     app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_asset_discovery_enqueuer] = lambda: published.append
     try:
-        yield TestClient(app), session_factory
+        yield TestClient(app), session_factory, published
     finally:
         app.dependency_overrides.clear()
         state.license_claims, state.last_heartbeat_at = previous_claims, previous_heartbeat
 
 
-def _items() -> list[dict[str, str]]:
+def _items() -> list[dict[str, object]]:
     return [
-        {"hostname": "应用服务器一", "ip": "192.0.2.11", "username": "ops", "password": "batch-password-one"},
-        {"hostname": "应用服务器二", "ip": "192.0.2.12", "username": "root", "password": "batch-password-two"},
+        {"hostname": "应用服务器一", "ip": "192.0.2.11", "login_port": 2222, "username": "ops", "password": "batch-password-one"},
+        {"hostname": "应用服务器二", "ip": "192.0.2.12", "login_port": 22, "username": "root", "password": "batch-password-two"},
     ]
 
 
-def test_batch_entry_atomically_creates_assets_encrypted_credentials_and_default_bindings(batch_client) -> None:
-    client, session_factory = batch_client
+def test_batch_entry_atomically_creates_assets_encrypted_credentials_and_discovery_jobs(batch_client) -> None:
+    client, session_factory, published = batch_client
 
     response = client.post("/api/assets/batch", json={"items": _items()})
 
     assert response.status_code == 201, response.text
     assert response.json()["created"] == 2
     assert len(response.json()["asset_ids"]) == 2
+    assert len(response.json()["discovery_job_ids"]) == 2
+    assert response.json()["batch_id"].startswith("batch_")
+    assert sorted(published) == sorted(response.json()["discovery_job_ids"])
     assert "password" not in response.text.lower()
     assert "batch-password" not in response.text
     with session_factory() as session:
         assets = list(session.scalars(select(Asset).order_by(Asset.hostname)))
         credentials = list(session.scalars(select(Credential).order_by(Credential.username)))
         bindings = list(session.scalars(select(AssetCredentialBinding).order_by(AssetCredentialBinding.asset_id)))
+        jobs = list(session.scalars(select(AssetDiscoveryJob).order_by(AssetDiscoveryJob.asset_id)))
         assert [(item.hostname, item.ip, item.asset_type, item.ssh_port) for item in assets] == [
-            ("应用服务器一", "192.0.2.11", "host_linux", 22),
-            ("应用服务器二", "192.0.2.12", "host_linux", 22),
+            ("应用服务器一", "192.0.2.11", "unknown", 2222),
+            ("应用服务器二", "192.0.2.12", "unknown", 22),
         ]
         assert [(item.username, item.auth_type) for item in credentials] == [("ops", "password"), ("root", "password")]
-        assert all(binding.protocol == "ssh" and binding.is_default for binding in bindings)
-        assert all(asset.credential_id for asset in assets)
+        assert all(binding.protocol == "discovery" and binding.purpose == "discovery" and not binding.is_default for binding in bindings)
+        assert all(asset.credential_id is None for asset in assets)
+        assert sorted((item.requested_port, item.status, item.attempts) for item in jobs) == [(22, "queued", 0), (2222, "queued", 0)]
         plaintexts = [open_credential_secret(item)["secret"]["password"] for item in credentials]
         assert sorted(plaintexts) == ["batch-password-one", "batch-password-two"]
         assert all("batch-password" not in item.encrypted_secret for item in credentials)
@@ -94,7 +110,7 @@ def test_batch_entry_atomically_creates_assets_encrypted_credentials_and_default
     ],
 )
 def test_batch_entry_rejects_invalid_rows_without_partial_writes(batch_client, items, expected) -> None:
-    client, session_factory = batch_client
+    client, session_factory, published = batch_client
 
     response = client.post("/api/assets/batch", json={"items": items})
 
@@ -104,10 +120,12 @@ def test_batch_entry_rejects_invalid_rows_without_partial_writes(batch_client, i
         assert session.query(Asset).count() == 0
         assert session.query(Credential).count() == 0
         assert session.query(AssetCredentialBinding).count() == 0
+        assert session.query(AssetDiscoveryJob).count() == 0
+    assert published == []
 
 
 def test_batch_entry_rejects_database_duplicates_and_license_overflow_atomically(batch_client) -> None:
-    client, session_factory = batch_client
+    client, session_factory, _ = batch_client
     first = client.post("/api/assets", json={"hostname": "已有资产", "ip": "192.0.2.10", "platform_id": "host_linux"})
     assert first.status_code == 201
 
@@ -128,7 +146,7 @@ def test_batch_entry_rejects_database_duplicates_and_license_overflow_atomically
 
 
 def test_batch_entry_schema_limits_rows_and_never_echoes_passwords(batch_client) -> None:
-    client, _ = batch_client
+    client, _, _ = batch_client
 
     empty = client.post("/api/assets/batch", json={"items": []})
     too_many = client.post("/api/assets/batch", json={"items": [
@@ -142,3 +160,147 @@ def test_batch_entry_schema_limits_rows_and_never_echoes_passwords(batch_client)
     assert "/api/assets/batch" in schema["paths"]
     serialized = str(schema["paths"]["/api/assets/batch"])
     assert "AssetBatchCreate" in serialized
+    assert "login_port" in str(schema["components"]["schemas"]["AssetBatchItem"])
+
+
+def test_batch_entry_rejects_invalid_login_port_atomically(batch_client) -> None:
+    client, session_factory, published = batch_client
+    items = _items()
+    items[0]["login_port"] = 70000
+
+    response = client.post("/api/assets/batch", json={"items": items})
+
+    assert response.status_code == 422
+    with session_factory() as session:
+        assert session.query(Asset).count() == 0
+        assert session.query(Credential).count() == 0
+        assert session.query(AssetDiscoveryJob).count() == 0
+    assert published == []
+
+
+class _ProbeAdapter:
+    def __init__(self, protocol: str, port: int, result: ProbeResult) -> None:
+        self.protocol = protocol
+        self.port = port
+        self.result = result
+        self.calls: list[tuple[str, int, str]] = []
+
+    def probe(self, context):
+        self.calls.append((context.host, context.port, context.username))
+        return self.result
+
+
+def _create_one(batch_client) -> tuple[object, str, str, str]:
+    client, session_factory, _ = batch_client
+    response = client.post("/api/assets/batch", json={"items": [_items()[0]]})
+    assert response.status_code == 201, response.text
+    body = response.json()
+    return session_factory, body["asset_ids"][0], body["discovery_job_ids"][0], "batch-password-one"
+
+
+def test_discovery_uses_ssh_first_and_promotes_valid_binding_without_persisting_secret(batch_client) -> None:
+    session_factory, asset_id, job_id, password = _create_one(batch_client)
+    ssh = _ProbeAdapter(
+        "ssh",
+        0,
+        ProbeResult.authenticated("ssh", 2222, os_family="linux", os_name="ubuntu", os_version="24.04"),
+    )
+    fallback = _ProbeAdapter("routeros_api_tls", 8729, ProbeResult.failed("routeros_api_tls", 8729, "not_reached"))
+
+    with session_factory() as session:
+        result = run_asset_discovery_job(session, job_id, adapters=[ssh, fallback])
+
+        assert result["status"] == "succeeded"
+        asset = session.get(Asset, asset_id)
+        job = session.get(AssetDiscoveryJob, job_id)
+        binding = session.get(AssetCredentialBinding, job.binding_id)
+        endpoint = session.scalar(select(AssetEndpoint).where(AssetEndpoint.asset_id == asset_id))
+        assert (asset.asset_type, asset.platform_id, asset.os_type, asset.ssh_port, asset.health_status) == (
+            "host_linux", "host_linux", "ubuntu", 2222, "healthy"
+        )
+        assert asset.credential_id == job.credential_id
+        assert (binding.protocol, binding.purpose, binding.is_default) == ("ssh", "default", True)
+        assert (endpoint.protocol, endpoint.port, endpoint.tls, endpoint.status) == ("ssh", 2222, False, "verified")
+        assert fallback.calls == []
+        serialized = str({"job": job.attempt_summary, "result": result})
+        assert password not in serialized
+        assert "password" not in serialized.lower()
+
+
+def test_discovery_falls_back_to_registered_encrypted_protocol_and_detects_routeros(batch_client) -> None:
+    session_factory, asset_id, job_id, _ = _create_one(batch_client)
+    ssh = _ProbeAdapter("ssh", 0, ProbeResult.failed("ssh", 2222, "connection_refused"))
+    routeros = _ProbeAdapter(
+        "routeros_api_tls",
+        8729,
+        ProbeResult.authenticated("routeros_api_tls", 8729, os_family="routeros", os_name="routeros", os_version="7.16", tls=True),
+    )
+
+    with session_factory() as session:
+        result = run_asset_discovery_job(session, job_id, adapters=[ssh, routeros])
+
+        job = session.get(AssetDiscoveryJob, job_id)
+        asset = session.get(Asset, asset_id)
+        binding = session.get(AssetCredentialBinding, job.binding_id)
+        assert result["status"] == "succeeded"
+        assert (asset.asset_type, asset.platform_id, asset.os_type) == ("routeros", "routeros", "routeros")
+        assert (binding.protocol, binding.is_default) == ("routeros_api_tls", True)
+        assert ssh.calls == [("192.0.2.11", 2222, "ops")]
+        assert routeros.calls == [("192.0.2.11", 8729, "ops")]
+
+
+def test_discovery_marks_partial_when_login_succeeds_but_system_fingerprint_fails(batch_client) -> None:
+    session_factory, asset_id, job_id, _ = _create_one(batch_client)
+    ssh = _ProbeAdapter("ssh", 0, ProbeResult.authenticated("ssh", 2222, failure_category="fingerprint_failed"))
+
+    with session_factory() as session:
+        result = run_asset_discovery_job(session, job_id, adapters=[ssh])
+
+        job = session.get(AssetDiscoveryJob, job_id)
+        asset = session.get(Asset, asset_id)
+        binding = session.get(AssetCredentialBinding, job.binding_id)
+        assert result["status"] == "partial"
+        assert job.status == "partial"
+        assert asset.health_status == "warning"
+        assert (binding.protocol, binding.is_default) == ("ssh", True)
+
+
+def test_discovery_marks_failed_after_all_registered_methods_fail(batch_client) -> None:
+    session_factory, asset_id, job_id, _ = _create_one(batch_client)
+    adapters = [
+        _ProbeAdapter("ssh", 0, ProbeResult.failed("ssh", 2222, "auth_failed")),
+        _ProbeAdapter("routeros_api_tls", 8729, ProbeResult.failed("routeros_api_tls", 8729, "auth_failed")),
+        _ProbeAdapter("winrm_https", 5986, ProbeResult.failed("winrm_https", 5986, "connection_refused", tls=True)),
+    ]
+
+    with session_factory() as session:
+        result = run_asset_discovery_job(session, job_id, adapters=adapters)
+
+        job = session.get(AssetDiscoveryJob, job_id)
+        asset = session.get(Asset, asset_id)
+        binding = session.get(AssetCredentialBinding, job.binding_id)
+        assert result["status"] == "failed"
+        assert job.status == "failed"
+        assert asset.health_status == "unreachable"
+        assert (binding.protocol, binding.purpose, binding.is_default) == ("discovery", "discovery", False)
+        assert session.query(AssetEndpoint).count() == 0
+
+
+def test_discovery_publication_failure_remains_recoverable(batch_client) -> None:
+    client, session_factory, published = batch_client
+    def fail_enqueue(_: str) -> None:
+        raise RuntimeError("broker unavailable")
+
+    app.dependency_overrides[get_asset_discovery_enqueuer] = lambda: fail_enqueue
+    response = client.post("/api/assets/batch", json={"items": [_items()[0]]})
+    assert response.status_code == 201, response.text
+    job_id = response.json()["discovery_job_ids"][0]
+
+    recovered: list[str] = []
+    with session_factory() as session:
+        job = session.get(AssetDiscoveryJob, job_id)
+        assert (job.status, job.last_enqueued_at) == ("queued", None)
+        assert dispatch_asset_discovery_jobs(session, datetime.now(timezone.utc), recovered.append) == [job_id]
+        assert recovered == [job_id]
+        assert session.get(AssetDiscoveryJob, job_id).last_enqueued_at is not None
+    assert published == []

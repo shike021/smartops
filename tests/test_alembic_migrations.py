@@ -86,6 +86,47 @@ def test_execution_tasks_migration_creates_durable_task_table(tmp_path: Path) ->
     } == {item["name"] for item in inspector.get_columns("execution_tasks")}
 
 
+def test_asset_login_discovery_migration_is_linear_and_reversible(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'asset-login-discovery.db'}"
+
+    _upgrade("center", database_url)
+
+    engine = create_engine(database_url)
+    inspector = inspect(engine)
+    assert {"asset_discovery_jobs", "asset_endpoints"}.issubset(inspector.get_table_names())
+    assert {
+        "job_id",
+        "batch_id",
+        "asset_id",
+        "credential_id",
+        "binding_id",
+        "requested_port",
+        "status",
+        "attempts",
+        "max_attempts",
+        "last_enqueued_at",
+        "lease_token",
+        "lease_expires_at",
+        "detected_protocol",
+        "detected_port",
+        "detected_os_family",
+        "detected_os_name",
+        "detected_os_version",
+        "failure_category",
+        "attempt_summary",
+        "created_at",
+        "updated_at",
+        "completed_at",
+    } == {item["name"] for item in inspector.get_columns("asset_discovery_jobs")}
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT COUNT(*) FROM asset_platforms WHERE platform_id = 'routeros'")) == 1
+
+    _downgrade_center_revision(database_url, "4f2a8c6d1b90")
+    downgraded = inspect(create_engine(database_url))
+    assert "asset_discovery_jobs" not in downgraded.get_table_names()
+    assert "asset_endpoints" not in downgraded.get_table_names()
+
+
 def test_diagnosis_supervisor_migration_upgrades_and_downgrades(tmp_path: Path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'diagnosis-supervisor.db'}"
     _upgrade_center_revision(database_url, "a6c2e7f9d401")

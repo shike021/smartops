@@ -118,6 +118,7 @@ const capabilityText: Record<string, string> = {
 const healthText: Record<string, string> = {
   healthy: '健康',
   warning: '需关注',
+  unreachable: '登录探测失败',
   unknown: '未知',
   failed: '异常',
 };

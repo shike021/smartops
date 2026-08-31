@@ -11,7 +11,7 @@ def test_asset_platform_catalog_contains_common_operations_assets() -> None:
     with session_factory() as session:
         items = {item.platform_id: item for item in AssetPlatformRepository(session).list()}
 
-    assert len(items) == 22
+    assert len(items) == 23
     assert items["windows_server"].default_port == 5986
     assert items["mysql"].name == "MySQL/MariaDB"
     assert items["mysql"].category == "database"
@@ -21,3 +21,5 @@ def test_asset_platform_catalog_contains_common_operations_assets() -> None:
     assert items["network_device"].default_port == 161
     assert items["windows_server"].capability_level == "managed"
     assert items["nginx"].capability_level == "execution"
+    assert items["routeros"].protocols == ["SSH", "ROUTEROS_API_TLS"]
+    assert items["routeros"].capability_level == "execution"

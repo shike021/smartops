@@ -6,6 +6,7 @@ import asyncio
 import json
 from time import monotonic
 from datetime import date, datetime, timezone
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -67,6 +68,8 @@ from center.backend.app.schemas import (
     AssetCreate,
     AssetBatchCreate,
     AssetBatchCreateResponse,
+    AssetDiscoveryBatchResponse,
+    AssetDiscoveryJobResponse,
     AssetImportCommitResponse,
     AssetImportResponse,
     AssetNodeCreate,
@@ -103,6 +106,11 @@ from center.backend.app.schemas import (
 from center.backend.app.services.assets import AssetRepository, asset_to_dict
 from center.backend.app.models import EmailOutboxDelivery, User
 from center.backend.app.services.asset_batch import AssetBatchError, AssetBatchRepository
+from center.backend.app.services.asset_discovery import (
+    asset_discovery_job_to_dict,
+    discovery_batch_to_dict,
+    reset_failed_discovery_job,
+)
 from center.backend.app.services.asset_imports import AssetImportError, AssetImportRepository, import_to_dict, template_bytes
 from center.backend.app.services.asset_catalog import (
     AssetCatalogError,
@@ -168,7 +176,9 @@ from center.backend.app.services.smtp_notifications import SMTPNotificationError
 from center.backend.app.services.users import UserManagementError, UserRepository, user_to_dict
 from center.backend.app.state import CLOUD_SIGNING_SECRET, state
 from center.backend.app.ssh.executor import AsyncSSHRemoteRunner, DatabaseSSHCommandExecutor, SSHRemoteRunner, resolve_ssh_connection_config
+from center.backend.app.scheduler.asset_discovery import dispatch_asset_discovery_jobs
 from center.backend.app.worker.collection import (
+    enqueue_asset_discovery,
     enqueue_collection_run,
     get_raw_log_store,
 )
@@ -203,6 +213,10 @@ async def attach_audit_request_context(request: Request, call_next):
 
 def get_playbook_command_executor() -> PlaybookCommandExecutor | None:
     return None
+
+
+def get_asset_discovery_enqueuer() -> Callable[[str], None]:
+    return enqueue_asset_discovery
 
 
 def _require_system_admin(request: Request, session: Session) -> None:
@@ -566,16 +580,61 @@ def list_assets(session: Session = Depends(get_session)) -> dict[str, list[dict[
 
 
 @app.post("/api/assets/batch", status_code=status.HTTP_201_CREATED, response_model=AssetBatchCreateResponse)
-def create_assets_batch(payload: AssetBatchCreate, session: Session = Depends(get_session)) -> dict[str, object]:
+def create_assets_batch(
+    payload: AssetBatchCreate,
+    session: Session = Depends(get_session),
+    discovery_enqueue: Callable[[str], None] = Depends(get_asset_discovery_enqueuer),
+) -> dict[str, object]:
     _require_capability("asset_write", session)
     try:
-        asset_ids = AssetBatchRepository(session).create(
+        result = AssetBatchRepository(session).create(
             payload,
             state.license_claims.max_assets if state.license_claims else None,
         )
     except AssetBatchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return {"created": len(asset_ids), "asset_ids": asset_ids}
+    dispatch_asset_discovery_jobs(
+        session,
+        datetime.now(timezone.utc),
+        discovery_enqueue,
+        job_ids=result.discovery_job_ids,
+    )
+    return {
+        "created": len(result.asset_ids),
+        "batch_id": result.batch_id,
+        "asset_ids": result.asset_ids,
+        "discovery_job_ids": result.discovery_job_ids,
+        "discovery_status": "queued",
+    }
+
+
+@app.get("/api/assets/discovery-batches/{batch_id}", response_model=AssetDiscoveryBatchResponse)
+def get_asset_discovery_batch(batch_id: str, session: Session = Depends(get_session)) -> dict[str, object]:
+    result = discovery_batch_to_dict(session, batch_id)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="资产登录探测批次不存在")
+    return result
+
+
+@app.post("/api/assets/{asset_id}/discovery/retry", response_model=AssetDiscoveryJobResponse)
+def retry_asset_discovery(
+    asset_id: str,
+    session: Session = Depends(get_session),
+    discovery_enqueue: Callable[[str], None] = Depends(get_asset_discovery_enqueuer),
+) -> dict[str, object]:
+    _require_capability("asset_write", session)
+    try:
+        job = reset_failed_discovery_job(session, asset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    dispatch_asset_discovery_jobs(
+        session,
+        datetime.now(timezone.utc),
+        discovery_enqueue,
+        job_ids=[job.job_id],
+    )
+    session.refresh(job)
+    return asset_discovery_job_to_dict(job)
 
 
 @app.get("/api/assets/import-template")

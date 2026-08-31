@@ -11,6 +11,8 @@ from center.backend.app.models import (
     ApprovalRequest,
     Asset,
     AssetCredentialBinding,
+    AssetDiscoveryJob,
+    AssetEndpoint,
     AssetNode,
     AssetPlatform,
     CollectionJob,
@@ -60,6 +62,15 @@ BUILTIN_PLATFORMS = (
         "default_port": 5986,
         "field_schema": {},
         "capability_level": "managed",
+    },
+    {
+        "platform_id": "routeros",
+        "name": "RouterOS",
+        "category": "network",
+        "protocols": ["SSH", "ROUTEROS_API_TLS"],
+        "default_port": 22,
+        "field_schema": {},
+        "capability_level": "execution",
     },
     {
         "platform_id": "host_unix",
@@ -461,6 +472,12 @@ def asset_node_to_dict(node: AssetNode, asset_count: int) -> dict[str, object]:
 
 
 def asset_has_references(session: Session, asset_id: str, *, include_credential_bindings: bool = True) -> str | None:
+    if session.scalar(
+        select(func.count()).select_from(AssetDiscoveryJob).where(AssetDiscoveryJob.asset_id == asset_id)
+    ) or session.scalar(
+        select(func.count()).select_from(AssetEndpoint).where(AssetEndpoint.asset_id == asset_id)
+    ):
+        return "asset_discovery"
     if include_credential_bindings and session.scalar(
         select(func.count()).select_from(AssetCredentialBinding).where(AssetCredentialBinding.asset_id == asset_id)
     ):

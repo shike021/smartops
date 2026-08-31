@@ -176,6 +176,7 @@ class AssetRepository:
 
 def _delete_reference_message(reference: str) -> str:
     messages = {
+        "asset_discovery": "资产仍关联登录探测记录，无法删除。请保留探测历史或先清理关联记录。",
         "credential_binding": "资产存在关联记录，无法删除",
         "collection_job": "资产仍被巡检任务引用，无法删除。请先在巡检任务中移除此资产。",
         "incident": "资产仍关联事件记录，无法删除。请保留历史记录或先处理关联事件。",

@@ -280,6 +280,7 @@ class AssetImportCommitResponse(AssetImportResponse):
 class AssetBatchItem(BaseModel):
     hostname: str
     ip: str
+    login_port: int = Field(default=22, ge=1, le=65535)
     username: str
     password: str
 
@@ -290,7 +291,34 @@ class AssetBatchCreate(BaseModel):
 
 class AssetBatchCreateResponse(BaseModel):
     created: int
+    batch_id: str
     asset_ids: list[str]
+    discovery_job_ids: list[str]
+    discovery_status: Literal["queued"] = "queued"
+
+
+class AssetDiscoveryJobResponse(BaseModel):
+    job_id: str
+    batch_id: str
+    asset_id: str
+    requested_port: int
+    status: Literal["queued", "running", "succeeded", "partial", "failed"]
+    detected_protocol: str | None
+    detected_port: int | None
+    detected_os_family: str | None
+    detected_os_name: str | None
+    detected_os_version: str | None
+    failure_category: str | None
+    attempts: list[dict[str, object]]
+    created_at: str
+    updated_at: str
+    completed_at: str | None
+
+
+class AssetDiscoveryBatchResponse(BaseModel):
+    batch_id: str
+    status: Literal["queued", "running", "succeeded", "partial", "failed"]
+    jobs: list[AssetDiscoveryJobResponse]
 
 
 CredentialType = Literal["password", "private_key", "token", "api_key", "database", "cloud_access_key"]

@@ -720,7 +720,7 @@ body {
 .asset-batch-heading,
 .asset-batch-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1.2fr) minmax(140px, 1fr) minmax(120px, 0.9fr) minmax(160px, 1.1fr) 44px;
+  grid-template-columns: minmax(150px, 1.2fr) minmax(140px, 1fr) minmax(88px, 0.55fr) minmax(120px, 0.9fr) minmax(160px, 1.1fr) 44px;
   gap: 10px;
   min-width: 0;
 }
@@ -1950,6 +1950,7 @@ body {
     grid-column: 2;
     grid-row: 1;
   }
+
 
   .operation-filters {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

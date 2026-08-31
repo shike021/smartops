@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from aiops_common.license import LicenseClaims
 from center.backend.app.db.session import SessionLocal
 from center.backend.app.scheduler.agents import dispatch_agent_tasks
+from center.backend.app.scheduler.asset_discovery import dispatch_asset_discovery_jobs
 from center.backend.app.scheduler.collection import dispatch_due_collection_jobs
 from center.backend.app.services.assets import AssetRepository
 from center.backend.app.services.cloud_heartbeat import (
@@ -23,7 +24,7 @@ from center.backend.app.services.notification_outbox import dispatch_notificatio
 from center.backend.app.services.audit import record_audit
 from center.backend.app.services.reports import WeeklyReportEmailEnqueuer, generate_scheduled_weekly_report
 from center.backend.app.services.smtp_notifications import process_due_email_deliveries
-from center.backend.app.worker.collection import enqueue_collection_run
+from center.backend.app.worker.collection import enqueue_asset_discovery, enqueue_collection_run
 from center.backend.app.agents.worker import enqueue_agent_task
 from center.backend.app.agents.modes import configured_agent_runtime_mode
 from center.backend.app.worker.notifications import enqueue_incident_notification
@@ -94,6 +95,30 @@ def _scheduled_collection() -> None:
                     session.commit()
                 except Exception:
                     session.rollback()
+    except Exception:
+        return
+
+
+def _scheduled_asset_discovery() -> None:
+    try:
+        with SessionLocal() as session:
+            try:
+                dispatch_asset_discovery_jobs(
+                    session,
+                    datetime.now(timezone.utc),
+                    enqueue_asset_discovery,
+                )
+            except Exception as exc:
+                session.rollback()
+                record_audit(
+                    session,
+                    "asset_discovery_schedule_cycle_failed",
+                    {"source": "scheduler", "error_type": type(exc).__name__},
+                    source="scheduler",
+                    result="failed",
+                    summary="资产登录探测调度周期失败",
+                )
+                session.commit()
     except Exception:
         return
 
@@ -213,6 +238,15 @@ def main() -> None:
         "interval",
         seconds=30,
         id="smartops-collection-dispatch",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        _scheduled_asset_discovery,
+        "interval",
+        seconds=30,
+        id="smartops-asset-discovery-dispatch",
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(timezone.utc),

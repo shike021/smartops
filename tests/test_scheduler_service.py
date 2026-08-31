@@ -860,6 +860,7 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert set(jobs) == {
         "smartops-cloud-heartbeat",
         "smartops-collection-dispatch",
+        "smartops-asset-discovery-dispatch",
         "smartops-agent-runtime-dispatch",
         "smartops-notification-outbox",
         "smartops-email-outbox",
@@ -873,6 +874,13 @@ def test_scheduler_keeps_heartbeat_and_registers_collection_cycle(monkeypatch: p
     assert collection_job["max_instances"] == 1
     assert collection_job["coalesce"] is True
     assert collection_job["next_run_time"].tzinfo is timezone.utc
+    asset_discovery_job = jobs["smartops-asset-discovery-dispatch"]
+    assert asset_discovery_job["func"] is scheduler_service._scheduled_asset_discovery
+    assert asset_discovery_job["trigger"] == "interval"
+    assert asset_discovery_job["seconds"] == 30
+    assert asset_discovery_job["max_instances"] == 1
+    assert asset_discovery_job["coalesce"] is True
+    assert asset_discovery_job["next_run_time"].tzinfo is timezone.utc
     agent_runtime_job = jobs["smartops-agent-runtime-dispatch"]
     assert agent_runtime_job["func"] is scheduler_service._scheduled_agent_runtime
     assert agent_runtime_job["trigger"] == "interval"

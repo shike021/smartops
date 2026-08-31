@@ -162,6 +162,55 @@ class AssetCredentialBinding(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class AssetDiscoveryJob(Base):
+    __tablename__ = "asset_discovery_jobs"
+    __table_args__ = (
+        Index("ix_asset_discovery_jobs_status_enqueued", "status", "last_enqueued_at"),
+        Index("ix_asset_discovery_jobs_batch", "batch_id", "created_at"),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_id: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_id"), nullable=False)
+    credential_id: Mapped[str] = mapped_column(String(64), ForeignKey("credentials.credential_id"), nullable=False)
+    binding_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    requested_port: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    last_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    detected_protocol: Mapped[str | None] = mapped_column(String(32))
+    detected_port: Mapped[int | None] = mapped_column(Integer)
+    detected_os_family: Mapped[str | None] = mapped_column(String(64))
+    detected_os_name: Mapped[str | None] = mapped_column(String(128))
+    detected_os_version: Mapped[str | None] = mapped_column(String(128))
+    failure_category: Mapped[str | None] = mapped_column(String(64))
+    attempt_summary: Mapped[list] = mapped_column(RuntimeSafeJSON(), default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_agent_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_agent_utcnow, onupdate=_agent_utcnow, nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AssetEndpoint(Base):
+    __tablename__ = "asset_endpoints"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "protocol", "port", name="uq_asset_endpoint_protocol_port"),
+    )
+
+    endpoint_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_id"), nullable=False)
+    protocol: Mapped[str] = mapped_column(String(32), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    tls: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="verified")
+    details: Mapped[dict] = mapped_column(RuntimeSafeJSON(), default=dict, nullable=False)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_agent_utcnow, nullable=False)
+
+
 class AssetImport(Base):
     __tablename__ = "asset_imports"
 

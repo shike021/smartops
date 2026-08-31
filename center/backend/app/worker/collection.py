@@ -23,6 +23,7 @@ from center.backend.app.services.collection_results import (
     defer_collection_result_commits,
 )
 from center.backend.app.services.audit import record_audit
+from center.backend.app.services.asset_discovery import run_asset_discovery_job
 from center.backend.app.services.notification_outbox import (
     DeliveryPublisher,
     delivery_ids_for_run,
@@ -120,6 +121,13 @@ def enqueue_collection_run(run_id: str) -> None:
     send(run_id)
 
 
+def enqueue_asset_discovery(job_id: str) -> None:
+    send = getattr(run_asset_discovery_task, "send", None)
+    if send is None:
+        raise RuntimeError("asset discovery queue is not configured")
+    send(job_id)
+
+
 def run_collection_job_worker(
     session: Session,
     run_id: str,
@@ -211,6 +219,11 @@ def execute_collection_run_message(run_id: str) -> dict[str, Any]:
         )
 
 
+def execute_asset_discovery_message(job_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        return run_asset_discovery_job(session, job_id)
+
+
 def _heartbeat_collection_run(run_id: str, lease_token: str) -> bool:
     with SessionLocal() as heartbeat_session:
         return CollectionRunRepository(heartbeat_session).heartbeat(run_id, lease_token)
@@ -224,8 +237,10 @@ from center.backend.app.worker.notifications import send_incident_notification_t
 
 if dramatiq is not None:
     run_collection_job_task = dramatiq.actor(execute_collection_run_message)
+    run_asset_discovery_task = dramatiq.actor(execute_asset_discovery_message)
 else:
     run_collection_job_task = execute_collection_run_message
+    run_asset_discovery_task = execute_asset_discovery_message
 
 
 def _aggregate_status(results: list[CollectionResult]) -> str:

@@ -1,4 +1,4 @@
-import { Button, Form, Input, Space, Tooltip, Typography } from 'antd';
+import { Button, Form, Input, InputNumber, Space, Tooltip, Typography } from 'antd';
 import { Plus, Trash2 } from 'lucide-react';
 
 type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
@@ -6,8 +6,15 @@ type ApiRequest = <T>(url: string, options?: RequestInit) => Promise<T>;
 type BatchItem = {
   hostname: string;
   ip: string;
+  login_port: number;
   username: string;
   password: string;
+};
+
+type BatchCreateResult = {
+  batch_id: string;
+  asset_ids: string[];
+  discovery_job_ids: string[];
 };
 
 type Props = {
@@ -34,12 +41,12 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
     <Form
       form={form}
       layout="vertical"
-      initialValues={{ items: [{}] }}
+      initialValues={{ items: [{ login_port: 22 }] }}
       onFinish={async (values) => {
         const result = await runAction(
-          `已录入 ${values.items.length} 台资产`,
-          () => request('/api/assets/batch', jsonRequest(values)),
-          true,
+          `已保存 ${values.items.length} 台资产，正在探测登录方式`,
+          () => request<BatchCreateResult>('/api/assets/batch', jsonRequest(values)),
+          false,
         );
         if (result === null) return;
         form.resetFields();
@@ -50,6 +57,7 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
       <div className="asset-batch-heading" aria-hidden="true">
         <span>资产名称</span>
         <span>IP 地址</span>
+        <span>登录端口</span>
         <span>登录账号</span>
         <span>登录密码</span>
         <span>操作</span>
@@ -72,6 +80,20 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
                   rules={[{ required: true, whitespace: true, message: '请输入 IP 地址' }]}
                 >
                   <Input aria-label={`第 ${index + 1} 行 IP 地址`} placeholder="例如：192.168.1.10" inputMode="decimal" autoComplete="off" />
+                </Form.Item>
+                <Form.Item
+                  {...field}
+                  name={[field.name, 'login_port']}
+                  rules={[{ required: true, message: '请输入登录端口' }]}
+                >
+                  <InputNumber
+                    aria-label={`第 ${index + 1} 行登录端口`}
+                    min={1}
+                    max={65535}
+                    precision={0}
+                    placeholder="22"
+                    className="asset-number-input"
+                  />
                 </Form.Item>
                 <Form.Item
                   {...field}
@@ -100,7 +122,7 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
                 </div>
               </div>
             ))}
-            <Button icon={<Plus size={16} />} onClick={() => add()} disabled={fields.length >= 500}>添加一行</Button>
+            <Button icon={<Plus size={16} />} onClick={() => add({ login_port: 22 })} disabled={fields.length >= 500}>添加一行</Button>
           </div>
         )}
       </Form.List>
@@ -108,7 +130,7 @@ export function AssetBatchEntry({ working, request, runAction, onCreated, onClos
         <Typography.Text type="secondary">共 {items.length} 台</Typography.Text>
         <Space>
           <Button onClick={onClose}>取消</Button>
-          <Button type="primary" htmlType="submit" loading={working}>确认录入</Button>
+          <Button type="primary" htmlType="submit" loading={working}>保存并自动探测</Button>
         </Space>
       </div>
     </Form>
