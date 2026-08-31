@@ -34,6 +34,7 @@ from center.backend.app.models import (
     ActionRun,
     AgentStep,
     AgentTask,
+    Asset,
     ExecutionGrant,
     ExecutionTask,
 )
@@ -96,6 +97,11 @@ class SmartOpsMCPGateway:
 
     def list_tools(self) -> list[dict[str, Any]]:
         grant = self._active_grant(allow_consumed=True)
+        target_asset = (
+            self.session.get(Asset, str(grant.asset_ids[0]))
+            if len(grant.asset_ids or []) == 1
+            else None
+        )
         tools: list[dict[str, Any]] = []
         for qualified_name in list(grant.allowed_tools or []):
             mcp_name = QUALIFIED_TO_MCP_TOOL.get(str(qualified_name))
@@ -103,12 +109,23 @@ class SmartOpsMCPGateway:
                 continue
             if qualified_name == CODEX_SHELL_TOOL_NAME:
                 read_only = grant.max_privilege == "read"
-                description = (
-                    "在当前风险评估、资产和一次性授权范围内执行远程 Shell 命令；"
-                    "R0 每次只允许一个只读命令，禁止 &&、分号、重定向和子 Shell；"
-                    "磁盘容量与使用率使用 df -h 或 lsblk 查询，多个命令必须分次调用；"
-                    "R1/R2 需已完成相应审批"
-                )
+                if read_only and target_asset is not None and _is_routeros_target(
+                    asset_platform_id=target_asset.platform_id,
+                    asset_os_type=target_asset.os_type,
+                ):
+                    description = (
+                        "在当前一次性授权的 RouterOS 资产上执行一个只读查询；"
+                        "容器状态使用 /container print detail，日志使用 /log print where ...，"
+                        "时间和系统信息使用 /system clock print 或 /system resource print；"
+                        "每次只提交一个命令，禁止 start、stop、set、add、remove、文件输出和脚本表达式"
+                    )
+                else:
+                    description = (
+                        "在当前风险评估、资产和一次性授权范围内执行远程 Shell 命令；"
+                        "R0 每次只允许一个只读命令，禁止 &&、分号、重定向和子 Shell；"
+                        "磁盘容量与使用率使用 df -h 或 lsblk 查询，多个命令必须分次调用；"
+                        "R1/R2 需已完成相应审批"
+                    )
             elif qualified_name in {"execution.observe.v1", "execution.verify.v1"}:
                 read_only = True
                 description = (
@@ -212,14 +229,19 @@ class SmartOpsMCPGateway:
         self._claimed_task()
         if set(arguments) - {"command", "timeout_seconds"}:
             raise ValueError("Codex Shell 参数包含未授权字段")
+        if len(grant.asset_ids or []) != 1:
+            raise ValueError("Codex Shell 当前必须绑定一个目标资产")
+        asset = self.session.get(Asset, str(grant.asset_ids[0]))
+        if asset is None:
+            raise ValueError("Codex Shell 目标资产不存在")
         command = validate_codex_shell_command(
             str(arguments.get("command") or ""),
             max_privilege=grant.max_privilege,
+            asset_platform_id=asset.platform_id,
+            asset_os_type=asset.os_type,
         )
         if not self.execution_agent.guard_client.check_feature("active", "playbook_execution"):
             raise ValueError("license does not permit controlled agent execution")
-        if len(grant.asset_ids or []) != 1:
-            raise ValueError("Codex Shell 当前必须绑定一个目标资产")
         approval = self.session.get(ApprovalRequest, grant.approval_request_id)
         if approval is None or approval.status != "approved":
             raise ValueError("Codex Shell 执行授权无效")
@@ -542,9 +564,40 @@ _R0_ALLOWED_COMMANDS = {
     "top", "uname", "uptime", "wc", "which",
 }
 _R0_FORBIDDEN_SHELL_SYNTAX = re.compile(r"(?:;|&&|\|\||>|<|`|\$\(|\n|\r)")
+_ROUTEROS_R0_FORBIDDEN_SYNTAX = re.compile(r"(?:;|&&|\|\||\||>|<|`|\$|\[|\]|\{|\}|\\|\n|\r)")
+_ROUTEROS_R0_PRINT_PATHS = {
+    "/container",
+    "/log",
+    "/system/clock",
+    "/system/resource",
+}
+_ROUTEROS_R0_FORBIDDEN_PRINT_TOKENS = {
+    "add",
+    "append",
+    "disable",
+    "edit",
+    "enable",
+    "export",
+    "follow",
+    "follow-only",
+    "import",
+    "remove",
+    "reset",
+    "run",
+    "set",
+    "show-sensitive",
+    "start",
+    "stop",
+}
 
 
-def validate_codex_shell_command(command: str, *, max_privilege: str) -> str:
+def validate_codex_shell_command(
+    command: str,
+    *,
+    max_privilege: str,
+    asset_platform_id: str | None = None,
+    asset_os_type: str | None = None,
+) -> str:
     command = command.strip()
     if not command or len(command) > 4000 or "\x00" in command:
         raise ValueError("Codex Shell 命令为空或超过限制")
@@ -553,6 +606,11 @@ def validate_codex_shell_command(command: str, *, max_privilege: str) -> str:
         raise ValueError("Codex Shell 权限范围无效")
     if max_privilege != "read":
         return command
+    if _is_routeros_target(
+        asset_platform_id=asset_platform_id,
+        asset_os_type=asset_os_type,
+    ):
+        return _validate_routeros_r0_command(command)
     if _R0_FORBIDDEN_SHELL_SYNTAX.search(command):
         raise ValueError("R0 read-only command contains forbidden shell syntax")
     segments = [segment.strip() for segment in command.split("|")]
@@ -582,6 +640,40 @@ def validate_codex_shell_command(command: str, *, max_privilege: str) -> str:
             for token in parts[1:]
         ):
             raise ValueError("R0 read-only ip action is not allowed")
+    return command
+
+
+def _is_routeros_target(*, asset_platform_id: str | None, asset_os_type: str | None) -> bool:
+    normalized_os = re.sub(r"[^a-z0-9]+", "", str(asset_os_type or "").lower())
+    normalized_platform = re.sub(r"[^a-z0-9]+", "", str(asset_platform_id or "").lower())
+    return normalized_os in {"routeros", "routeos", "mikrotikrouteros"} or normalized_platform == "routeros"
+
+
+def _validate_routeros_r0_command(command: str) -> str:
+    if _ROUTEROS_R0_FORBIDDEN_SYNTAX.search(command):
+        raise ValueError("R0 RouterOS read-only command contains forbidden syntax")
+    try:
+        parts = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError("R0 RouterOS read-only command cannot be parsed") from exc
+    lowered = [part.lower() for part in parts]
+    if "print" not in lowered:
+        raise ValueError("R0 RouterOS read-only command must use print")
+    print_index = lowered.index("print")
+    if print_index < 1 or lowered.count("print") != 1:
+        raise ValueError("R0 RouterOS read-only command has an invalid menu path")
+    menu_parts = [part.strip("/") for part in lowered[:print_index]]
+    menu_path = "/" + "/".join(part for part in menu_parts if part)
+    if menu_path not in _ROUTEROS_R0_PRINT_PATHS:
+        raise ValueError("R0 RouterOS read-only command is outside the allowed menu set")
+    print_tokens = lowered[print_index + 1 :]
+    if any(
+        token in _ROUTEROS_R0_FORBIDDEN_PRINT_TOKENS
+        or token.startswith("file=")
+        or "sensitive" in token
+        for token in print_tokens
+    ):
+        raise ValueError("R0 RouterOS read-only command contains a write or sensitive option")
     return command
 
 

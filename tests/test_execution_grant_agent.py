@@ -188,10 +188,32 @@ def test_r0_codex_shell_policy_allows_observation_and_rejects_mutation() -> None
     assert validate_codex_shell_command(
         "lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS", max_privilege="read"
     ) == "lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS"
+    assert validate_codex_shell_command(
+        "/container print detail",
+        max_privilege="read",
+        asset_os_type="RouteOS",
+    ) == "/container print detail"
+    assert validate_codex_shell_command(
+        '/log print where message~"mosdns"',
+        max_privilege="read",
+        asset_os_type="routeros",
+    ) == '/log print where message~"mosdns"'
     with pytest.raises(ValueError, match="read-only"):
         validate_codex_shell_command("systemctl restart sdwnet", max_privilege="read")
     with pytest.raises(ValueError, match="read-only"):
         validate_codex_shell_command("rm -rf /tmp/sdwnet", max_privilege="read")
+    with pytest.raises(ValueError, match="read-only"):
+        validate_codex_shell_command(
+            "/container start 0",
+            max_privilege="read",
+            asset_os_type="routeros",
+        )
+    with pytest.raises(ValueError, match="read-only"):
+        validate_codex_shell_command(
+            "/log print file=exported-log",
+            max_privilege="read",
+            asset_os_type="routeros",
+        )
 
 
 def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(monkeypatch) -> None:
@@ -211,10 +233,10 @@ def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(mon
         )
         asset = Asset(
             asset_id="asset_000001",
-            hostname="wings-97",
+            hostname="Ros路由器",
             ip="192.168.88.97",
-            asset_type="host_linux",
-            os_type="linux",
+            asset_type="firewall",
+            os_type="RouteOS",
             tags=[],
         )
         task = ExecutionTask(
@@ -336,13 +358,15 @@ def test_codex_agent_mcp_exposes_and_executes_shell_after_risk_authorization(mon
             ),
         )
 
-        assert [item["name"] for item in gateway.list_tools()] == [
+        listed_tools = gateway.list_tools()
+        assert [item["name"] for item in listed_tools] == [
             "host_shell_v1",
             "execution_verify_v1",
         ]
+        assert "RouterOS" in listed_tools[0]["description"]
         response = gateway.call_tool(
             "host_shell_v1",
-            {"command": "systemctl is-active sdwnet", "timeout_seconds": 15},
+            {"command": "/container print detail", "timeout_seconds": 15},
         )
 
         assert response["structuredContent"]["stdout"] == "active\n"
