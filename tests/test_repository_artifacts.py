@@ -1688,7 +1688,7 @@ def test_asset_create_form_uses_compact_discovery_onboarding_layout() -> None:
     assert (
         ".asset-form-address-row,\n"
         ".asset-form-credential-row {\n"
-        "  grid-template-columns: minmax(0, 3fr) minmax(120px, 1fr);\n"
+        "  grid-template-columns: repeat(2, minmax(0, 1fr));\n"
         "}"
     ) in styles
 
